@@ -9,7 +9,8 @@
 }
 
 .compressed-editor-host:not(.compressed-editor-active) .compressed-note-scroll,
-.compressed-toolbar-slot[hidden] {
+.compressed-toolbar-slot[hidden],
+.compressed-dismiss-keyboard[hidden] {
   display: none;
 }
 
@@ -19,25 +20,32 @@
 
 .compressed-editor-host.compressed-editor-active {
   position: relative;
+  box-sizing: border-box;
   display: flex;
   flex: 1 1 0;
   min-height: 0;
   height: 100%;
+  max-height: 100%;
   flex-direction: column;
 }
 
 .compressed-note-scroll {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
   overflow: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
 }
 
 .compressed-note-page {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  min-height: 100%;
+  flex: 1 0 auto;
+  min-height: 0;
+  min-width: 0;
   padding: var(--file-margins, 24px);
 }
 
@@ -288,8 +296,25 @@
   padding-top: calc(var(--view-header-top-offset, env(safe-area-inset-top)) + var(--view-header-height, 44px) + 8px);
 }
 
-.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-note-page {
-  padding-bottom: max(8px, calc(var(--navbar-bottom-offset, env(safe-area-inset-bottom)) + var(--navbar-height, 52px) - var(--keyboard-height, 0px) + 8px));
+/* Reserve floating navigation outside the scrollable document, not as blank scrollable content. */
+.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-editor-host.compressed-editor-active {
+  padding-bottom: max(0px, var(--view-bottom-spacing, calc(var(--navbar-bottom-offset, env(safe-area-inset-bottom)) + var(--navbar-height, 52px) - var(--keyboard-height, 0px))));
+}
+
+/* Phone controls retain their touch targets; only the central tool strip scrolls. */
+.is-phone .compressed-view-header > .compressed-toolbar-slot:not([hidden]) {
+  flex: 1 1 0;
+  padding-inline: 0;
+  min-height: var(--view-header-height, 44px);
+  overflow: hidden;
+  align-self: center;
+  margin-inline: 0;
+}
+
+.is-phone .compressed-view-header > .compressed-toolbar-slot .compressed-toolbar {
+  width: 100%;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
 
 .is-mobile .compressed-toolbar {
@@ -298,8 +323,61 @@
   -webkit-overflow-scrolling: touch;
 }
 
-.is-mobile:has(.workspace-leaf.mod-active .compressed-editor-active) .mobile-toolbar {
+.is-mobile:has(.workspace-leaf.mod-active .compressed-editor-active) :is(.mobile-toolbar, .mobile-toolbar-spacer) {
   display: none;
+}
+
+/* The mobile strip is in the editor's bounded flex column: it follows the
+   host's keyboard-adjusted viewport and never adds document scroll height. */
+.is-mobile .compressed-editor-host > .compressed-toolbar-slot.compressed-toolbar-keyboard:not([hidden]) {
+  flex: 0 0 auto;
+  order: 2;
+  gap: var(--size-4-2, 8px);
+  min-height: var(--mobile-toolbar-height, 52px);
+  padding: 4px max(8px, var(--safe-area-inset-right, 0px)) 4px max(8px, var(--safe-area-inset-left, 0px));
+  border: 0;
+  background: var(--background-primary);
+}
+
+.is-mobile .compressed-toolbar-keyboard .compressed-toolbar {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  border-radius: var(--touch-size-m, 44px);
+  background: var(--touch-background, var(--background-secondary));
+  overflow-y: hidden;
+}
+
+.is-mobile .compressed-toolbar-keyboard .compressed-dismiss-keyboard:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  order: 2;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: var(--touch-size-m, 44px);
+  background: var(--touch-background, var(--background-secondary));
+  color: var(--text-normal);
+}
+
+.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-editor-host.compressed-editor-active.compressed-keyboard-position.compressed-keyboard-open {
+  padding-bottom: 0;
+}
+
+.is-mobile:has(.workspace-leaf.mod-active .compressed-keyboard-open) .mobile-navbar {
+  display: none;
+}
+
+/* In a floating phone header the compatibility notice itself occupies the
+   safe header offset; do not reserve that space again in the native editor. */
+.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-native-fallback {
+  flex: 0 0 auto;
+  padding-top: calc(var(--view-header-top-offset, env(safe-area-inset-top)) + var(--view-header-height, 44px) + 8px);
+}
+.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-native-fallback + .cm-editor > .cm-scroller {
+  padding-top: var(--size-4-2, 8px) !important;
 }
 
 .is-mobile .compressed-note-scroll {

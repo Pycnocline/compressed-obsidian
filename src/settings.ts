@@ -5,6 +5,7 @@ export interface EditorSettings {
   enabled: boolean;
   replaceSourceMode: boolean;
   toolbar: boolean;
+  mobileToolbarPosition: "header" | "keyboard";
   spellcheck: boolean;
   autoSpacing: boolean;
   readableLineLength: boolean;
@@ -17,6 +18,7 @@ export const defaults: EditorSettings = {
   enabled: true,
   replaceSourceMode: false,
   toolbar: true,
+  mobileToolbarPosition: "keyboard",
   spellcheck: true,
   autoSpacing: true,
   readableLineLength: true,
@@ -38,6 +40,7 @@ export function loadSettings(data: unknown): EditorSettings {
       const value = values[key];
       if (typeof value === "boolean") settings[key] = value;
     }
+    if (values.mobileToolbarPosition === "header" || values.mobileToolbarPosition === "keyboard") settings.mobileToolbarPosition = values.mobileToolbarPosition;
     settings.format = loadFormatSettings(values.format);
     if (typeof values.exportFolder === "string" && validExportFolder(values.exportFolder)) {
       settings.exportFolder = values.exportFolder.trim();
@@ -56,11 +59,11 @@ type Group = { type: "group"; heading: string; items: Row[] };
 
 const options: [BooleanOption, Label, Label][] = [
   ["enabled", ["Replace the editor", "替换编辑器"],
-    ["Use MDXEditor in Markdown notes opened in Live Preview.", "在实时预览模式下使用 MDXEditor 编辑 Markdown 笔记。"]],
+    ["Replace Live Preview when editing a Markdown note. Reading view remains unchanged.", "替换 Markdown 笔记的实时预览编辑模式；阅读模式保持原样。"]],
   ["replaceSourceMode", ["Replace source mode too", "同时替换源码模式"],
-    ["Use MDXEditor when Obsidian is in Source mode.", "在 Obsidian 的源码模式下也使用 MDXEditor。"]],
+    ["Also replace raw Markdown source editing (not Reading view). Leave off to keep a native source editor.", "同时替换直接编辑 Markdown 源文本的模式（不是阅读模式）。关闭时保留原生源码编辑器。"]],
   ["toolbar", ["Formatting toolbar", "格式工具栏"],
-    ["Show editing and insertion controls above the note.", "在笔记上方显示格式与插入控件。"]],
+    ["Show formatting and insertion controls.", "显示格式与插入控件。"]],
   ["spellcheck", ["Spell check", "拼写检查"],
     ["Check spelling while typing in MDXEditor.", "在 MDXEditor 输入时检查拼写。"]],
   ["autoSpacing", ["Automatic CJK spacing", "自动中英文空格"],
@@ -160,7 +163,16 @@ export class EditorSettingsTab extends PluginSettingTab {
     return [
       group(["Editing", "编辑行为"], ["enabled", "replaceSourceMode", "spellcheck", "showFallbackNotice"]
         .map(key => editorOptions.get(key as BooleanOption)!)),
-      group(["Appearance", "界面与手机"], [editorOptions.get("toolbar")!, editorOptions.get("readableLineLength")!]),
+      group(["Appearance", "界面与手机"], [
+        editorOptions.get("toolbar")!,
+        row(["Mobile toolbar position", "手机工具栏位置"], ["Choose between the note header and the area above the keyboard. Desktop always uses the note header.", "选择笔记顶栏或键盘上方；桌面端始终使用笔记顶栏。"], setting => {
+          setting.addDropdown(control => control.addOption("header", tr("Top header", "顶部"))
+            .addOption("keyboard", tr("Above keyboard", "键盘上方"))
+            .setValue(this.readSettings().mobileToolbarPosition)
+            .onChange(value => this.persist({ ...this.readSettings(), mobileToolbarPosition: value === "header" ? "header" : "keyboard" })));
+        }),
+        editorOptions.get("readableLineLength")!,
+      ]),
       group(["Typography", "文字排版"], [editorOptions.get("autoSpacing")!]),
       group(["Markdown formatting", "Markdown 自动格式化"], [
         select("trigger", ["When to format", "格式化时机"], ["Automatic formatting applies to notes edited in this pane.", "自动格式化适用于在本窗格中编辑过的笔记。"], [

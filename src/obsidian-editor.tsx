@@ -1,6 +1,6 @@
 import type { Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
-import { MarkdownView, Notice, Platform, editorInfoField, editorLivePreviewField, type App } from "obsidian";
+import { MarkdownView, Notice, Platform, setIcon, editorInfoField, editorLivePreviewField, type App } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
 import { nativeReason, textChange, type NativeReason } from "./compatibility";
 import { preserveFormatting } from "./markdown-format";
@@ -34,6 +34,11 @@ export class NoteEditor {
   private readonly mount: HTMLElement;
   private readonly titleSlot: HTMLElement;
   private readonly toolbarSlot: HTMLElement;
+  private readonly dismissKeyboard: HTMLButtonElement;
+  private keyboardWasVisible = false;
+  private toolbarInteracting = false;
+  private toolbarReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly keyboardObserver: MutationObserver;
   private readonly contentLabel: HTMLElement;
   private readonly toolbarLabel: HTMLElement;
   private header: HTMLElement | undefined;
@@ -44,7 +49,6 @@ export class NoteEditor {
   private syncedDoc: Text | undefined;
   private renderedSettings: EditorSettings | undefined;
   private failedDoc: Text | undefined;
-  private manualPath: string | undefined;
   private writing = false;
   private queued = false;
   private destroyed = false;
@@ -71,7 +75,20 @@ export class NoteEditor {
     this.titleSlot.className = "compressed-title-slot";
     this.toolbarSlot = document.createElement("div");
     this.toolbarSlot.className = "compressed-toolbar-slot";
+    this.dismissKeyboard = document.createElement("button");
+    this.dismissKeyboard.className = "compressed-dismiss-keyboard clickable-icon";
+    this.dismissKeyboard.type = "button";
+    this.dismissKeyboard.hidden = true;
+    this.dismissKeyboard.setAttribute("aria-label", tr("Dismiss keyboard", "收起键盘"));
+    setIcon(this.dismissKeyboard, "keyboard-toggle");
+    this.dismissKeyboard.addEventListener("mousedown", event => event.preventDefault());
+    this.dismissKeyboard.addEventListener("click", this.hideKeyboard);
+    this.toolbarSlot.append(this.dismissKeyboard);
     this.toolbarSlot.addEventListener("wheel", this.scrollToolbar, { passive: false });
+    this.toolbarSlot.addEventListener("pointerdown", this.beginToolbarInteraction, true);
+    this.toolbarSlot.addEventListener("mousedown", this.keepEditorFocus, true);
+    document.addEventListener("pointerup", this.endToolbarInteraction, true);
+    document.addEventListener("pointercancel", this.endToolbarInteraction, true);
     this.toolbarSlot.addEventListener("focusin", this.activate);
     this.contentLabel = document.createElement("span");
     this.contentLabel.id = `compressed-note-content-${++labelCount}`;
@@ -89,11 +106,18 @@ export class NoteEditor {
     this.notice.hidden = true;
     this.host.append(this.notice, this.contentLabel, this.toolbarLabel, scroll);
     this.host.addEventListener("focusin", this.activate);
+    for (const surface of [this.host, this.toolbarSlot]) {
+      surface.addEventListener("focusin", this.syncKeyboardFocus);
+      surface.addEventListener("focusout", this.queueKeyboardFocus);
+    }
+    this.keyboardObserver = new MutationObserver(this.keyboardChanged);
+    this.keyboardObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+    document.defaultView?.visualViewport?.addEventListener("resize", this.keyboardChanged);
     for (const surface of [this.host, this.toolbarSlot, this.cm.dom]) {
       surface.addEventListener("focusout", this.formatOnBlur);
     }
     // Obsidian can switch phone/tablet chrome without recreating the editor.
-    const chromeMode = () => ["is-phone", "is-tablet", "show-view-header"].map(name => document.body.classList.contains(name)).join(":");
+    const chromeMode = () => ["is-phone", "is-tablet", "show-view-header", "show-inline-title", "is-floating-nav", "auto-full-screen"].map(name => document.body.classList.contains(name)).join(":");
     let previousChrome = chromeMode();
     this.chromeObserver = new MutationObserver(() => {
       const mode = chromeMode();
@@ -131,28 +155,62 @@ export class NoteEditor {
     });
   }
 
-  canToggle(): boolean {
-    const view = this.owner;
-    return Boolean(view?.file && this.isEnabled(view, this.settings()));
-  }
-
-  toggle(): void {
-    const path = this.owner?.file?.path;
-    if (!path || !this.canToggle()) return;
-    if (this.manualPath === path) {
-      this.manualPath = undefined;
-      this.failedDoc = undefined;
-      this.schedule();
-    } else if (this.root) {
-      this.useNative();
-    }
-  }
-
-  private readonly useNative = (): void => {
-    this.manualPath = this.owner?.file?.path;
-    this.refresh();
-    this.cm.focus();
+  private readonly syncKeyboardFocus = (): void => {
+    if (!this.host.classList.contains("compressed-editor-active")) return;
+    const active = this.host.ownerDocument.activeElement;
+    const focused = this.mount.contains(active) || this.toolbarSlot.contains(active);
+    if (!focused && this.toolbarInteracting) return;
+    this.host.classList.toggle("compressed-keyboard-open", focused);
+    this.updateToolbarVisibility();
   };
+
+  private readonly beginToolbarInteraction = (): void => {
+    if (!this.toolbarSlot.classList.contains("compressed-toolbar-keyboard")) return;
+    clearTimeout(this.toolbarReleaseTimer);
+    this.toolbarInteracting = true;
+  };
+
+  private readonly keepEditorFocus = (event: MouseEvent): void => {
+    if (event.target instanceof Element && event.target.closest("button:not([role=combobox])")) event.preventDefault();
+  };
+
+  private readonly endToolbarInteraction = (): void => {
+    if (!this.toolbarInteracting) return;
+    clearTimeout(this.toolbarReleaseTimer);
+    // Touch selection changes and the synthesized click may follow pointerup.
+    this.toolbarReleaseTimer = setTimeout(() => {
+      this.toolbarInteracting = false;
+      this.syncKeyboardFocus();
+    }, 200);
+  };
+
+  private readonly queueKeyboardFocus = (): void => {
+    queueMicrotask(this.syncKeyboardFocus);
+  };
+
+  private readonly keyboardChanged = (): void => {
+    const win = this.host.ownerDocument.defaultView;
+    const height = Number.parseFloat(win?.getComputedStyle(this.host.ownerDocument.documentElement).getPropertyValue("--keyboard-height") || "0");
+    const visible = height > 0;
+    if (this.keyboardWasVisible && !visible && this.host.classList.contains("compressed-keyboard-open")) {
+      this.hideKeyboard();
+    }
+    this.keyboardWasVisible = visible;
+  };
+
+  private readonly hideKeyboard = (): void => {
+    this.toolbarInteracting = false;
+    clearTimeout(this.toolbarReleaseTimer);
+    const active = this.host.ownerDocument.activeElement;
+    if (active instanceof HTMLElement && (this.host.contains(active) || this.toolbarSlot.contains(active))) active.blur();
+    this.host.classList.remove("compressed-keyboard-open");
+    this.updateToolbarVisibility();
+  };
+
+  private updateToolbarVisibility(): void {
+    const keyboard = this.toolbarSlot.classList.contains("compressed-toolbar-keyboard");
+    this.toolbarSlot.hidden = !this.settings().toolbar || (keyboard && !this.host.classList.contains("compressed-keyboard-open"));
+  }
 
   private readonly activate = (): void => {
     const view = this.owner;
@@ -177,30 +235,25 @@ export class NoteEditor {
     }
 
     if (this.host.nextElementSibling !== this.cm.dom) this.cm.dom.before(this.host);
-    if (this.manualPath !== path) this.manualPath = undefined;
     const doc = this.cm.state.doc;
     const markdown = doc.toString();
     const reason = nativeReason(markdown);
-    if (this.manualPath || reason || this.failedDoc === doc) {
+    if (reason || this.failedDoc === doc) {
       this.deactivate();
-      if (this.manualPath) {
-        const button = this.notice.ownerDocument.createElement("button");
-        button.textContent = tr("Use MDXEditor", "使用 MDXEditor");
-        button.addEventListener("click", () => this.toggle());
-        this.notice.replaceChildren(button);
-        this.notice.hidden = false;
-      } else if (settings.showFallbackNotice) {
+      if (settings.showFallbackNotice) {
         this.notice.textContent = reason
           ? tr("Using the native editor for " + reasons[reason][0] + ".", "正在使用原生编辑器处理" + reasons[reason][1] + "。")
-          : tr("MDXEditor could not open this note. The native editor is active.", "MDXEditor 无法打开此笔记，已切换至原生编辑器。");
+          : tr("Rich editing is unavailable for this note. The native editor is active.", "此笔记暂不支持富文本编辑，已使用原生编辑器。");
         this.notice.hidden = false;
+        this.host.classList.add("compressed-native-fallback");
       }
       return;
     }
 
     this.notice.hidden = true;
+    this.host.classList.remove("compressed-native-fallback");
     this.host.classList.toggle("compressed-readable", settings.readableLineLength);
-    this.syncChrome(view, settings.toolbar);
+    this.syncChrome(view, settings);
     const needsSnapshot = !this.snapshot || this.snapshot.path !== path || this.syncedDoc !== doc;
     if (!needsSnapshot && this.renderedSettings === settings) return;
     if (needsSnapshot) {
@@ -232,7 +285,6 @@ export class NoteEditor {
           this.failedDoc = this.cm.state.doc;
           this.schedule();
         }}
-        useNative={this.useNative}
       />,
     );
   }
@@ -312,9 +364,11 @@ export class NoteEditor {
     });
   };
 
-  private syncChrome(view: MarkdownView, showToolbar: boolean): void {
+  private syncChrome(view: MarkdownView, settings: EditorSettings): void {
+    const visible = (element: HTMLElement) => element.ownerDocument.defaultView?.getComputedStyle(element).display !== "none";
+    if (this.inlineTitle && !visible(this.inlineTitle.element)) this.restoreTitle();
     const title = this.cm.dom.querySelector<HTMLElement>(".cm-sizer > .inline-title");
-    if (title?.parentElement) {
+    if (title?.parentElement && visible(title)) {
       this.restoreTitle();
       this.inlineTitle = { element: title, parent: title.parentElement, next: title.nextSibling };
       this.titleSlot.append(title);
@@ -327,17 +381,29 @@ export class NoteEditor {
     }
     const actions = header?.querySelector<HTMLElement>(":scope > .view-actions");
     const showsHeader = header && actions && header.ownerDocument.defaultView?.getComputedStyle(header).display !== "none";
-    const phone = Platform.isPhone || this.host.ownerDocument.body.classList.contains("is-phone");
+    const body = this.host.ownerDocument.body;
+    const phone = Platform.isPhone || body.classList.contains("is-phone");
+    const mobile = Platform.isMobile || body.classList.contains("is-mobile");
+    const keyboard = mobile && settings.mobileToolbarPosition === "keyboard";
+    this.toolbarSlot.classList.toggle("compressed-toolbar-keyboard", keyboard);
+    this.host.classList.toggle("compressed-keyboard-position", keyboard);
+    this.dismissKeyboard.hidden = !keyboard;
     if (showsHeader) {
       header.classList.add("compressed-view-header");
       header.classList.toggle("compressed-has-inline-title", Boolean(this.inlineTitle));
+    } else {
+      header?.classList.remove("compressed-view-header", "compressed-has-inline-title");
     }
-    if (showsHeader && !phone) {
+    // Keep the phone toolbar between the native controls when the inline title is in the note.
+    if (keyboard) {
+      if (this.toolbarSlot.parentElement !== this.host || this.toolbarSlot !== this.host.lastElementChild) this.host.append(this.toolbarSlot);
+    } else if (showsHeader && (!phone || this.inlineTitle)) {
       if (this.toolbarSlot.nextElementSibling !== actions) actions.before(this.toolbarSlot);
-    } else if (this.toolbarSlot.parentElement !== this.host) {
+    } else if (this.toolbarSlot.parentElement !== this.host || this.toolbarSlot !== this.host.firstElementChild) {
       this.host.prepend(this.toolbarSlot);
     }
-    this.toolbarSlot.hidden = !showToolbar;
+    if (this.host.classList.contains("compressed-editor-active")) this.syncKeyboardFocus();
+    else this.updateToolbarVisibility();
   }
 
   private restoreTitle(): void {
@@ -364,8 +430,10 @@ export class NoteEditor {
     this.restoreTitle();
     this.header?.classList.remove("compressed-view-header", "compressed-has-inline-title");
     this.header = undefined;
+    this.toolbarInteracting = false;
+    clearTimeout(this.toolbarReleaseTimer);
     this.toolbarSlot.remove();
-    this.host.classList.remove("compressed-editor-active");
+    this.host.classList.remove("compressed-editor-active", "compressed-keyboard-open", "compressed-keyboard-position", "compressed-native-fallback");
     this.notice.hidden = true;
     if (root) queueMicrotask(() => root.unmount());
   }
@@ -373,6 +441,17 @@ export class NoteEditor {
   destroy(): void {
     this.destroyed = true;
     this.chromeObserver.disconnect();
+    this.keyboardObserver.disconnect();
+    this.host.ownerDocument.defaultView?.visualViewport?.removeEventListener("resize", this.keyboardChanged);
+    for (const surface of [this.host, this.toolbarSlot]) {
+      surface.removeEventListener("focusin", this.syncKeyboardFocus);
+      surface.removeEventListener("focusout", this.queueKeyboardFocus);
+    }
+    this.dismissKeyboard.removeEventListener("click", this.hideKeyboard);
+    this.toolbarSlot.removeEventListener("pointerdown", this.beginToolbarInteraction, true);
+    this.toolbarSlot.removeEventListener("mousedown", this.keepEditorFocus, true);
+    this.host.ownerDocument.removeEventListener("pointerup", this.endToolbarInteraction, true);
+    this.host.ownerDocument.removeEventListener("pointercancel", this.endToolbarInteraction, true);
     this.deactivate();
     this.host.removeEventListener("focusin", this.activate);
     for (const surface of [this.host, this.toolbarSlot, this.cm.dom]) {

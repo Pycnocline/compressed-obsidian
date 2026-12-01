@@ -47,17 +47,6 @@ export default class CompressedObsidian extends Plugin {
     });
 
     this.addCommand({
-      id: "toggle-editor",
-      name: tr("Toggle MDXEditor for the active note", "切换当前笔记的 MDXEditor"),
-      checkCallback: checking => {
-        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-        const editor = view && [...this.editors].find(item => item.owner === view && item.canToggle());
-        if (editor && !checking) editor.toggle();
-        return Boolean(editor);
-      },
-    });
-
-    this.addCommand({
       id: "format-cjk-spacing",
       name: tr("Format Chinese spacing in current note", "整理当前笔记的中英文空格"),
       editorCallback: (editor, context) => {

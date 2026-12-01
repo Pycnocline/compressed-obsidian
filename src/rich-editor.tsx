@@ -1,17 +1,17 @@
 import {
-  BlockTypeSelect, BoldItalicUnderlineToggles, ButtonWithTooltip, CodeToggle, CreateLink,
-  HighlightToggle, InsertCodeBlock, InsertFrontmatter, InsertImage, InsertTable,
+  BlockTypeSelect, BoldItalicUnderlineToggles, ButtonWithTooltip, CodeToggle,
+  HighlightToggle, InsertCodeBlock, InsertFrontmatter, InsertTable,
   InsertThematicBreak, ListsToggle, MDXEditor, Separator, StrikeThroughSupSubToggles, UndoRedo,
   codeBlockPlugin, codeMirrorPlugin, frontmatterPlugin, headingsPlugin, imagePlugin,
   linkDialogPlugin, linkPlugin, listsPlugin, markdownShortcutPlugin, quotePlugin, tablePlugin,
   thematicBreakPlugin, usePublisher, insertMarkdown$, addTopAreaChild$,
-  createRootEditorSubscription$, realmPlugin, type Translation,
+  createRootEditorSubscription$, currentSelection$, activeEditor$, rootEditor$, realmPlugin, type Translation,
 } from "@mdxeditor/editor";
 import { Root as ToolbarRoot } from "@radix-ui/react-toolbar";
-import { FuzzySuggestModal, type App, type MarkdownView, type TFile } from "obsidian";
+import { FuzzySuggestModal, Modal, Notice, Setting, type App, type MarkdownView, type TFile } from "obsidian";
 import { Component, useContext, useMemo, type ErrorInfo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { LexicalEditor } from "lexical";
+import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, type LexicalEditor, type RangeSelection } from "lexical";
 import { tr, type EditorSettings } from "./settings";
 import { spacingPlugin } from "./rich-spacing";
 import { NoteContext, wikiPlugin } from "./wiki";
@@ -50,7 +50,7 @@ const translateEditor: Translation = (key, fallback, interpolations) => {
   return result;
 };
 
-const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; useNative: () => void }>({
+const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string }>({
   init(realm, options) {
     if (!options) return;
     realm.pubIn({
@@ -59,7 +59,7 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
       }),
       [addTopAreaChild$]: () => createPortal(
         <ToolbarRoot className="mdxeditor-toolbar compressed-toolbar" aria-labelledby={options.toolbarLabelId}>
-          <Toolbar useNative={options.useNative} />
+          <Toolbar getEditor={() => realm.getValue(activeEditor$) ?? realm.getValue(rootEditor$)} getSelection={() => realm.getValue(currentSelection$)} />
         </ToolbarRoot>,
         options.toolbar,
       ),
@@ -67,37 +67,157 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
   },
 });
 
-class WikiPicker extends FuzzySuggestModal<TFile> {
-  constructor(app: App, private readonly embed: boolean, private readonly choose: (file: TFile) => void) {
+const imageExtensions = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "heic", "heif", "tif", "tiff", "ico"]);
+type PickerKind = "note" | "attachment" | "image";
+
+function validWikiPath(file: TFile): boolean {
+  return !/[\r\n|#^\[\]]/.test(file.path);
+}
+
+function wikiMarkup(app: App, file: TFile, path: string, embed: boolean): string {
+  const target = app.metadataCache.fileToLinktext(file, path, file.extension === "md");
+  return `${embed ? "!" : ""}[[${target.replace(/[\\\]]/g, "\\$&")}]]`;
+}
+
+async function saveAttachment(app: App, path: string, file: File): Promise<TFile> {
+  // File.name is a basename; remove characters which cannot be represented in vault links.
+  const name = file.name.replace(/[\\/:*?"<>|#^\[\]\r\n]/g, "_").trim() || "attachment";
+  const destination = await app.fileManager.getAvailablePathForAttachment(name, path);
+  return app.vault.createBinary(destination, await file.arrayBuffer());
+}
+
+class VaultPicker extends FuzzySuggestModal<TFile> {
+  constructor(app: App, private readonly kind: PickerKind, private readonly choose: (file: TFile) => void) {
     super(app);
-    this.setPlaceholder(embed ? tr("Choose a vault file to embed", "选择要嵌入的库内文件") :
-      tr("Choose a note to link", "选择要链接的笔记"));
+    this.setPlaceholder(kind === "note" ? tr("Choose a note to link", "选择要链接的笔记") :
+      kind === "image" ? tr("Choose a vault image", "选择库内图片") : tr("Choose a vault file", "选择库内文件"));
   }
 
   getItems(): TFile[] {
-    return (this.embed ? this.app.vault.getFiles() : this.app.vault.getMarkdownFiles())
-      .filter(file => !/[\r\n|\[]/.test(file.path));
+    const files = this.kind === "note" ? this.app.vault.getMarkdownFiles() : this.app.vault.getFiles();
+    return files.filter(file => validWikiPath(file) && (this.kind !== "image" || imageExtensions.has(file.extension.toLowerCase())));
   }
 
-  getItemText(file: TFile): string {
-    return file.path;
-  }
-
-  onChooseItem(file: TFile): void {
-    this.choose(file);
-  }
+  getItemText(file: TFile): string { return file.path; }
+  onChooseItem(file: TFile): void { this.choose(file); }
 }
 
-function Toolbar({ useNative }: { useNative: () => void }) {
+class AttachmentModal extends Modal {
+  constructor(app: App, private readonly kind: "image" | "attachment", private readonly path: string,
+    private readonly valid: () => boolean, private readonly insert: (markdown: string) => void) { super(app); }
+
+  onOpen(): void {
+    this.setTitle(this.kind === "image" ? tr("Insert image", "插入图片") : tr("Insert attachment", "插入附件"));
+    const pick = new Setting(this.contentEl).setName(tr("From vault", "从笔记库选择"));
+    pick.addButton(button => button.setButtonText(tr("Choose", "选择")).onClick(() => {
+      this.close();
+      new VaultPicker(this.app, this.kind, file => {
+        if (this.valid()) this.insert(wikiMarkup(this.app, file, this.path, true));
+      }).open();
+    }));
+
+    const input = this.contentEl.createEl("input", { attr: { type: "file", multiple: "" } });
+    input.hidden = true;
+    if (this.kind === "image") input.accept = "image/*";
+    new Setting(this.contentEl).setName(this.kind === "image" ? tr("Import image from device", "从设备导入图片") : tr("Import file from device", "从设备导入文件"))
+      .setDesc(tr("Save in the configured attachment folder.", "保存到 Obsidian 设置的附件目录。"))
+      .addButton(button => button.setButtonText(tr("Import", "导入")).onClick(() => input.click()));
+    input.addEventListener("change", async () => {
+      const files = Array.from(input.files ?? []);
+      if (!files.length || !this.valid()) return;
+      this.close();
+      const links: string[] = [];
+      for (const file of files) {
+        if (!this.valid()) break;
+        try {
+          if (this.kind === "image" && !file.type.startsWith("image/") && !imageExtensions.has(file.name.split(".").pop()?.toLowerCase() ?? "")) {
+            throw new Error("Not an image");
+          }
+          const saved = await saveAttachment(this.app, this.path, file);
+          links.push(wikiMarkup(this.app, saved, this.path, true));
+        } catch (error) {
+          console.warn("Compressed Obsidian: attachment import failed", error);
+          new Notice(tr("Unable to import: ", "无法导入：") + file.name);
+        }
+      }
+      if (links.length && this.valid()) this.insert(links.join("\n\n"));
+      else if (links.length) new Notice(tr("Files were saved in the vault; the original note is no longer active.", "文件已保存到笔记库，但原笔记已不再处于编辑状态。"));
+    });
+    if (this.kind === "image") new Setting(this.contentEl).setName(tr("Image URL", "网络图片"))
+      .addButton(button => button.setButtonText(tr("Enter URL", "输入链接")).onClick(() => {
+        this.close();
+        new UrlModal(this.app, true, "", this.insert).open();
+      }));
+  }
+  onClose(): void { this.contentEl.empty(); }
+}
+
+class UrlModal extends Modal {
+  constructor(app: App, private readonly image: boolean, private text: string, private readonly insert: (markdown: string) => void) { super(app); }
+  onOpen(): void {
+    this.setTitle(this.image ? tr("Image URL", "网络图片") : tr("Insert link", "插入链接"));
+    let url = "";
+    new Setting(this.contentEl).setName(tr("URL", "链接地址")).addText(control => {
+      control.inputEl.type = "url";
+      control.inputEl.autocapitalize = "none";
+      control.inputEl.spellcheck = false;
+      control.setPlaceholder("https://").onChange(value => url = value.trim());
+    });
+    new Setting(this.contentEl).setName(this.image ? tr("Alt text", "替代文本") : tr("Display text", "显示文字"))
+      .addText(control => control.setValue(this.text).onChange(value => this.text = value));
+    new Setting(this.contentEl).addButton(button => button.setButtonText(tr("Insert", "插入")).setCta().onClick(() => {
+      const allowed = this.image ? /^https?:\/\//i : /^(?:https?:\/\/|mailto:|tel:|obsidian:)/i;
+      if (!allowed.test(url) || /[\s<>]/.test(url)) {
+        new Notice(tr("Enter a valid URL.", "请输入有效链接。")); return;
+      }
+      const label = (this.text || (this.image ? "" : url)).replace(/[\\\[\]]/g, "\\$&").replace(/[\r\n]+/g, " ");
+      this.close();
+      this.insert(`${this.image ? "!" : ""}[${label}](<${url}>)`);
+    }));
+  }
+  onClose(): void { this.contentEl.empty(); }
+}
+
+function Toolbar({ getEditor, getSelection }: { getEditor: () => LexicalEditor | null; getSelection: () => RangeSelection | null }) {
   const note = useContext(NoteContext);
   const insert = usePublisher(insertMarkdown$);
-  const openPicker = (embed: boolean) => {
-    if (!note) return;
-    new WikiPicker(note.app, embed, file => {
-      const target = note.app.metadataCache.fileToLinktext(file, note.path, file.extension === "md")
-        .replace(/[\\\]]/g, "\\$&");
-      insert(`${embed ? "!" : ""}[[${target}]]`);
-    }).open();
+  const capture = () => {
+    const editor = getEditor();
+    if (!note || !editor) return;
+    const range = editor.getEditorState().read(() => {
+      const selection = $getSelection() ?? getSelection();
+      return $isRangeSelection(selection) && $getNodeByKey(selection.anchor.key) && $getNodeByKey(selection.focus.key) ? selection.clone() : null;
+    });
+    const selectedText = editor.getEditorState().read(() => range?.getTextContent() ?? "");
+    const valid = () => getEditor() === editor && !!editor.getRootElement()?.isConnected && note.view.file?.path === note.path;
+    const apply = (markdown: string) => {
+      if (!valid()) {
+        new Notice(tr("The original note is no longer active.", "原笔记已不再处于编辑状态。")); return;
+      }
+      try {
+        editor.update(() => {
+          if (range && $getNodeByKey(range.anchor.key) && $getNodeByKey(range.focus.key)) $setSelection(range.clone());
+          else $getRoot().selectEnd();
+        }, { discrete: true });
+        insert(markdown);
+      } catch (error) {
+        console.warn("Compressed Obsidian: unable to restore insertion point", error);
+        new Notice(tr("Could not insert at the original cursor.", "无法在原光标位置插入。"));
+      }
+    };
+    return { valid, apply, selectedText };
+  };
+  const openPicker = () => {
+    const selection = capture();
+    if (note && selection) new VaultPicker(note.app, "note", file => selection.apply(wikiMarkup(note.app, file, note.path, false))).open();
+  };
+  const openAttachment = (kind: "image" | "attachment") => {
+    const selection = capture();
+    if (note && selection) new AttachmentModal(note.app, kind, note.path, selection.valid, selection.apply).open();
+  };
+  const openLink = () => {
+    const selection = capture();
+    if (note && selection) new UrlModal(note.app, false, selection.selectedText, selection.apply).open();
   };
 
   return (
@@ -111,16 +231,14 @@ function Toolbar({ useNative }: { useNative: () => void }) {
       <CodeToggle />
       <ListsToggle />
       <Separator />
-      <CreateLink />
-      <ButtonWithTooltip title={tr("Insert wikilink", "插入双链")} onClick={() => openPicker(false)}><EditorIcon name="link-2" /></ButtonWithTooltip>
-      <ButtonWithTooltip title={tr("Embed vault file", "嵌入库内文件")} onClick={() => openPicker(true)}><EditorIcon name="paperclip" /></ButtonWithTooltip>
-      <InsertImage />
+      <ButtonWithTooltip title={tr("Insert link", "插入链接")} onClick={openLink}><EditorIcon name="link" /></ButtonWithTooltip>
+      <ButtonWithTooltip title={tr("Insert wikilink", "插入双链")} onClick={openPicker}><EditorIcon name="link-2" /></ButtonWithTooltip>
+      <ButtonWithTooltip title={tr("Insert attachment", "插入附件")} onClick={() => openAttachment("attachment")}><EditorIcon name="paperclip" /></ButtonWithTooltip>
+      <ButtonWithTooltip title={tr("Insert image", "插入图片")} onClick={() => openAttachment("image")}><EditorIcon name="image-plus" /></ButtonWithTooltip>
       <InsertTable />
       <InsertCodeBlock />
       <InsertThematicBreak />
       <InsertFrontmatter />
-      <Separator />
-      <ButtonWithTooltip title={tr("Use native editor", "切换到原生编辑器")} onClick={useNative}><EditorIcon name="file-code" /></ButtonWithTooltip>
     </>
   );
 }
@@ -157,10 +275,9 @@ interface RichEditorProps {
   toolbarLabelId: string;
   onChange: (markdown: string, initial: boolean) => void;
   onError: (error: unknown) => void;
-  useNative: () => void;
 }
 
-export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, toolbarLabelId, onChange, onError, useNative }: RichEditorProps) {
+export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, toolbarLabelId, onChange, onError }: RichEditorProps) {
   const note = useMemo(() => ({ app, view, path }), [app, path, view]);
   const plugins = useMemo(() => {
     const openLink = (url: string) => {
@@ -187,9 +304,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
           return file ? app.vault.getResourcePath(file) : url;
         },
         imageUploadHandler: async image => {
-          const data = await image.arrayBuffer();
-          const destination = await app.fileManager.getAvailablePathForAttachment(image.name, path);
-          const file = await app.vault.createBinary(destination, data);
+          const file = await saveAttachment(app, path, image);
           const link = app.metadataCache.fileToLinktext(file, path, false);
           return link.split("/").map(part => encodeURIComponent(part).replace(/[()]/g,
             character => character === "(" ? "%28" : "%29")).join("/");
@@ -201,9 +316,9 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
         json: "JSON", md: "Markdown", py: "Python", ts: "TypeScript", yaml: "YAML",
       } }),
       markdownShortcutPlugin(),
-      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId, useNative }),
+      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId }),
     ];
-  }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, toolbarLabelId, useNative, view]);
+  }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, toolbarLabelId, view]);
 
   return (
     <NoteContext.Provider value={note}>
