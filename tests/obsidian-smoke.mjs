@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import JSZip from "jszip";
+import { jsPDF } from "jspdf";
 
 const executable = process.env.OBSIDIAN_TEST_EXECUTABLE;
 if (!executable) throw new Error("Set OBSIDIAN_TEST_EXECUTABLE to an installed Obsidian executable.");
@@ -63,6 +64,19 @@ try {
   await writeFile(join(vault, "Long.md"), Array.from({length:80}, (_,i)=>"Paragraph "+i+" with enough text to scroll.").join("\n\n")+"\n\nLast scroll marker\n");
   await writeFile(join(vault, "Native.md"), "> [!NOTE]\n> Native callout\n");
   await writeFile(join(vault, "image.png"), image);
+  const pdf = new jsPDF();pdf.text("Embedded PDF test",20,20);await writeFile(join(vault,"preview.pdf"),Buffer.from(pdf.output("arraybuffer")));
+  const wave=Buffer.alloc(44+16000);
+  wave.write("RIFF",0);wave.writeUInt32LE(wave.length-8,4);wave.write("WAVE",8);wave.write("fmt ",12);wave.writeUInt32LE(16,16);
+  wave.writeUInt16LE(1,20);wave.writeUInt16LE(1,22);wave.writeUInt32LE(8000,24);wave.writeUInt32LE(16000,28);wave.writeUInt16LE(2,32);wave.writeUInt16LE(16,34);wave.write("data",36);wave.writeUInt32LE(16000,40);
+  await writeFile(join(vault,"preview.wav"),wave);
+  await writeFile(join(vault,"preview.canvas"),JSON.stringify({nodes:[{id:"a",type:"text",text:"Canvas node",x:0,y:0,width:160,height:80},{id:"b",type:"text",text:"Next node",x:220,y:90,width:160,height:80}],edges:[{id:"e",fromNode:"a",toNode:"b"}]}));
+  await writeFile(join(vault,"preview.base"),"views:\n  - type: table\n    name: Table\n");
+  await writeFile(join(vault,"preview.txt"),"Generic attachment");
+  for(let i=0;i<profiles.length;i++){
+    await writeFile(join(vault,"Blocks-"+i+".md"),Array.from({length:20},(_,j)=>"Paragraph "+j).join("\n\n")+"\n\nTable marker\n\nCode marker\n\nLast marker\n");
+    await writeFile(join(vault,"Pictures-"+i+".md"),"![[image.png]]\n\n![Original](image.png)\n");
+    await writeFile(join(vault,"Preview-"+i+".md"),"![[preview.webm]]\n\n![Audio](preview.wav)\n\n![[preview.pdf]]\n\n![[Target]]\n\n![[preview.canvas]]\n\n![[preview.base]]\n\n![[preview.txt]]\n");
+  }
   const port = await reservePort();
   const flags = ["--disable-gpu", "--remote-debugging-port=" + port];
   if (process.getuid?.() === 0 || process.env.CI) flags.push("--no-sandbox");
@@ -100,6 +114,9 @@ try {
   assert.equal(await ev("app.vault.adapter.getBasePath()"), vault, "must only test the disposable vault");
   await ev(`[...document.querySelectorAll("button")].find(b=>b.textContent==="Trust author and enable plugins")?.click()`);
   await waitFor(() => ev(`!!app.plugins.plugins["${id}"]`), "plugin load");
+  const videoBytes=await ev(`(async()=>{const c=document.createElement("canvas");c.width=160;c.height=90;const g=c.getContext("2d");g.fillStyle="#2277dd";g.fillRect(0,0,160,90);const stream=c.captureStream(10);const recorder=new MediaRecorder(stream,{mimeType:"video/webm"}),chunks=[];recorder.ondataavailable=e=>chunks.push(e.data);const done=new Promise(r=>recorder.onstop=r);recorder.start();for(let i=0;i<4;i++){g.fillRect(i*10,0,10,10);await new Promise(r=>setTimeout(r,100));}recorder.stop();await done;stream.getTracks().forEach(t=>t.stop());return Array.from(new Uint8Array(await new Blob(chunks,{type:"video/webm"}).arrayBuffer()));})()`);
+  await writeFile(join(vault,"preview.webm"),Buffer.from(videoBytes));
+  await waitFor(()=>ev('!!app.vault.getFileByPath("preview.webm")'),"video fixture indexed");
   const command = name => ev(`app.commands.executeCommandById(${JSON.stringify(id + ":" + name)})`);
   const open = async (name, rich = true) => {
     await ev(`app.workspace.getLeaf(false).openFile(app.vault.getAbstractFileByPath(${JSON.stringify(name)}),{state:{mode:"source",source:false}})`);
@@ -127,6 +144,55 @@ try {
     } else {
       await send("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
+    }
+  };
+  const clickPoint=async (point,p)=>{
+    if(p.mobile){
+      await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[point]});
+      await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    }else{
+      await send("Input.dispatchMouseEvent",{type:"mousePressed",...point,button:"left",clickCount:1});
+      await send("Input.dispatchMouseEvent",{type:"mouseReleased",...point,button:"left",clickCount:1});
+    }
+  };
+  const clickElement=async (selector,p,index=0)=>{
+    await ev(`(()=>{const e=document.querySelectorAll(${JSON.stringify(selector)})[${index}];if(!e)throw new Error("element not found");e.scrollIntoView({block:"nearest",inline:"nearest"});})()`);
+    let previous=null;
+    const point=await waitFor(async()=>{
+      const hit=await ev(`(()=>{const e=document.querySelectorAll(${JSON.stringify(selector)})[${index}];if(!e)return null;const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {x,y,visible:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(x,y))};})()`);
+      const stable=hit?.visible&&previous&&Math.abs(previous.x-hit.x)<1&&Math.abs(previous.y-hit.y)<1;
+      previous=hit;
+      return stable?{x:hit.x,y:hit.y}:false;
+    },"stable click target "+selector);
+    await clickPoint(point,p);
+  };
+  const focusText=async text=>{
+    assert(await select(text,true));
+    await ev(`(()=>{const s=getSelection();const e=s.anchorNode.parentElement;const scroll=e.closest(".compressed-note-scroll");const a=e.getBoundingClientRect(),b=scroll.getBoundingClientRect();scroll.scrollTop+=a.top-b.top-b.height/3;})()`);
+    await delay(100);
+  };
+  const checkMenu=async (profile,label,option)=>{
+    await tapToolbar(label,profile);
+    const geometry=await waitFor(()=>ev(`(()=>{const m=document.querySelector(".compressed-choice-menu"),a=document.querySelector('[aria-expanded=true].compressed-choice');if(!m||!a)return false;const r=m.getBoundingClientRect(),b=a.getBoundingClientRect(),v=document.querySelector(".app-container").getBoundingClientRect();if(r.height<30)return false;return {r:r.toJSON(),b:b.toJSON(),v:v.toJSON(),bg:getComputedStyle(m).backgroundColor,focused:!!document.activeElement.closest(".compressed-note-content")};})()`),"anchored menu");
+    const {r,b,v,bg,focused}=geometry;
+    assert(r.left>=0&&r.right<=profile.width+1&&r.top>=0&&r.bottom<=v.bottom+1,JSON.stringify(geometry));
+    assert(Math.abs(r.bottom-b.top)<=10||Math.abs(r.top-b.bottom)<=10,JSON.stringify(geometry));
+    assert(bg!=="rgba(0, 0, 0, 0)"&&focused,"styled menu keeps editor focused");
+    const index=await ev(`[...document.querySelectorAll(".compressed-choice-option")].findIndex(e=>e.textContent.trim()===${JSON.stringify(option)})`);
+    assert(index>=0);
+    await clickElement(".compressed-choice-option",profile,index);
+    await waitFor(()=>ev('!document.querySelector(".compressed-choice-menu")'),"menu closed");
+  };
+  const checkToolbarAlignment=async (profile,keyboard)=>{
+    const metrics=await ev(`(()=>{const t=document.querySelector(".compressed-toolbar"),r=t.getBoundingClientRect(),slot=t.parentElement.getBoundingClientRect(),buttons=[...t.querySelectorAll("button")].filter(b=>b.getBoundingClientRect().left>=r.left-1&&b.getBoundingClientRect().right<=r.right+1).map(b=>({rect:b.getBoundingClientRect().toJSON(),line:getComputedStyle(b).lineHeight})),d=document.querySelector(".compressed-dismiss-keyboard").getBoundingClientRect(),s=document.querySelector(".compressed-note-scroll").getBoundingClientRect(),app=document.querySelector(".app-container").getBoundingClientRect();return {r:r.toJSON(),slot:slot.toJSON(),buttons,d:d.toJSON(),s:s.toJSON(),app:app.toJSON()};})()`);
+    assert(metrics.buttons.length>0);
+    for(const {rect} of metrics.buttons)assert(Math.abs((rect.top+rect.bottom-metrics.r.top-metrics.r.bottom)/2)<=2&&rect.top>=metrics.r.top-1&&rect.bottom<=metrics.r.bottom+1,JSON.stringify(metrics));
+    if(keyboard){
+      assert(Math.abs((metrics.d.top+metrics.d.bottom-metrics.r.top-metrics.r.bottom)/2)<=2);
+      assert(Math.abs(metrics.slot.bottom-metrics.app.bottom)<=2);
+      assert(Math.abs(metrics.s.bottom-metrics.slot.top)<=2);
+    }else if(profile.phone){
+      assert(Math.abs(metrics.s.bottom-metrics.app.bottom)<=2,"no empty keyboard gap: "+JSON.stringify(metrics));
     }
   };
   const updateSettings = async patch => ev(`(()=>{const p=app.plugins.plugins["compressed-obsidian"];const settings=p.editorSettings;return p.updateSettings({...settings,...${JSON.stringify(patch)},format:{...settings.format,...(${JSON.stringify(patch)}.format||{})}})})()`);
@@ -364,6 +430,105 @@ try {
       await updateSettings({mobileToolbarPosition:"header"});
       await open(name+".md");
     });
+    await step(profile.name+" anchored formatting menu and toolbar alignment",async()=>{
+      await open("Blocks-"+index+".md");
+      await focusText("Paragraph 2");
+      if(profile.mobile)await ev('document.documentElement.style.setProperty("--keyboard-height","300px")');
+      await checkToolbarAlignment(profile,false);
+      await checkMenu(profile,"Block type","Heading 2");
+      await waitFor(async()=> (await value()).includes("## Paragraph 2"),"heading selected");
+      if(profile.mobile){
+        await updateSettings({mobileToolbarPosition:"keyboard"});
+        await focusText("Paragraph 3");
+        await checkToolbarAlignment(profile,true);
+        await checkMenu(profile,"Block type","Quote");
+        await waitFor(async()=> (await value()).includes("> Paragraph 3"),"keyboard toolbar quote selected");
+      }
+    });
+    await step(profile.name+" table focus and disabled toolbar touch",async()=>{
+      await focusText("Table marker");
+      await ev(`(()=>{const s=document.querySelector(".compressed-note-scroll");window.__scrollTrace=[s.scrollTop];s.addEventListener("scroll",()=>window.__scrollTrace.push(s.scrollTop));})()`);
+      await tapToolbar("Insert Table",profile);
+      await waitFor(()=>ev('!!document.activeElement.closest("table")'),"inserted table focused");
+      assert(await ev(`(()=>{const a=document.activeElement.getBoundingClientRect(),s=document.querySelector(".compressed-note-scroll").getBoundingClientRect();return a.top>=s.top-1&&a.bottom<=s.bottom+1})()`),"focused cell visible");
+      await send("Input.insertText",{text:"Cell text"});
+      await waitFor(()=>ev('document.activeElement.textContent.includes("Cell text")'),"table input visible");
+      assert(await ev('[...document.querySelectorAll(".compressed-toolbar button")].find(b=>b.getAttribute("aria-label")==="Insert Table").disabled'));
+      await tapToolbar("Insert Table",profile);
+      await delay(250);
+      assert(await ev('!!document.activeElement.closest("table")'),"disabled table button retained focus");
+      if(profile.mobile)assert(await ev('!document.querySelector(".compressed-toolbar-slot").hidden && document.querySelector(".compressed-editor-host").classList.contains("compressed-keyboard-open")'));
+      const trace=await ev("window.__scrollTrace");
+      console.log("Table insertion scroll trace",profile.name,JSON.stringify(trace));
+      assert(!trace.some((x,i)=>i>1&&Math.abs(x-trace[i-1])>100&&Math.sign(x-trace[i-1])===-Math.sign(trace[i-1]-trace[i-2])&&Math.abs(trace[i-1]-trace[i-2])>100),"no large scroll reversal: "+JSON.stringify(trace));
+      await focusText("Code marker");
+      await waitFor(async()=> (await value()).includes("Cell text"),"table input saved after leaving cell");
+    });
+    await step(profile.name+" code block layout, language and typing",async()=>{
+      await focusText("Code marker");
+      await tapToolbar("Insert Code Block",profile);
+      await waitFor(()=>ev('!!document.activeElement.closest(".compressed-code-body")'),"inserted code focused");
+      await send("Input.insertText",{text:"echo hello"});
+      await waitFor(async()=> (await value()).includes("echo hello"),"code saved");
+      assert(await ev(`(()=>{const b=document.querySelector(".compressed-code-block"),h=b.querySelector(".compressed-code-header").getBoundingClientRect(),c=b.querySelector(".compressed-code-body").getBoundingClientRect(),e=b.querySelector(".cm-editor");return h.bottom<=c.top+1&&h.width<=b.clientWidth+1&&getComputedStyle(e).fontFamily===getComputedStyle(b.querySelector(".cm-content")).fontFamily})()`),"non-overlapping code toolbar and monospaced body");
+      await clickElement(".compressed-code-header .compressed-choice",profile);
+      await waitFor(()=>ev('!!document.querySelector(".compressed-choice-menu")'),"code language menu");
+      const lang=await ev('[...document.querySelectorAll(".compressed-choice-option")].findIndex(e=>e.textContent.trim()==="Shell")');
+      assert(lang>=0);await clickElement(".compressed-choice-option",profile,lang);
+      await waitFor(async()=> (await value()).includes("```bash"),"language saved");
+      await waitFor(()=>ev('!!document.activeElement.closest(".compressed-code-body")'),"code focus after language change");
+      if(profile.mobile)await ev('document.documentElement.style.removeProperty("--keyboard-height")');
+    });
+    await step(profile.name+" image properties and enlarged preview round trip",async()=>{
+      await open("Pictures-"+index+".md");
+      await waitFor(()=>ev('document.querySelectorAll(".compressed-image-edit").length===2 && document.querySelectorAll(".compressed-note-content img").length===2'),"both image variants");
+      const editImage=async(i,remark)=>{
+        await clickElement(".compressed-image-edit",profile,i);
+        await waitFor(()=>ev('!!document.querySelector(".compressed-image-properties")'),"image properties modal");
+        await ev(`(()=>{const root=document.querySelector(".compressed-image-properties"),inputs=[...root.querySelectorAll("input")];const values=["120","70",${JSON.stringify(remark)}];inputs.forEach((e,i)=>{e.value=values[i];e.dispatchEvent(new Event("input",{bubbles:true}))});[...root.querySelectorAll("button")].find(b=>b.textContent==="Apply").click();})()`);
+        await waitFor(async()=> (await value()).includes(remark+"|120x70"),"image attributes saved");
+      };
+      await editImage(0,"Wiki remark");await editImage(1,"Markdown remark");
+      assert(await ev(`(()=>{const images=[...document.querySelectorAll(".compressed-note-content img")];return images.every(img=>{const r=img.getBoundingClientRect();return Math.abs(r.width-120)<=2&&Math.abs(r.height-70)<=2;})})()`),"rendered dimensions 120x70");
+      await clickElement(".compressed-note-content img",profile,0);
+      await waitFor(()=>ev('!!document.querySelector(".compressed-image-viewer-modal") && document.querySelector(".compressed-image-viewer-scale")?.textContent==="100%"'),"image viewer fit");
+      await clickElement('.compressed-image-viewer-controls button[aria-label="Zoom in"]',profile);
+      await waitFor(()=>ev('parseInt(document.querySelector(".compressed-image-viewer-scale")?.textContent)>100'),"zoom in touch");
+      if(profile.mobile){
+        await clickElement('.compressed-image-viewer-controls button[aria-label="Fit image"]',profile);
+        await waitFor(()=>ev('document.querySelector(".compressed-image-viewer-scale").textContent==="100%"'),"reset zoom");
+        const stage=await ev('document.querySelector(".compressed-image-viewer-stage").getBoundingClientRect().toJSON()');
+        assert(stage.width>160&&stage.height>100,JSON.stringify(stage));
+        const x=stage.left+stage.width/2,y=stage.top+stage.height/2;
+        await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:x-25,y,id:1},{x:x+25,y,id:2}]});
+        await send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:x-65,y,id:1},{x:x+65,y,id:2}]});
+        await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+        await waitFor(()=>ev('parseInt(document.querySelector(".compressed-image-viewer-scale").textContent)>150'),"two-finger image zoom");
+      }
+      await clickElement('.compressed-image-viewer-controls button[aria-label="Close preview"]',profile);
+      await waitFor(()=>ev('!document.querySelector(".compressed-image-viewer-modal")'),"viewer closed");
+      await clickElement('.compressed-image-controls button[aria-label="Enlarge image"]',profile);
+      await waitFor(()=>ev('!!document.querySelector(".compressed-image-viewer-modal")'),"Markdown image viewer");
+      await clickElement('.compressed-image-viewer-controls button[aria-label="Close preview"]',profile);
+      await waitFor(()=>ev('!document.querySelector(".compressed-image-viewer-modal")'),"viewer closed");
+      await ev("app.workspace.activeLeaf.view.save()");
+      const saved=await readFile(join(vault,"Pictures-"+index+".md"),"utf8");
+      assert(saved.includes("![[image.png|Wiki remark|120x70]]")&&saved.includes("Markdown remark|120x70")&&!saved.includes("<img"),saved);
+      await assertMode("preview",false,false);
+      await waitFor(()=>ev('document.querySelectorAll(".markdown-preview-view img").length>=2 && [...document.querySelectorAll(".markdown-preview-view img")].every(i=>i.getAttribute("width")==="120"&&i.getAttribute("height")==="70")'),"native image attributes preserved");
+      await assertMode("source",false,true);
+    });
+    await step(profile.name+" native attachment previews",async()=>{
+      await open("Preview-"+index+".md");
+      await waitFor(()=>ev(`(()=>{const root=document.querySelector(".compressed-note-content");return !!root.querySelector("video[controls][playsinline]")&&!!root.querySelector("audio[controls]")&&!!root.querySelector(".pdf-embed")&&!!root.querySelector(".markdown-embed-content")&&!!root.querySelector(".compressed-canvas-overview svg rect")&&!!root.querySelector(".bases-embed")&&!!root.querySelector(".file-embed.mod-generic");})()`),"all registered embed renderers",30000);
+      await waitFor(()=>ev(`(()=>{const root=document.querySelector(".compressed-note-content"),v=root.querySelector("video"),a=root.querySelector("audio");return v.readyState>=1&&a.readyState>=1&&v.videoWidth===160&&a.duration>0})()`),"media metadata decoded",30000);
+      await ev(`(()=>{const p=document.querySelector(".compressed-note-content .pdf-embed"),s=document.querySelector(".compressed-note-scroll");s.scrollTop+=p.getBoundingClientRect().top-s.getBoundingClientRect().top;})()`);
+      await waitFor(()=>ev(`(()=>{const p=document.querySelector(".compressed-note-content .pdf-embed"),c=p?.querySelector("canvas"),r=c?.getBoundingClientRect();if(!c||!r||r.width<10||r.height<10||!c.width||!c.height)return false;const ctx=c.getContext("2d");if(!ctx)return false;const pixels=ctx.getImageData(0,0,c.width,c.height).data;let dark=0,light=0;for(let i=0;i<pixels.length;i+=4){if(pixels[i+3]===255){if(pixels[i]<80&&pixels[i+1]<80&&pixels[i+2]<80)dark++;if(pixels[i]>220&&pixels[i+1]>220&&pixels[i+2]>220)light++;}}return dark>10&&light>10;})()`),"actual PDF page pixels rendered",30000);
+      assert(await ev('document.querySelectorAll(".compressed-attachment-footer button").length>=7'));
+      assert((await value()).includes("![Audio](preview.wav)"));
+    });
+    await updateSettings({mobileToolbarPosition:"header"});
+    await open(name+".md");
   }
   await size(profiles[1]);
   await step("Phone to tablet responsive transition", () => layout(profiles[1]));

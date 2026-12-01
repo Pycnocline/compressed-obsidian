@@ -1,6 +1,6 @@
 {
   "name": "compressed-obsidian",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,8 +10,14 @@
     "test:host": "node tests/obsidian-smoke.mjs"
   },
   "dependencies": {
+    "@codemirror/language-data": "6.5.2",
+    "@lexical/react": "0.48.0",
+    "@lexical/rich-text": "0.48.0",
+    "@lexical/selection": "0.48.0",
+    "@lexical/utils": "0.48.0",
     "@mdxeditor/editor": "4.5.0",
     "@radix-ui/react-toolbar": "1.2.1",
+    "codemirror": "6.0.2",
     "diff": "^8.0.2",
     "docx": "9.16.2",
     "html2canvas": "1.4.1",

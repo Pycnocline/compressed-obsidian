@@ -1,17 +1,23 @@
 import {
-  BlockTypeSelect, BoldItalicUnderlineToggles, ButtonWithTooltip, CodeToggle,
-  HighlightToggle, InsertCodeBlock, InsertFrontmatter, InsertTable,
+  BoldItalicUnderlineToggles, ButtonWithTooltip, CodeToggle,
+  HighlightToggle, InsertFrontmatter,
   InsertThematicBreak, ListsToggle, MDXEditor, Separator, StrikeThroughSupSubToggles, UndoRedo,
-  codeBlockPlugin, codeMirrorPlugin, frontmatterPlugin, headingsPlugin, imagePlugin,
+  codeBlockPlugin, frontmatterPlugin, headingsPlugin, imagePlugin,
   linkDialogPlugin, linkPlugin, listsPlugin, markdownShortcutPlugin, quotePlugin, tablePlugin,
   thematicBreakPlugin, usePublisher, insertMarkdown$, addTopAreaChild$,
-  createRootEditorSubscription$, currentSelection$, activeEditor$, rootEditor$, realmPlugin, type Translation,
+  createRootEditorSubscription$, currentSelection$, activeEditor$, rootEditor$, realmPlugin, useCellValue, currentBlockType$, editorInTable$, editorInFocus$, readOnly$, $createTableNode, $createCodeBlockNode, type Translation,
 } from "@mdxeditor/editor";
 import { Root as ToolbarRoot } from "@radix-ui/react-toolbar";
 import { FuzzySuggestModal, Modal, Notice, Setting, type App, type MarkdownView, type TFile } from "obsidian";
-import { Component, useContext, useMemo, type ErrorInfo, type ReactNode } from "react";
+import { Component, useContext, useMemo, type ErrorInfo, type ReactNode, type FC } from "react";
 import { createPortal } from "react-dom";
-import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, type LexicalEditor, type RangeSelection } from "lexical";
+import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, $createParagraphNode, HISTORY_PUSH_TAG, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
+import { $createHeadingNode, $createQuoteNode } from "@lexical/rich-text";
+import { $insertNodeToNearestRoot } from "@lexical/utils";
+import { $setBlocksType } from "@lexical/selection";
+import { EditorChoice } from "./editor-choice";
+import { NativeCodeBlock } from "./editor-code-block";
+import { NativeImageToolbar, portableImagePlugin } from "./image-properties";
 import { tr, type EditorSettings } from "./settings";
 import { spacingPlugin } from "./rich-spacing";
 import { NoteContext, wikiPlugin } from "./wiki";
@@ -37,6 +43,7 @@ const labels: Record<string, string> = {
   "toolbar.numberedList": "有序列表",
   "toolbar.checkList": "任务列表",
   "toolbar.codeBlock": "插入代码块",
+  "toolbar.table": "插入表格",
   "toolbar.editFrontmatter": "编辑属性",
   "toolbar.insertFrontmatter": "插入属性",
 };
@@ -178,9 +185,75 @@ class UrlModal extends Modal {
   onClose(): void { this.contentEl.empty(); }
 }
 
+function focusInsertedBlock(editor: LexicalEditor, key: string) {
+  const win=editor.getRootElement()?.ownerDocument.defaultView;
+  if(!win) return;
+  let attempts=0;
+  const tryFocus=()=>{
+    const host=editor.getElementByKey(key);
+    if(!host?.isConnected){
+      if(++attempts<30)win.requestAnimationFrame(tryFocus);
+      return;
+    }
+    const cell=host.querySelector<HTMLElement>("table tr > :is(th,td):not([data-tool-cell]) [contenteditable=true]");
+    const code=host.querySelector<HTMLElement>(".compressed-code-body .cm-content");
+    const target=cell??code;
+    if(!target){if(++attempts<30)win.requestAnimationFrame(tryFocus);return;}
+    // The root selection was never scrolled into view. Focus the real nested
+    // editor once, then adjust only the document scroller if necessary.
+    if(cell)cell.closest("td,th")?.dispatchEvent(new MouseEvent("click",{bubbles:true}));
+    target.focus({preventScroll:true});
+    const scroll=host.closest<HTMLElement>(".compressed-note-scroll");
+    if(scroll){
+      const b=target.getBoundingClientRect(),r=scroll.getBoundingClientRect();
+      const pad=12;
+      if(b.bottom>r.bottom-pad) scroll.scrollTop+=b.bottom-r.bottom+pad;
+      else if(b.top<r.top+pad) scroll.scrollTop-=r.top+pad-b.top;
+    }
+  };
+  win.requestAnimationFrame(tryFocus);
+}
+
 function Toolbar({ getEditor, getSelection }: { getEditor: () => LexicalEditor | null; getSelection: () => RangeSelection | null }) {
   const note = useContext(NoteContext);
   const insert = usePublisher(insertMarkdown$);
+  const blockType = useCellValue(currentBlockType$);
+  const inTable = useCellValue(editorInTable$);
+  const editorFocus = useCellValue(editorInFocus$);
+  const readOnly = useCellValue(readOnly$);
+  const inCode = editorFocus?.editorType === "codeblock";
+  const blockChoices = [{value:"paragraph",label:tr("Paragraph","正文")},{value:"quote",label:tr("Quote","引用")},...Array.from({length:6},(_,i)=>({value:"h"+(i+1),label:tr("Heading "+(i+1),"标题 "+(i+1))}))];
+  const changeBlock = (type:string) => {
+    const editor=getEditor(); if(!editor) return;
+    editor.update(()=>{
+      let selection=$getSelection();
+      if(!$isRangeSelection(selection)){
+        const saved=getSelection();
+        if(saved && $getNodeByKey(saved.anchor.key) && $getNodeByKey(saved.focus.key)){
+          selection=saved.clone();$setSelection(selection);
+        }
+      }
+      if($isRangeSelection(selection)){
+        $setBlocksType(selection,()=> type==="quote"?$createQuoteNode():type==="paragraph"?$createParagraphNode():$createHeadingNode(type as "h1"|"h2"|"h3"|"h4"|"h5"|"h6"));
+      }
+    },{tag:[HISTORY_PUSH_TAG,SKIP_SCROLL_INTO_VIEW_TAG]});
+    editor.getRootElement()?.focus({preventScroll:true});
+  };
+  const insertBlock = (kind:"table"|"code") => {
+    const editor=getEditor();if(!editor || inTable || inCode || readOnly)return;
+    let key:string|undefined;
+    editor.update(()=>{
+      if(!$isRangeSelection($getSelection())){
+        const saved=getSelection();
+        if(saved && $getNodeByKey(saved.anchor.key) && $getNodeByKey(saved.focus.key))$setSelection(saved.clone());
+        else $getRoot().selectEnd();
+      }
+      const node=kind==="table"?$createTableNode({type:"table",children:Array.from({length:3},()=>({type:"tableRow",children:Array.from({length:3},()=>({type:"tableCell",children:[]}))}))}):$createCodeBlockNode({code:"",language:"",meta:""});
+      $insertNodeToNearestRoot(node);
+      key=node.getKey();
+      $setSelection(null);
+    },{tag:[HISTORY_PUSH_TAG,SKIP_DOM_SELECTION_TAG,SKIP_SCROLL_INTO_VIEW_TAG],onUpdate:()=>{if(key)focusInsertedBlock(editor,key);}});
+  };
   const capture = () => {
     const editor = getEditor();
     if (!note || !editor) return;
@@ -224,7 +297,7 @@ function Toolbar({ getEditor, getSelection }: { getEditor: () => LexicalEditor |
     <>
       <UndoRedo />
       <Separator />
-      <BlockTypeSelect />
+      <EditorChoice label={tr("Block type","段落样式")} value={blockType||"paragraph"} items={blockChoices} onChange={changeBlock} disabled={inCode||inTable||readOnly} />
       <BoldItalicUnderlineToggles options={["Bold", "Italic"]} />
       <StrikeThroughSupSubToggles options={["Strikethrough"]} />
       <HighlightToggle />
@@ -235,8 +308,8 @@ function Toolbar({ getEditor, getSelection }: { getEditor: () => LexicalEditor |
       <ButtonWithTooltip title={tr("Insert wikilink", "插入双链")} onClick={openPicker}><EditorIcon name="link-2" /></ButtonWithTooltip>
       <ButtonWithTooltip title={tr("Insert attachment", "插入附件")} onClick={() => openAttachment("attachment")}><EditorIcon name="paperclip" /></ButtonWithTooltip>
       <ButtonWithTooltip title={tr("Insert image", "插入图片")} onClick={() => openAttachment("image")}><EditorIcon name="image-plus" /></ButtonWithTooltip>
-      <InsertTable />
-      <InsertCodeBlock />
+      <ButtonWithTooltip title={tr("Insert Table","插入表格")} disabled={inTable||inCode||readOnly} onClick={()=>insertBlock("table")}><EditorIcon name="table"/></ButtonWithTooltip>
+      <ButtonWithTooltip title={tr("Insert Code Block","插入代码块")} disabled={inTable||inCode||readOnly} onClick={()=>insertBlock("code")}><EditorIcon name="square-code"/></ButtonWithTooltip>
       <InsertThematicBreak />
       <InsertFrontmatter />
     </>
@@ -295,6 +368,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
       linkDialogPlugin({ onClickLinkCallback: openLink }),
       imagePlugin({
         allowSetImageDimensions: false,
+        EditImageToolbar: NativeImageToolbar as unknown as FC,
         disableImageResize: true,
         imagePreviewHandler: async url => {
           if (/^(?:[\w+.-]+:|\/\/)/.test(url)) return url;
@@ -310,11 +384,8 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
             character => character === "(" ? "%28" : "%29")).join("/");
         },
       }),
-      codeBlockPlugin(),
-      codeMirrorPlugin({ codeBlockLanguages: {
-        "": "Plain text", bash: "Shell", css: "CSS", html: "HTML", js: "JavaScript",
-        json: "JSON", md: "Markdown", py: "Python", ts: "TypeScript", yaml: "YAML",
-      } }),
+      portableImagePlugin(),
+      codeBlockPlugin({codeBlockEditorDescriptors:[{match:()=>true,priority:0,Editor:NativeCodeBlock}]}),
       markdownShortcutPlugin(),
       editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId }),
     ];

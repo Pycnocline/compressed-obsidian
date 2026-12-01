@@ -1,0 +1,103 @@
+import { useLayoutEffect, useEffect, useRef } from "react";
+import { EditorState, Compartment } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { basicSetup } from "codemirror";
+import { languages } from "@codemirror/language-data";
+import { $getNodeByKey, $setSelection, SKIP_DOM_SELECTION_TAG } from "lexical";
+import { useCodeBlockEditorContext, usePublisher, useCellValue, editorInFocus$, readOnly$, type CodeBlockEditorProps } from "@mdxeditor/editor";
+import { EditorChoice } from "./editor-choice";
+import { EditorIcon } from "./editor-icons";
+import { tr } from "./settings";
+
+const languageChoices = [
+  ["", "Plain text", "纯文本"], ["bash","Shell","Shell"], ["css","CSS","CSS"],
+  ["html","HTML","HTML"], ["js","JavaScript","JavaScript"], ["json","JSON","JSON"],
+  ["md","Markdown","Markdown"], ["py","Python","Python"], ["ts","TypeScript","TypeScript"],
+  ["yaml","YAML","YAML"], ["cpp","C++","C++"], ["java","Java","Java"],
+  ["go","Go","Go"], ["rs","Rust","Rust"], ["sql","SQL","SQL"]
+] as const;
+const codeTheme = EditorView.theme({
+  "&": {backgroundColor: "transparent", color: "var(--code-normal)", fontSize: "var(--code-size, 0.9em)"},
+  ".cm-content, .cm-gutters": {fontFamily: "var(--font-monospace)", lineHeight: "1.55"},
+  ".cm-content": {padding: "8px 0"},
+  ".cm-line": {padding: "0 10px"},
+  ".cm-scroller": {fontFamily: "var(--font-monospace)", overflow: "auto"},
+  ".cm-gutters": {backgroundColor: "transparent", color: "var(--text-faint)", borderRight: "1px solid var(--background-modifier-border)"},
+  ".cm-activeLine, .cm-activeLineGutter": {backgroundColor: "var(--background-modifier-hover)"},
+  ".cm-cursor, .cm-dropCursor": {borderLeftColor: "var(--text-accent)"},
+  "&.cm-focused": {outline: "none"},
+  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": {background: "var(--text-selection)"}
+});
+
+export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeBlockEditorProps) {
+  const { parentEditor, lexicalNode, setCode, setLanguage } = useCodeBlockEditorContext();
+  const readOnly = useCellValue(readOnly$);
+  const setInFocus = usePublisher(editorInFocus$);
+  const holder = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const languageSlot = useRef(new Compartment());
+  const readOnlySlot = useRef(new Compartment());
+  const change = useRef(setCode);
+  const focus = useRef(() => {});
+  const codeValue = useRef(code);
+  change.current = setCode;
+  codeValue.current = code;
+  focus.current = () => {
+    const current = view.current;
+    if (!current) return;
+    parentEditor.update(() => $setSelection(null), {tag: SKIP_DOM_SELECTION_TAG});
+    setInFocus({editorType:"codeblock", rootNode:lexicalNode, editorRef:{getCodemirror:()=>current}});
+    current.contentDOM.focus({preventScroll:true});
+  };
+  useLayoutEffect(() => {
+    const element = holder.current;
+    if (!element) return;
+    const cm = new EditorView({
+      parent:element,
+      state:EditorState.create({doc:codeValue.current, extensions:[
+        basicSetup, codeTheme, EditorView.lineWrapping, languageSlot.current.of([]),
+        readOnlySlot.current.of([EditorState.readOnly.of(readOnly),EditorView.editable.of(!readOnly)]),
+        EditorView.updateListener.of(update => {
+          if (update.docChanged && !update.transactions.some(t => t.annotation(externalCode))) change.current(update.state.doc.toString());
+        }),
+        EditorView.domEventHandlers({
+          focus: () => {parentEditor.update(()=>$setSelection(null),{tag:SKIP_DOM_SELECTION_TAG});setInFocus({editorType:"codeblock",rootNode:lexicalNode,editorRef:{getCodemirror:()=>cm}});}
+        }),
+      ]})
+    });
+    view.current = cm;
+    const stop = (e: Event) => e.stopPropagation();
+    element.addEventListener("keydown",stop);
+    return () => {element.removeEventListener("keydown",stop); view.current=null;cm.destroy();};
+  }, [parentEditor, nodeKey]);
+  useEffect(() => { focusEmitter.subscribe(() => focus.current()); return () => {focusEmitter.subscribe(()=>{});}; }, [focusEmitter]);
+  useEffect(() => {
+    const cm = view.current;
+    if (cm && cm.state.doc.toString() !== code) cm.dispatch({changes:{from:0,to:cm.state.doc.length,insert:code}, annotations:externalCode.of(true)});
+  }, [code]);
+  useEffect(() => {view.current?.dispatch({effects:readOnlySlot.current.reconfigure([EditorState.readOnly.of(readOnly),EditorView.editable.of(!readOnly)])});},[readOnly]);
+  useEffect(() => {
+    let cancelled = false;
+    const canonical = language.toLowerCase();
+    const found = languages.find(l=>l.name.toLowerCase()===canonical || l.alias.includes(canonical) || l.extensions.includes(canonical));
+    view.current?.dispatch({effects:languageSlot.current.reconfigure([])});
+    if(found) void found.load().then(support=>{
+      if(!cancelled) view.current?.dispatch({effects:languageSlot.current.reconfigure(support.extension)});
+    }).catch(()=>{});
+    return ()=>{cancelled=true;};
+  },[language]);
+  const items = languageChoices.map(([value,en,zh])=>({value,label:tr(en,zh)}));
+  if(!items.some(x=>x.value===language)) items.push({value:language as typeof items[number]["value"],label:language});
+  return <div className="compressed-code-block" data-editor-block-type="codeblock">
+    <div className="compressed-code-header">
+      <EditorChoice label={tr("Code language","代码语言")} value={language} items={items} disabled={readOnly} onChange={next=>{setLanguage(next);focus.current();}}/>
+      <button type="button" className="compressed-code-delete clickable-icon" aria-label={tr("Delete code block","删除代码块")} disabled={readOnly}
+        onMouseDown={e=>e.preventDefault()} onClick={()=>parentEditor.update(()=>{$getNodeByKey(nodeKey)?.remove();})}>
+        <EditorIcon name="trash-2"/>
+      </button>
+    </div>
+    <div className="compressed-code-body" ref={holder}/>
+  </div>;
+}
+import { Annotation } from "@codemirror/state";
+const externalCode = Annotation.define<boolean>();

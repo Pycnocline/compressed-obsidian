@@ -3,38 +3,47 @@ import {
   addSyntaxExtension$, addToMarkdownExtension$, realmPlugin,
   type LexicalExportVisitor, type MdastImportVisitor,
 } from "@mdxeditor/editor";
-import { $applyNodeReplacement, DecoratorNode, type NodeKey, type SerializedLexicalNode } from "lexical";
-import { Component, MarkdownRenderer, type App, type MarkdownView } from "obsidian";
-import { createContext, useContext, useEffect, useRef, type ReactElement } from "react";
+import { $applyNodeReplacement, $getNodeByKey, DecoratorNode, HISTORY_PUSH_TAG, SKIP_DOM_SELECTION_TAG, SKIP_SCROLL_INTO_VIEW_TAG, type LexicalEditor, type NodeKey, type SerializedLexicalNode } from "lexical";
+import { type App, type MarkdownView } from "obsidian";
+import { createContext, useContext, type ReactElement } from "react";
+import { AttachmentPreview, imagePath, nonImageAttachment } from "./attachment-preview";
+import type { Image } from "mdast";
+import { toMarkdown } from "mdast-util-to-markdown";
+import { ImageActionRow, ImagePropertiesModal } from "./image-properties";
+import { parseImageAttributes, formatImageAttributes } from "./image-attributes";
 import { wikiFromMarkdown, wikiSyntax, wikiToMarkdown, type WikiLink } from "./wiki-syntax";
 
 export const NoteContext = createContext<{ app: App; view: MarkdownView; path: string } | null>(null);
 
-function WikiLinkView({ raw }: { raw: string }) {
+function WikiLinkView({ raw, editor, nodeKey }: { raw: string; editor: LexicalEditor; nodeKey: NodeKey }) {
   const context = useContext(NoteContext);
   const embed = raw.startsWith("!");
   const content = raw.slice(embed ? 3 : 2, -2);
   const [link, ...label] = content.split("|");
   const target = (link ?? "").replace(/\\([\[\]\\])/g, "$1");
   const display = label.join("|") || target;
-  const element = useRef<HTMLSpanElement>(null);
+  const isImage = embed && imagePath.test(target);
+  const attrs = parseImageAttributes(label.join("|"));
+  const edit = () => {
+    if (!context) return;
+    new ImagePropertiesModal(context.app, attrs, next => {
+      editor.update(() => {
+        const node = $getNodeByKey(nodeKey);
+        if (node instanceof WikiLinkNode) {
+          const suffix = formatImageAttributes(next);
+          node.setRaw("![[" + link + (suffix ? "|" + suffix : "") + "]]");
+        }
+      }, {tag:[HISTORY_PUSH_TAG,SKIP_DOM_SELECTION_TAG,SKIP_SCROLL_INTO_VIEW_TAG]});
+    }).open();
+  };
 
-  useEffect(() => {
-    if (!embed || !context || !element.current) return;
-    const host = element.current;
-    const child = new Component();
-    child.load();
-    void MarkdownRenderer.render(context.app, raw, host, context.path, child).catch(error => {
-      console.error("Compressed Obsidian: could not render embed", error);
-      if (host.isConnected) host.textContent = raw;
-    });
-    return () => {
-      child.unload();
-      host.replaceChildren();
-    };
-  }, [context, embed, raw]);
-
-  if (embed) return <span className="compressed-wiki-embed" ref={element} />;
+  if (embed) return isImage ? <span className="compressed-wiki-embed compressed-wiki-image" contentEditable={false}>
+    <AttachmentPreview markdown={raw} target={target} remark={attrs.remark} image/>
+    <ImageActionRow remark={attrs.remark} onEdit={edit}
+      onDelete={()=>editor.update(()=>{$getNodeByKey(nodeKey)?.remove();},{tag:SKIP_SCROLL_INTO_VIEW_TAG})}/>
+  </span> : <span className="compressed-wiki-embed compressed-file-embed" contentEditable={false}>
+    <AttachmentPreview markdown={raw} target={target} remark={label.join("|")}/>
+  </span>;
 
   return (
     <a
@@ -56,7 +65,7 @@ function WikiLinkView({ raw }: { raw: string }) {
 type SerializedWikiLink = SerializedLexicalNode & { raw: string };
 
 class WikiLinkNode extends DecoratorNode<ReactElement> {
-  constructor(private readonly raw: string, key?: NodeKey) {
+  constructor(private raw: string, key?: NodeKey) {
     super(key);
   }
 
@@ -92,8 +101,10 @@ class WikiLinkNode extends DecoratorNode<ReactElement> {
     return this.raw;
   }
 
-  decorate(): ReactElement {
-    return <WikiLinkView raw={this.raw} />;
+  setRaw(raw: string): void {this.getWritable().raw = raw;}
+
+  decorate(editor: LexicalEditor): ReactElement {
+    return <WikiLinkView raw={this.getLatest().raw} editor={editor} nodeKey={this.getKey()} />;
   }
 }
 
@@ -111,12 +122,39 @@ const exportWikiLink: LexicalExportVisitor<WikiLinkNode, WikiLink> = {
   },
 };
 
+type SerializedMarkdownEmbed = SerializedLexicalNode & {image: Image};
+
+class MarkdownEmbedNode extends DecoratorNode<ReactElement> {
+  constructor(private readonly image:Image,key?:NodeKey){super(key);}
+  static getType():string{return "compressed-markdown-embed";}
+  static clone(n:MarkdownEmbedNode):MarkdownEmbedNode{return new MarkdownEmbedNode(n.image,n.__key);}
+  static importJSON(n:SerializedMarkdownEmbed):MarkdownEmbedNode{return $applyNodeReplacement(new MarkdownEmbedNode(n.image));}
+  exportJSON():SerializedMarkdownEmbed{return {...super.exportJSON(),image:this.image};}
+  createDOM():HTMLElement{return document.createElement("span");}
+  updateDOM():boolean{return false;}
+  isInline():boolean{return true;}
+  getImage():Image{return this.getLatest().image;}
+  getTextContent():string{return toMarkdown(this.image).trimEnd();}
+  decorate():ReactElement{return <span className="compressed-wiki-embed compressed-file-embed" contentEditable={false}>
+    <AttachmentPreview markdown={this.getTextContent()} target={this.image.url} remark={this.image.alt??""}/>
+  </span>;}
+}
+const importMarkdownEmbed:MdastImportVisitor<Image>={
+  testNode:node=>node.type==="image"&&nonImageAttachment.test(node.url),
+  priority:20,
+  visitNode:({mdastNode,actions})=>actions.addAndStepInto($applyNodeReplacement(new MarkdownEmbedNode(mdastNode)))
+};
+const exportMarkdownEmbed:LexicalExportVisitor<MarkdownEmbedNode,Image>={
+  testLexicalNode:(node):node is MarkdownEmbedNode=>node instanceof MarkdownEmbedNode,
+  visitLexicalNode:({lexicalNode,mdastParent,actions})=>actions.appendToParent(mdastParent,lexicalNode.getImage())
+};
+
 export const wikiPlugin = realmPlugin({
   init(realm) {
     realm.pubIn({
-      [addLexicalNode$]: WikiLinkNode,
-      [addImportVisitor$]: importWikiLink,
-      [addExportVisitor$]: exportWikiLink,
+      [addLexicalNode$]: [WikiLinkNode,MarkdownEmbedNode],
+      [addImportVisitor$]: [importWikiLink,importMarkdownEmbed],
+      [addExportVisitor$]: [exportWikiLink,exportMarkdownEmbed],
       [addSyntaxExtension$]: wikiSyntax,
       [addMdastExtension$]: wikiFromMarkdown,
       [addToMarkdownExtension$]: wikiToMarkdown,

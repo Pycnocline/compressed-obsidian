@@ -164,14 +164,17 @@ export class NoteEditor {
     this.updateToolbarVisibility();
   };
 
-  private readonly beginToolbarInteraction = (): void => {
-    if (!this.toolbarSlot.classList.contains("compressed-toolbar-keyboard")) return;
+  private readonly beginToolbarInteraction = (event: PointerEvent): void => {
     clearTimeout(this.toolbarReleaseTimer);
     this.toolbarInteracting = true;
+    const target = event.target instanceof Element ? event.target : null;
+    // Disabled buttons can receive touch pointerdown even though they never
+    // receive click. Cancel their default focus change, including toolbar gaps.
+    if (!target?.closest("button") || event.pointerType !== "mouse" || target.closest("button:disabled,button[aria-disabled=true],[data-disabled=true]")) event.preventDefault();
   };
 
   private readonly keepEditorFocus = (event: MouseEvent): void => {
-    if (event.target instanceof Element && event.target.closest("button:not([role=combobox])")) event.preventDefault();
+    event.preventDefault();
   };
 
   private readonly endToolbarInteraction = (): void => {
@@ -181,6 +184,7 @@ export class NoteEditor {
     this.toolbarReleaseTimer = setTimeout(() => {
       this.toolbarInteracting = false;
       this.syncKeyboardFocus();
+      if (this.settings().format.trigger==="blur" && this.dirtyPath && ![this.host,this.toolbarSlot,this.cm.dom].some(e=>e.contains(this.cm.dom.ownerDocument.activeElement))) void this.format(false);
     }, 200);
   };
 
@@ -195,6 +199,7 @@ export class NoteEditor {
     if (this.keyboardWasVisible && !visible && this.host.classList.contains("compressed-keyboard-open")) {
       this.hideKeyboard();
     }
+    this.host.classList.toggle("compressed-keyboard-inset", visible);
     this.keyboardWasVisible = visible;
   };
 
@@ -360,7 +365,7 @@ export class NoteEditor {
       [this.host, this.toolbarSlot, this.cm.dom].some(surface => surface.contains(target));
     if (withinEditor(next)) return;
     queueMicrotask(() => {
-      if (!withinEditor(this.cm.dom.ownerDocument.activeElement)) void this.format(false);
+      if (!this.toolbarInteracting && !withinEditor(this.cm.dom.ownerDocument.activeElement)) void this.format(false);
     });
   };
 
@@ -433,7 +438,7 @@ export class NoteEditor {
     this.toolbarInteracting = false;
     clearTimeout(this.toolbarReleaseTimer);
     this.toolbarSlot.remove();
-    this.host.classList.remove("compressed-editor-active", "compressed-keyboard-open", "compressed-keyboard-position", "compressed-native-fallback");
+    this.host.classList.remove("compressed-editor-active", "compressed-keyboard-open", "compressed-keyboard-position", "compressed-native-fallback", "compressed-keyboard-inset");
     this.notice.hidden = true;
     if (root) queueMicrotask(() => root.unmount());
   }
