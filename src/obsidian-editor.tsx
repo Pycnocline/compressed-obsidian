@@ -171,6 +171,7 @@ export class NoteEditor {
         path={path}
         source={snapshot.original}
         settings={settings}
+        autoSpacing={this.autoSpacing}
         overlay={this.host}
         onChange={(value, initial) => this.accept(snapshot, value, initial)}
         onError={error => {
@@ -202,6 +203,8 @@ export class NoteEditor {
       this.writing = false;
     }
   }
+
+  private readonly autoSpacing = (): boolean => this.settings().autoSpacing;
 
   private deactivate(): void {
     this.snapshot = undefined;

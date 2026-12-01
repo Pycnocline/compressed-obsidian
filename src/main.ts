@@ -1,6 +1,7 @@
-import { MarkdownView, Plugin } from "obsidian";
+import { MarkdownView, Notice, Plugin } from "obsidian";
 import { editorExtension, type NoteEditor } from "./obsidian-editor";
 import { EditorSettingsTab, defaults, loadSettings, tr, type EditorSettings } from "./settings";
+import { formatMarkdownSpacing } from "./spacing";
 
 export default class CompressedObsidian extends Plugin {
   private editorSettings = { ...defaults };
@@ -25,6 +26,22 @@ export default class CompressedObsidian extends Plugin {
         const editor = view && [...this.editors].find(item => item.owner === view && item.canToggle());
         if (editor && !checking) editor.toggle();
         return Boolean(editor);
+      },
+    });
+
+    this.addCommand({
+      id: "format-cjk-spacing",
+      name: tr("Format Chinese spacing in current note", "整理当前笔记的中英文空格"),
+      editorCallback: (editor, context) => {
+        if (!(context instanceof MarkdownView) || !context.file) return;
+        const offsets = formatMarkdownSpacing(editor.getValue());
+        if (!offsets.length) {
+          new Notice(tr("No spacing changes needed.", "当前笔记无需整理空格。"));
+          return;
+        }
+        editor.transaction({ changes: offsets.map(offset => ({
+          from: editor.offsetToPos(offset), text: " ",
+        })) });
       },
     });
   }

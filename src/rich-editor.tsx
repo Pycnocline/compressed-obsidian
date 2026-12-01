@@ -9,6 +9,7 @@ import {
 import { FuzzySuggestModal, type App, type MarkdownView, type TFile } from "obsidian";
 import { Component, useContext, useMemo, type ErrorInfo, type ReactNode } from "react";
 import { tr, type EditorSettings } from "./settings";
+import { spacingPlugin } from "./rich-spacing";
 import { NoteContext, wikiPlugin } from "./wiki";
 
 class WikiPicker extends FuzzySuggestModal<TFile> {
@@ -94,13 +95,14 @@ interface RichEditorProps {
   path: string;
   source: string;
   settings: EditorSettings;
+  autoSpacing: () => boolean;
   overlay: HTMLElement;
   onChange: (markdown: string, initial: boolean) => void;
   onError: (error: unknown) => void;
   useNative: () => void;
 }
 
-export function RichEditor({ app, view, path, source, settings, overlay, onChange, onError, useNative }: RichEditorProps) {
+export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, onChange, onError, useNative }: RichEditorProps) {
   const note = useMemo(() => ({ app, view, path }), [app, path, view]);
   const plugins = useMemo(() => {
     const openLink = (url: string) => {
@@ -113,7 +115,7 @@ export function RichEditor({ app, view, path, source, settings, overlay, onChang
     };
 
     return [
-      wikiPlugin(), headingsPlugin(), listsPlugin(), quotePlugin(), thematicBreakPlugin(),
+      wikiPlugin(), spacingPlugin({ enabled: autoSpacing }), headingsPlugin(), listsPlugin(), quotePlugin(), thematicBreakPlugin(),
       tablePlugin(), frontmatterPlugin(), linkPlugin({ disableAutoLink: false }),
       linkDialogPlugin({ onClickLinkCallback: openLink }),
       imagePlugin({
@@ -143,7 +145,7 @@ export function RichEditor({ app, view, path, source, settings, overlay, onChang
       markdownShortcutPlugin(),
       toolbarPlugin({ toolbarContents: () => <Toolbar useNative={useNative} /> }),
     ];
-  }, [app, overlay, path, useNative, view]);
+  }, [app, autoSpacing, overlay, path, useNative, view]);
 
   return (
     <NoteContext.Provider value={note}>

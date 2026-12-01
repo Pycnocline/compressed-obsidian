@@ -5,6 +5,7 @@ export interface EditorSettings {
   replaceSourceMode: boolean;
   toolbar: boolean;
   spellcheck: boolean;
+  autoSpacing: boolean;
   readableLineLength: boolean;
   showFallbackNotice: boolean;
 }
@@ -14,6 +15,7 @@ export const defaults: EditorSettings = {
   replaceSourceMode: false,
   toolbar: true,
   spellcheck: true,
+  autoSpacing: true,
   readableLineLength: true,
   showFallbackNotice: true,
 };
@@ -42,6 +44,8 @@ const options: [keyof EditorSettings, [string, string], [string, string]][] = [
     ["Show editing and insertion controls above the note.", "在笔记上方显示格式与插入控件。"]],
   ["spellcheck", ["Spell check", "拼写检查"],
     ["Check spelling while typing in MDXEditor.", "在 MDXEditor 输入时检查拼写。"]],
+  ["autoSpacing", ["Automatic CJK spacing", "自动中英文空格"],
+    ["Add a space between Chinese characters and Latin letters or digits while typing in MDXEditor.", "在 MDXEditor 输入时，为汉字与拉丁字母或数字之间自动添加空格。"]],
   ["readableLineLength", ["Readable line length", "限制可读行宽"],
     ["Limit the width of the editing area.", "限制编辑区域的最大宽度。"]],
   ["showFallbackNotice", ["Show compatibility messages", "显示兼容提示"],
