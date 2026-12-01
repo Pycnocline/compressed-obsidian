@@ -1,0 +1,58 @@
+import { MarkdownView, Plugin } from "obsidian";
+import { editorExtension, type NoteEditor } from "./obsidian-editor";
+import { EditorSettingsTab, defaults, loadSettings, tr, type EditorSettings } from "./settings";
+
+export default class CompressedObsidian extends Plugin {
+  private settings = { ...defaults };
+  private savedSettings = this.settings;
+  private readonly editors = new Set<NoteEditor>();
+  private settingsWrite = Promise.resolve();
+
+  async onload(): Promise<void> {
+    this.settings = this.savedSettings = loadSettings(await this.loadData());
+    this.registerEditorExtension(editorExtension(this.app, () => this.settings, this.editors));
+    this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.settings, settings => this.updateSettings(settings)));
+    this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
+    this.registerEvent(this.app.workspace.on("layout-change", this.refreshEditors));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", this.refreshEditors));
+    this.registerEvent(this.app.vault.on("rename", this.refreshEditors));
+
+    this.addCommand({
+      id: "toggle-editor",
+      name: tr("Toggle MDXEditor for the active note", "切换当前笔记的 MDXEditor"),
+      checkCallback: checking => {
+        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+        const editor = view && [...this.editors].find(item => item.owner === view && item.canToggle());
+        if (editor && !checking) editor.toggle();
+        return Boolean(editor);
+      },
+    });
+  }
+
+  onunload(): void {
+    for (const editor of this.editors) editor.destroy();
+  }
+
+  private readonly refreshEditors = (): void => {
+    for (const editor of this.editors) editor.schedule();
+  };
+
+  private async updateSettings(settings: EditorSettings): Promise<void> {
+    this.settings = settings;
+    this.refreshEditors();
+    const write = this.settingsWrite.then(async () => {
+      await this.saveData(settings);
+      this.savedSettings = settings;
+    });
+    this.settingsWrite = write.catch(() => undefined);
+    try {
+      await write;
+    } catch (error) {
+      if (this.settings === settings) {
+        this.settings = this.savedSettings;
+        this.refreshEditors();
+      }
+      throw error;
+    }
+  }
+}

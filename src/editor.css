@@ -1,0 +1,143 @@
+@import "@mdxeditor/editor/style.css";
+
+.compressed-editor-active + .cm-editor {
+  display: none !important;
+}
+
+.compressed-editor-host:not(.compressed-editor-active):has(.compressed-editor-notice[hidden]) {
+  display: none;
+}
+
+.compressed-editor-host:not(.compressed-editor-active) .compressed-editor-mount,
+.compressed-no-toolbar .mdxeditor-toolbar {
+  display: none;
+}
+
+.compressed-editor-host {
+  min-width: 0;
+}
+
+.compressed-editor-host.compressed-editor-active {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  flex-direction: column;
+}
+
+.compressed-editor-active .compressed-editor-mount,
+.compressed-editor-active .mdxeditor:not(.mdxeditor-popup-container) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+}
+
+.compressed-editor-host .mdxeditor {
+  --font-body: var(--font-text);
+  --font-mono: var(--font-monospace);
+  color: var(--text-normal);
+}
+
+.compressed-editor-host .mdxeditor,
+.compressed-editor-host .mdxeditor-popup-container {
+  --baseBase: var(--background-primary);
+  --baseBgSubtle: var(--background-primary-alt);
+  --baseBg: var(--background-secondary);
+  --baseBgHover: var(--background-modifier-hover);
+  --baseBgActive: var(--background-modifier-active-hover);
+  --baseLine: var(--background-modifier-border);
+  --baseBorder: var(--background-modifier-border);
+  --baseBorderHover: var(--background-modifier-border-hover);
+  --baseSolid: var(--text-muted);
+  --baseSolidHover: var(--text-normal);
+  --baseText: var(--text-muted);
+  --baseTextContrast: var(--text-normal);
+  --accentBase: var(--background-primary);
+  --accentBgSubtle: var(--background-primary-alt);
+  --accentBg: var(--background-modifier-hover);
+  --accentBgHover: var(--background-modifier-hover);
+  --accentBgActive: var(--background-modifier-active-hover);
+  --accentLine: var(--interactive-accent);
+  --accentBorder: var(--interactive-accent);
+  --accentBorderHover: var(--interactive-accent-hover);
+  --accentSolid: var(--interactive-accent);
+  --accentSolidHover: var(--interactive-accent-hover);
+  --accentText: var(--text-accent);
+  --accentTextContrast: var(--text-normal);
+}
+
+.compressed-editor-host .mdxeditor-toolbar {
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  gap: 4px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+
+.compressed-editor-host .mdxeditor-toolbar button {
+  box-shadow: none;
+}
+
+.compressed-editor-host .mdxeditor-root-contenteditable {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.compressed-editor-host .compressed-note-content {
+  min-height: 100%;
+  padding: var(--file-margins, 24px);
+  line-height: var(--line-height-normal);
+  font-family: var(--font-text);
+  font-size: var(--font-text-size);
+  overflow-wrap: anywhere;
+}
+
+.compressed-readable .compressed-note-content {
+  max-width: var(--file-line-width, 700px);
+  margin-inline: auto;
+}
+
+.compressed-note-content img,
+.compressed-note-content video {
+  max-width: 100%;
+  height: auto;
+}
+
+.compressed-note-content mark {
+  color: inherit;
+  background: var(--text-highlight-bg);
+}
+
+.compressed-note-content .compressed-wiki-link {
+  color: var(--link-color);
+  text-decoration: var(--link-decoration);
+  cursor: pointer;
+}
+
+.compressed-note-content .compressed-wiki-embed {
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 100%;
+}
+
+.compressed-editor-notice {
+  padding: 6px 12px;
+  color: var(--text-muted);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+}
+
+.compressed-editor-notice[hidden] {
+  display: none;
+}
+
+.is-mobile .compressed-editor-host .mdxeditor-toolbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
