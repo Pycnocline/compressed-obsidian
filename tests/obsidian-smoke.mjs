@@ -184,7 +184,7 @@ try {
     const name = "Note-" + index;
     if (index === 1) {
       await ev("app.emulateMobile(true)");
-      await waitFor(() => ev(`app.isMobile===true && !!app.plugins.plugins["${id}"]`), "Obsidian native mobile emulation", 30000);
+      await waitFor(() => ev(`app.isMobile===true && !!app.plugins.plugins["${id}"] && app.workspace.layoutReady && app.workspace.rootSplit?.children?.length > 0`), "Obsidian mobile workspace ready", 30000);
     }
     await size(profile);
     if (index > 1) await step(profile.name + " responsive transition", () => layout(profile));
