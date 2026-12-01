@@ -37,6 +37,7 @@ export class NoteEditor {
   private readonly contentLabel: HTMLElement;
   private readonly toolbarLabel: HTMLElement;
   private header: HTMLElement | undefined;
+  private readonly chromeObserver: MutationObserver;
   private inlineTitle: { element: HTMLElement; parent: HTMLElement; next: ChildNode | null } | undefined;
   private root: Root | undefined;
   private snapshot: Snapshot | undefined;
@@ -91,6 +92,16 @@ export class NoteEditor {
     for (const surface of [this.host, this.toolbarSlot, this.cm.dom]) {
       surface.addEventListener("focusout", this.formatOnBlur);
     }
+    // Obsidian can switch phone/tablet chrome without recreating the editor.
+    const chromeMode = () => ["is-phone", "is-tablet", "show-view-header"].map(name => document.body.classList.contains(name)).join(":");
+    let previousChrome = chromeMode();
+    this.chromeObserver = new MutationObserver(() => {
+      const mode = chromeMode();
+      if (mode === previousChrome) return;
+      previousChrome = mode;
+      this.schedule();
+    });
+    this.chromeObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
     instances.add(this);
     this.schedule();
   }
@@ -361,6 +372,7 @@ export class NoteEditor {
 
   destroy(): void {
     this.destroyed = true;
+    this.chromeObserver.disconnect();
     this.deactivate();
     this.host.removeEventListener("focusin", this.activate);
     for (const surface of [this.host, this.toolbarSlot, this.cm.dom]) {

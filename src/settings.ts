@@ -166,7 +166,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         select("trigger", ["When to format", "格式化时机"], ["Automatic formatting applies to notes edited in this pane.", "自动格式化适用于在本窗格中编辑过的笔记。"], [
           ["manual", ["Command only", "仅手动命令"]], ["blur", ["On leaving the editor", "离开编辑器时"]],
         ]),
-        number("printWidth", ["Print width", "目标行宽"], ["Prettier uses this when wrapping prose and supported code.", "Prettier 换行时参考的列数。"], 500),
+        number("printWidth", ["Print width", "目标行宽"], ["Target column count for wrapping prose and supported code.", "正文和受支持代码换行时参考的列数。"], 500),
         number("tabWidth", ["Indent width", "缩进宽度"], ["Spaces per indentation level.", "每级缩进的空格数。"], 16),
         toggle("useTabs", ["Use tabs", "使用制表符"], ["Apply to supported embedded languages.", "适用于支持的嵌入代码。"]),
         select("proseWrap", ["Prose wrapping", "正文换行"], ["Choose how prose should wrap.", "选择正文的换行策略。"], [
@@ -185,7 +185,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         select("embeddedLanguageFormatting", ["Format code blocks", "格式化代码块"], ["Support includes JS, TS, JSON, CSS, HTML, YAML, and GraphQL.", "支持 JS、TS、JSON、CSS、HTML、YAML、GraphQL 等。"], [
           ["off", ["Keep code unchanged", "保留代码原样"]], ["auto", ["Format recognized languages", "格式化可识别语言"]],
         ]),
-        row(["Prettier overrides (JSON)", "Prettier 自定义选项（JSON）"], [
+        row(["Advanced formatting options (JSON)", "高级格式化选项（JSON）"], [
           "Overrides the options above. Supports quotes, semicolons, trailing commas, brackets, HTML whitespace and pragma options.",
           "优先于上面的选项。支持引号、分号、尾逗号、括号、HTML 空白和 pragma 等选项。",
         ], setting => {
@@ -200,7 +200,7 @@ export class EditorSettingsTab extends PluginSettingTab {
                 void setFormat("custom", control.getValue());
               } catch (error) {
                 control.inputEl.setAttribute("aria-invalid", "true");
-                new Notice(tr("Invalid Prettier JSON or unsupported option.", "Prettier JSON 无效或包含不支持的选项。") + " " + (error as Error).message);
+                new Notice(tr("Invalid formatting options JSON or unsupported option.", "格式化选项 JSON 无效或包含不支持的选项。") + " " + (error as Error).message);
               }
             });
           });

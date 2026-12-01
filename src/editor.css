@@ -275,7 +275,7 @@
 }
 
 .is-mobile .compressed-toolbar button {
-  --compressed-toolbar-button-size: 42px;
+  --compressed-toolbar-button-size: 44px;
 }
 
 .is-phone .compressed-editor-host > .compressed-toolbar-slot {
