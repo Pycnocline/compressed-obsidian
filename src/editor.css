@@ -34,16 +34,17 @@
 }
 
 .compressed-note-page {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   min-height: 100%;
   padding: var(--file-margins, 24px);
-  margin-inline: auto;
 }
 
-.compressed-readable .compressed-note-page {
-  box-sizing: content-box;
+.compressed-readable .compressed-note-page > * {
+  width: 100%;
   max-width: var(--file-line-width, 700px);
+  margin-inline: auto;
 }
 
 .compressed-title-slot:empty {
