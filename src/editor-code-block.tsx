@@ -4,7 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { languages } from "@codemirror/language-data";
 import { $getNodeByKey, $setSelection, SKIP_DOM_SELECTION_TAG } from "lexical";
-import { useCodeBlockEditorContext, usePublisher, useCellValue, editorInFocus$, readOnly$, type CodeBlockEditorProps } from "@mdxeditor/editor";
+import { useCodeBlockEditorContext, usePublisher, useCellValue, editorInFocus$, readOnly$, $isCodeBlockNode, type CodeBlockEditorProps } from "@mdxeditor/editor";
 import { EditorChoice } from "./editor-choice";
 import { EditorIcon } from "./editor-icons";
 import { tr } from "./settings";
@@ -30,7 +30,7 @@ const codeTheme = EditorView.theme({
 });
 
 export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeBlockEditorProps) {
-  const { parentEditor, lexicalNode, setCode, setLanguage } = useCodeBlockEditorContext();
+  const { parentEditor, lexicalNode, setCode } = useCodeBlockEditorContext();
   const readOnly = useCellValue(readOnly$);
   const setInFocus = usePublisher(editorInFocus$);
   const holder = useRef<HTMLDivElement>(null);
@@ -40,12 +40,13 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
   const change = useRef(setCode);
   const focus = useRef(() => {});
   const codeValue = useRef(code);
+  const pendingLanguageFocus = useRef<string | null>(null);
   change.current = setCode;
   codeValue.current = code;
   focus.current = () => {
     const current = view.current;
     if (!current) return;
-    parentEditor.update(() => $setSelection(null), {tag: SKIP_DOM_SELECTION_TAG});
+    parentEditor.update(() => $setSelection(null), {discrete: true, tag: SKIP_DOM_SELECTION_TAG});
     setInFocus({editorType:"codeblock", rootNode:lexicalNode, editorRef:{getCodemirror:()=>current}});
     current.contentDOM.focus({preventScroll:true});
   };
@@ -86,11 +87,49 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
     }).catch(()=>{});
     return ()=>{cancelled=true;};
   },[language]);
+  // The Lexical update and portal teardown can complete after the click.
+  // Restore the nested editor after the language prop commits as well as
+  // synchronously within the user gesture (required by mobile keyboards).
+  useLayoutEffect(() => {
+    if(pendingLanguageFocus.current !== language) return;
+    pendingLanguageFocus.current = null;
+    const current = view.current;
+    if(!current || !current.contentDOM.isConnected) return;
+    focus.current();
+    const doc = current.contentDOM.ownerDocument, win = doc.defaultView;
+    if(!win) return;
+    let cancelled = false;
+    const cancel = () => { cancelled = true; };
+    doc.addEventListener("pointerdown", cancel, true);
+    doc.addEventListener("keydown", cancel, true);
+    const frame = win.requestAnimationFrame(() => {
+      doc.removeEventListener("pointerdown", cancel, true);
+      doc.removeEventListener("keydown", cancel, true);
+      if(!cancelled && view.current === current && current.contentDOM.isConnected && !current.hasFocus) focus.current();
+    });
+    return () => {
+      win.cancelAnimationFrame(frame);
+      doc.removeEventListener("pointerdown", cancel, true);
+      doc.removeEventListener("keydown", cancel, true);
+    };
+  }, [language]);
+  const changeLanguage = (next: string) => {
+    if(next === language){focus.current();return;}
+    pendingLanguageFocus.current = next;
+    // Update the decorator and clear the outer selection atomically. The
+    // default MDX setter leaves a queued DOM selection reconciliation.
+    parentEditor.update(() => {
+      const node = $getNodeByKey(nodeKey);
+      if($isCodeBlockNode(node)) node.setLanguage(next);
+      $setSelection(null);
+    }, {discrete: true, tag: SKIP_DOM_SELECTION_TAG});
+    focus.current();
+  };
   const items = languageChoices.map(([value,en,zh])=>({value,label:tr(en,zh)}));
   if(!items.some(x=>x.value===language)) items.push({value:language as typeof items[number]["value"],label:language});
   return <div className="compressed-code-block" data-editor-block-type="codeblock">
     <div className="compressed-code-header">
-      <EditorChoice label={tr("Code language","代码语言")} value={language} items={items} disabled={readOnly} onChange={next=>{setLanguage(next);focus.current();}}/>
+      <EditorChoice label={tr("Code language","代码语言")} value={language} items={items} disabled={readOnly} onChange={changeLanguage}/>
       <button type="button" className="compressed-code-delete clickable-icon" aria-label={tr("Delete code block","删除代码块")} disabled={readOnly}
         onMouseDown={e=>e.preventDefault()} onClick={()=>parentEditor.update(()=>{$getNodeByKey(nodeKey)?.remove();})}>
         <EditorIcon name="trash-2"/>

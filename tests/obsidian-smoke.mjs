@@ -501,7 +501,9 @@ try {
       const lang=await ev('[...document.querySelectorAll(".compressed-choice-option")].findIndex(e=>e.textContent.trim()==="Shell")');
       assert(lang>=0);await clickElement(".compressed-choice-option",profile,lang);
       await waitFor(async()=> (await value()).includes("```bash"),"language saved");
-      await waitFor(()=>ev('!!document.activeElement.closest(".compressed-code-body")'),"code focus after language change");
+      await waitFor(()=>ev('!!document.activeElement.closest(".compressed-code-body")'),"code focus after language change").catch(async error=>{console.log("Code focus diagnostics",await ev('JSON.stringify({active:document.activeElement?.outerHTML.slice(0,300),keyboard:document.documentElement.style.getPropertyValue("--keyboard-height"),blocks:[...document.querySelectorAll(".compressed-code-block")].map(e=>e.innerText.slice(0,200)),selection:document.getSelection()?.anchorNode?.parentElement?.outerHTML.slice(0,200)})'));throw error;});
+      await send("Input.insertText",{text:" focus retained"});
+      await waitFor(async()=>(await value()).includes("focus retained"),"typing after changing language");
       if(profile.mobile)await ev('document.documentElement.style.removeProperty("--keyboard-height")');
     });
     await step(profile.name+" image properties and enlarged preview round trip",async()=>{
