@@ -61,23 +61,39 @@ export class EditorSettingsTab extends PluginSettingTab {
   display(): void {
     this.containerEl.empty();
     new Setting(this.containerEl).setName("MDXEditor").setHeading();
-    const settings = this.readSettings();
-
-    for (const [key, name, description] of options) {
-      new Setting(this.containerEl)
-        .setName(tr(...name))
-        .setDesc(tr(...description))
-        .addToggle(toggle => toggle.setValue(settings[key]).onChange(value =>
-          this.persist({ ...this.readSettings(), [key]: value }),
-        ));
+    for (const definition of this.getSettingDefinitions()) {
+      definition.render(new Setting(this.containerEl).setName(definition.name).setDesc(definition.desc));
     }
+  }
 
-    new Setting(this.containerEl).setName(tr("Reset settings", "重置设置"))
-      .addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
-        .onClick(async () => {
-          await this.persist({ ...defaults });
-          this.display();
-        }));
+  getSettingDefinitions() {
+    return [
+      ...options.map(([key, name, description]) => ({
+        name: tr(...name),
+        desc: tr(...description),
+        render: (setting: Setting): void => {
+          setting.addToggle(toggle => toggle.setValue(this.readSettings()[key]).onChange(value =>
+            this.persist({ ...this.readSettings(), [key]: value }),
+          ));
+        },
+      })),
+      {
+        name: tr("Reset settings", "重置设置"),
+        desc: tr("Restore the default editor settings.", "恢复编辑器的默认设置。"),
+        render: (setting: Setting): void => {
+          setting.addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
+            .onClick(async () => {
+              await this.persist({ ...defaults });
+              this.refreshSettings();
+            }));
+        },
+      },
+    ];
+  }
+
+  private refreshSettings(): void {
+    if (typeof this.update === "function") this.update();
+    else this.display();
   }
 
   private async persist(settings: EditorSettings): Promise<void> {
@@ -86,7 +102,7 @@ export class EditorSettingsTab extends PluginSettingTab {
     } catch (error) {
       console.error("Compressed Obsidian: could not save settings", error);
       new Notice(tr("Could not save Compressed Obsidian settings.", "无法保存 Compressed Obsidian 的设置。"));
-      this.display();
+      this.refreshSettings();
     }
   }
 }

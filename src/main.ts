@@ -3,15 +3,15 @@ import { editorExtension, type NoteEditor } from "./obsidian-editor";
 import { EditorSettingsTab, defaults, loadSettings, tr, type EditorSettings } from "./settings";
 
 export default class CompressedObsidian extends Plugin {
-  private settings = { ...defaults };
-  private savedSettings = this.settings;
+  private editorSettings = { ...defaults };
+  private savedSettings = this.editorSettings;
   private readonly editors = new Set<NoteEditor>();
   private settingsWrite = Promise.resolve();
 
   async onload(): Promise<void> {
-    this.settings = this.savedSettings = loadSettings(await this.loadData());
-    this.registerEditorExtension(editorExtension(this.app, () => this.settings, this.editors));
-    this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.settings, settings => this.updateSettings(settings)));
+    this.editorSettings = this.savedSettings = loadSettings(await this.loadData());
+    this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors));
+    this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings)));
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("layout-change", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("active-leaf-change", this.refreshEditors));
@@ -38,7 +38,7 @@ export default class CompressedObsidian extends Plugin {
   };
 
   private async updateSettings(settings: EditorSettings): Promise<void> {
-    this.settings = settings;
+    this.editorSettings = settings;
     this.refreshEditors();
     const write = this.settingsWrite.then(async () => {
       await this.saveData(settings);
@@ -48,8 +48,8 @@ export default class CompressedObsidian extends Plugin {
     try {
       await write;
     } catch (error) {
-      if (this.settings === settings) {
-        this.settings = this.savedSettings;
+      if (this.editorSettings === settings) {
+        this.editorSettings = this.savedSettings;
         this.refreshEditors();
       }
       throw error;
