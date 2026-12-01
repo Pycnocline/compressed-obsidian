@@ -2,6 +2,10 @@ name: Build
 
 on:
   push:
+    branches:
+      - '**'
+    tags:
+      - '**'
   pull_request:
 
 permissions:
@@ -40,3 +44,41 @@ jobs:
             dist/manifest.json
             dist/styles.css
           if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: plugin
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: compressed-obsidian
+          path: dist
+      - name: Validate release version and assets
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, statSync } from 'node:fs';
+          const read = path => JSON.parse(readFileSync(path, 'utf8'));
+          const version = process.env.GITHUB_REF_NAME;
+          assert.match(version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+          for (const path of ['package.json', 'manifest.json', 'dist/manifest.json']) {
+            assert.equal(read(path).version, version, path);
+          }
+          for (const name of ['main.js', 'manifest.json', 'styles.css']) {
+            assert(statSync('dist/' + name).size > 0, name);
+          }
+          JS
+      - name: Publish BRAT-compatible release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/main.js dist/manifest.json dist/styles.css \
+            --verify-tag --title "$GITHUB_REF_NAME" --prerelease --notes ""
