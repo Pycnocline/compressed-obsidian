@@ -4,13 +4,68 @@ import {
   InsertThematicBreak, ListsToggle, MDXEditor, Separator, StrikeThroughSupSubToggles, UndoRedo,
   codeBlockPlugin, codeMirrorPlugin, frontmatterPlugin, headingsPlugin, imagePlugin,
   linkDialogPlugin, linkPlugin, listsPlugin, markdownShortcutPlugin, quotePlugin, tablePlugin,
-  thematicBreakPlugin, toolbarPlugin, usePublisher, insertMarkdown$,
+  thematicBreakPlugin, usePublisher, insertMarkdown$, addTopAreaChild$,
+  createRootEditorSubscription$, realmPlugin, type Translation,
 } from "@mdxeditor/editor";
+import { Root as ToolbarRoot } from "@radix-ui/react-toolbar";
 import { FuzzySuggestModal, type App, type MarkdownView, type TFile } from "obsidian";
 import { Component, useContext, useMemo, type ErrorInfo, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import type { LexicalEditor } from "lexical";
 import { tr, type EditorSettings } from "./settings";
 import { spacingPlugin } from "./rich-spacing";
 import { NoteContext, wikiPlugin } from "./wiki";
+import { EditorIcon, editorIcon } from "./editor-icons";
+
+const labels: Record<string, string> = {
+  "toolbar.blockTypes.paragraph": "正文",
+  "toolbar.blockTypes.quote": "引用",
+  "toolbar.blockTypes.heading": "标题 {{level}}",
+  "toolbar.blockTypeSelect.selectBlockTypeTooltip": "切换段落样式",
+  "toolbar.blockTypeSelect.placeholder": "段落样式",
+  "toolbar.undo": "撤销 {{shortcut}}",
+  "toolbar.redo": "重做 {{shortcut}}",
+  "toolbar.bold": "加粗",
+  "toolbar.removeBold": "取消加粗",
+  "toolbar.italic": "斜体",
+  "toolbar.removeItalic": "取消斜体",
+  "toolbar.strikethrough": "删除线",
+  "toolbar.removeStrikethrough": "取消删除线",
+  "toolbar.highlight": "高亮",
+  "toolbar.removeHighlight": "取消高亮",
+  "toolbar.bulletedList": "无序列表",
+  "toolbar.numberedList": "有序列表",
+  "toolbar.checkList": "任务列表",
+  "toolbar.codeBlock": "插入代码块",
+  "toolbar.editFrontmatter": "编辑属性",
+  "toolbar.insertFrontmatter": "插入属性",
+};
+
+const translateEditor: Translation = (key, fallback, interpolations) => {
+  if (key === "contentArea.editableMarkdown") return "";
+  let result = labels[key] ? tr(fallback, labels[key]) : fallback;
+  for (const [name, value] of Object.entries(interpolations ?? {})) {
+    result = result.split(`{{${name}}}`).join(String(value));
+  }
+  return result;
+};
+
+const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; useNative: () => void }>({
+  init(realm, options) {
+    if (!options) return;
+    realm.pubIn({
+      [createRootEditorSubscription$]: (editor: LexicalEditor) => editor.registerRootListener(element => {
+        if (element) element.setAttribute("aria-labelledby", options.labelId);
+      }),
+      [addTopAreaChild$]: () => createPortal(
+        <ToolbarRoot className="mdxeditor-toolbar compressed-toolbar" aria-label={tr("Formatting toolbar", "格式工具栏")}>
+          <Toolbar useNative={options.useNative} />
+        </ToolbarRoot>,
+        options.toolbar,
+      ),
+    });
+  },
+});
 
 class WikiPicker extends FuzzySuggestModal<TFile> {
   constructor(app: App, private readonly embed: boolean, private readonly choose: (file: TFile) => void) {
@@ -57,15 +112,15 @@ function Toolbar({ useNative }: { useNative: () => void }) {
       <ListsToggle />
       <Separator />
       <CreateLink />
-      <ButtonWithTooltip title={tr("Insert wikilink", "插入双链")} onClick={() => openPicker(false)}>[[↗]]</ButtonWithTooltip>
-      <ButtonWithTooltip title={tr("Embed vault file", "嵌入库内文件")} onClick={() => openPicker(true)}>![[+]]</ButtonWithTooltip>
+      <ButtonWithTooltip title={tr("Insert wikilink", "插入双链")} onClick={() => openPicker(false)}><EditorIcon name="link-2" /></ButtonWithTooltip>
+      <ButtonWithTooltip title={tr("Embed vault file", "嵌入库内文件")} onClick={() => openPicker(true)}><EditorIcon name="paperclip" /></ButtonWithTooltip>
       <InsertImage />
       <InsertTable />
       <InsertCodeBlock />
       <InsertThematicBreak />
       <InsertFrontmatter />
       <Separator />
-      <ButtonWithTooltip title={tr("Use native editor", "切换到原生编辑器")} onClick={useNative}>{"</>"}</ButtonWithTooltip>
+      <ButtonWithTooltip title={tr("Use native editor", "切换到原生编辑器")} onClick={useNative}><EditorIcon name="file-code" /></ButtonWithTooltip>
     </>
   );
 }
@@ -97,12 +152,14 @@ interface RichEditorProps {
   settings: EditorSettings;
   autoSpacing: () => boolean;
   overlay: HTMLElement;
+  toolbarHost: HTMLElement;
+  contentLabelId: string;
   onChange: (markdown: string, initial: boolean) => void;
   onError: (error: unknown) => void;
   useNative: () => void;
 }
 
-export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, onChange, onError, useNative }: RichEditorProps) {
+export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, onChange, onError, useNative }: RichEditorProps) {
   const note = useMemo(() => ({ app, view, path }), [app, path, view]);
   const plugins = useMemo(() => {
     const openLink = (url: string) => {
@@ -143,9 +200,9 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
         json: "JSON", md: "Markdown", py: "Python", ts: "TypeScript", yaml: "YAML",
       } }),
       markdownShortcutPlugin(),
-      toolbarPlugin({ toolbarContents: () => <Toolbar useNative={useNative} /> }),
+      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, useNative }),
     ];
-  }, [app, autoSpacing, overlay, path, useNative, view]);
+  }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, useNative, view]);
 
   return (
     <NoteContext.Provider value={note}>
@@ -156,10 +213,12 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
           onChange={onChange}
           onError={onError}
           overlayContainer={overlay}
+          iconComponentFor={editorIcon}
+          translation={translateEditor}
           spellCheck={settings.spellcheck}
           trim={false}
           suppressHtmlProcessing
-          contentEditableClassName="compressed-note-content"
+          contentEditableClassName="compressed-note-content markdown-rendered"
           toMarkdownOptions={{ bullet: "-", fences: true }}
         />
       </RichEditorBoundary>

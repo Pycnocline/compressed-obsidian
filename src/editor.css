@@ -8,8 +8,8 @@
   display: none;
 }
 
-.compressed-editor-host:not(.compressed-editor-active) .compressed-editor-mount,
-.compressed-no-toolbar .mdxeditor-toolbar {
+.compressed-editor-host:not(.compressed-editor-active) .compressed-note-scroll,
+.compressed-toolbar-slot[hidden] {
   display: none;
 }
 
@@ -26,11 +26,45 @@
   flex-direction: column;
 }
 
-.compressed-editor-active .compressed-editor-mount,
-.compressed-editor-active .mdxeditor:not(.mdxeditor-popup-container) {
+.compressed-note-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.compressed-note-page {
   display: flex;
   flex-direction: column;
-  flex: 1 1 0;
+  min-height: 100%;
+  padding: var(--file-margins, 24px);
+  margin-inline: auto;
+}
+
+.compressed-readable .compressed-note-page {
+  box-sizing: content-box;
+  max-width: var(--file-line-width, 700px);
+}
+
+.compressed-title-slot:empty {
+  display: none;
+}
+
+.compressed-editor-active .compressed-note-page .compressed-title-slot > .inline-title {
+  display: block;
+  font-size: var(--inline-title-size);
+  font-family: var(--inline-title-font, var(--font-text));
+  line-height: var(--inline-title-line-height);
+  padding: 0;
+}
+
+.compressed-editor-mount,
+.compressed-editor-mount .mdxeditor,
+.compressed-editor-mount .mdxeditor-root-contenteditable,
+.compressed-editor-mount .mdxeditor-contenteditable-wrapper {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
 }
@@ -42,7 +76,8 @@
 }
 
 .compressed-editor-host .mdxeditor,
-.compressed-editor-host .mdxeditor-popup-container {
+.compressed-editor-host .mdxeditor-popup-container,
+.compressed-toolbar {
   --baseBase: var(--background-primary);
   --baseBgSubtle: var(--background-primary-alt);
   --baseBg: var(--background-secondary);
@@ -69,38 +104,117 @@
   --accentTextContrast: var(--text-normal);
 }
 
-.compressed-editor-host .mdxeditor-toolbar {
-  flex-wrap: wrap;
+.compressed-view-header.compressed-has-inline-title > .view-header-title-container {
+  display: none;
+}
+
+.compressed-view-header > .view-header-left,
+.compressed-view-header > .view-actions {
+  flex-shrink: 0;
+}
+
+.compressed-view-header > .view-actions {
+  margin-inline-start: auto;
+}
+
+.compressed-toolbar-slot:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: var(--size-2-3, 6px);
+}
+
+.compressed-editor-host > .compressed-toolbar-slot {
   flex: 0 0 auto;
-  gap: 4px;
-  border-radius: 0;
-  border-bottom: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
+  min-height: var(--header-height);
+  border-bottom: var(--border-width) solid var(--background-modifier-border);
 }
 
-.compressed-editor-host .mdxeditor-toolbar button {
+.compressed-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1, 2px);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--icon-color);
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
+}
+
+.compressed-toolbar > * {
+  flex-shrink: 0;
+}
+
+.compressed-toolbar [role="group"] {
+  background: transparent;
+}
+
+.compressed-toolbar button {
+  --icon-size: var(--icon-s, 16px);
+  --compressed-toolbar-button-size: calc(var(--icon-size) + 2 * var(--size-2-2, 4px));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--compressed-toolbar-button-size);
+  height: var(--compressed-toolbar-button-size);
+  padding: 0 var(--size-2-2, 4px);
+  border: 0;
+  border-radius: var(--clickable-icon-radius, var(--radius-s));
+  background: transparent;
   box-shadow: none;
+  color: var(--icon-color);
+  font: var(--font-ui-small) var(--font-interface);
 }
 
-.compressed-editor-host .mdxeditor-root-contenteditable {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
+.compressed-toolbar button:not(:disabled):is(:hover, :focus-visible),
+.compressed-toolbar button[data-state="open"] {
+  color: var(--icon-color-hover);
+  background: var(--background-modifier-hover);
+}
+
+.compressed-toolbar button:is([data-state="on"], [aria-pressed="true"]) {
+  color: var(--text-accent);
+  background: var(--background-modifier-active-hover);
+}
+
+.compressed-toolbar button[role="combobox"] {
+  justify-content: space-between;
+  gap: var(--size-2-3, 6px);
+  color: var(--text-muted);
+}
+
+.compressed-toolbar [role="separator"] {
+  width: var(--border-width);
+  height: var(--icon-s, 16px);
+  margin-inline: var(--size-2-1, 2px);
+  background: var(--background-modifier-border);
+}
+
+.compressed-editor-icon {
+  display: inline-flex;
+}
+
+.compressed-editor-icon svg {
+  width: var(--icon-size, 16px);
+  height: var(--icon-size, 16px);
+  fill: none;
 }
 
 .compressed-editor-host .compressed-note-content {
-  min-height: 100%;
-  padding: var(--file-margins, 24px);
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0;
   line-height: var(--line-height-normal);
   font-family: var(--font-text);
   font-size: var(--font-text-size);
   overflow-wrap: anywhere;
 }
 
-.compressed-readable .compressed-note-content {
-  max-width: var(--file-line-width, 700px);
-  margin-inline: auto;
+.compressed-editor-mount .mdxeditor-root-contenteditable,
+.compressed-editor-mount .compressed-note-content {
+  overflow: visible;
 }
 
 .compressed-note-content img,
@@ -109,9 +223,31 @@
   height: auto;
 }
 
-.compressed-note-content mark {
-  color: inherit;
-  background: var(--text-highlight-bg);
+.compressed-editor-host .compressed-note-content .cm-editor {
+  color: var(--code-normal);
+  background: var(--code-background);
+}
+
+.compressed-editor-host .compressed-note-content .cm-gutters {
+  color: var(--text-muted);
+  background: var(--code-background);
+  border-color: var(--background-modifier-border);
+}
+
+.compressed-editor-host .compressed-note-content :is(.cm-activeLine, .cm-activeLineGutter) {
+  background: var(--background-modifier-hover);
+}
+
+.compressed-editor-host .compressed-note-content .cm-content {
+  caret-color: var(--text-normal);
+}
+
+.compressed-editor-host .compressed-note-content .cm-cursor {
+  border-color: var(--text-normal);
+}
+
+.compressed-editor-host .compressed-note-content .cm-selectionBackground {
+  background: var(--text-selection);
 }
 
 .compressed-note-content .compressed-wiki-link {
@@ -135,9 +271,4 @@
 
 .compressed-editor-notice[hidden] {
   display: none;
-}
-
-.is-mobile .compressed-editor-host .mdxeditor-toolbar {
-  flex-wrap: nowrap;
-  overflow-x: auto;
 }

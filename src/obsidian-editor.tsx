@@ -26,10 +26,17 @@ interface Snapshot {
   revision: number;
 }
 
+let labelCount = 0;
+
 export class NoteEditor {
   private readonly host: HTMLElement;
   private readonly notice: HTMLElement;
   private readonly mount: HTMLElement;
+  private readonly titleSlot: HTMLElement;
+  private readonly toolbarSlot: HTMLElement;
+  private readonly contentLabel: HTMLElement;
+  private header: HTMLElement | undefined;
+  private inlineTitle: { element: HTMLElement; parent: HTMLElement; next: ChildNode | null } | undefined;
   private root: Root | undefined;
   private snapshot: Snapshot | undefined;
   private syncedDoc: Text | undefined;
@@ -52,11 +59,27 @@ export class NoteEditor {
     this.host.className = "compressed-editor-host";
     this.mount = document.createElement("div");
     this.mount.className = "compressed-editor-mount";
+    const scroll = document.createElement("div");
+    scroll.className = "compressed-note-scroll";
+    const page = document.createElement("div");
+    page.className = "compressed-note-page";
+    this.titleSlot = document.createElement("div");
+    this.titleSlot.className = "compressed-title-slot";
+    this.toolbarSlot = document.createElement("div");
+    this.toolbarSlot.className = "compressed-toolbar-slot";
+    this.toolbarSlot.addEventListener("wheel", this.scrollToolbar, { passive: false });
+    this.toolbarSlot.addEventListener("focusin", this.activate);
+    this.contentLabel = document.createElement("span");
+    this.contentLabel.id = `compressed-note-content-${++labelCount}`;
+    this.contentLabel.hidden = true;
+    this.contentLabel.textContent = tr("Note content", "笔记正文");
+    page.append(this.titleSlot, this.mount);
+    scroll.append(page);
     this.notice = document.createElement("div");
     this.notice.className = "compressed-editor-notice";
     this.notice.setAttribute("role", "status");
     this.notice.hidden = true;
-    this.host.append(this.notice, this.mount);
+    this.host.append(this.notice, this.contentLabel, scroll);
     this.host.addEventListener("focusin", this.activate);
     instances.add(this);
     this.schedule();
@@ -150,8 +173,8 @@ export class NoteEditor {
     }
 
     this.notice.hidden = true;
-    this.host.classList.toggle("compressed-no-toolbar", !settings.toolbar);
     this.host.classList.toggle("compressed-readable", settings.readableLineLength);
+    this.syncChrome(view, settings.toolbar);
     const needsSnapshot = !this.snapshot || this.snapshot.path !== path || this.syncedDoc !== doc;
     if (!needsSnapshot && this.renderedSettings === settings) return;
     if (needsSnapshot) {
@@ -173,6 +196,8 @@ export class NoteEditor {
         settings={settings}
         autoSpacing={this.autoSpacing}
         overlay={this.host}
+        toolbarHost={this.toolbarSlot}
+        contentLabelId={this.contentLabel.id}
         onChange={(value, initial) => this.accept(snapshot, value, initial)}
         onError={error => {
           if (this.snapshot !== snapshot || this.syncedDoc !== this.cm.state.doc) return;
@@ -206,12 +231,56 @@ export class NoteEditor {
 
   private readonly autoSpacing = (): boolean => this.settings().autoSpacing;
 
+  private syncChrome(view: MarkdownView, showToolbar: boolean): void {
+    const title = this.cm.dom.querySelector<HTMLElement>(".cm-sizer > .inline-title");
+    if (title?.parentElement) {
+      this.restoreTitle();
+      this.inlineTitle = { element: title, parent: title.parentElement, next: title.nextSibling };
+      this.titleSlot.append(title);
+    }
+
+    const header = view.containerEl.querySelector<HTMLElement>(":scope > .view-header");
+    if (this.header !== header) {
+      this.header?.classList.remove("compressed-view-header", "compressed-has-inline-title");
+      this.header = header ?? undefined;
+    }
+    const actions = header?.querySelector<HTMLElement>(":scope > .view-actions");
+    const showsHeader = header && actions && header.ownerDocument.defaultView?.getComputedStyle(header).display !== "none";
+    if (showsHeader) {
+      header.classList.add("compressed-view-header");
+      header.classList.toggle("compressed-has-inline-title", Boolean(this.inlineTitle));
+      if (this.toolbarSlot.nextElementSibling !== actions) actions.before(this.toolbarSlot);
+    } else if (this.toolbarSlot.parentElement !== this.host) {
+      this.host.prepend(this.toolbarSlot);
+    }
+    this.toolbarSlot.hidden = !showToolbar;
+  }
+
+  private restoreTitle(): void {
+    const title = this.inlineTitle;
+    this.inlineTitle = undefined;
+    if (title?.element.parentElement !== this.titleSlot) return;
+    const next = title.next?.parentNode === title.parent ? title.next : title.parent.firstChild;
+    title.parent.insertBefore(title.element, next);
+  }
+
+  private readonly scrollToolbar = (event: WheelEvent): void => {
+    const toolbar = this.toolbarSlot.querySelector<HTMLElement>(".compressed-toolbar");
+    if (!toolbar || event.deltaX || !event.deltaY || event.ctrlKey || toolbar.scrollWidth <= toolbar.clientWidth) return;
+    event.preventDefault();
+    toolbar.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+  };
+
   private deactivate(): void {
     this.snapshot = undefined;
     this.syncedDoc = undefined;
     this.renderedSettings = undefined;
     const root = this.root;
     this.root = undefined;
+    this.restoreTitle();
+    this.header?.classList.remove("compressed-view-header", "compressed-has-inline-title");
+    this.header = undefined;
+    this.toolbarSlot.remove();
     this.host.classList.remove("compressed-editor-active");
     this.notice.hidden = true;
     if (root) queueMicrotask(() => root.unmount());
@@ -221,6 +290,8 @@ export class NoteEditor {
     this.destroyed = true;
     this.deactivate();
     this.host.removeEventListener("focusin", this.activate);
+    this.toolbarSlot.removeEventListener("wheel", this.scrollToolbar);
+    this.toolbarSlot.removeEventListener("focusin", this.activate);
     this.host.remove();
     this.instances.delete(this);
   }
