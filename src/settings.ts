@@ -1,4 +1,5 @@
-import { App, Notice, PluginSettingTab, Setting, getLanguage, type Plugin } from "obsidian";
+import { App, Notice, PluginSettingTab, Setting, getLanguage, type Plugin, type SettingDefinitionItem } from "obsidian";
+import { formatDefaults, loadFormatSettings, numberInRange, parseCustomOptions, type FormatSettings } from "./format-settings";
 
 export interface EditorSettings {
   enabled: boolean;
@@ -8,6 +9,8 @@ export interface EditorSettings {
   autoSpacing: boolean;
   readableLineLength: boolean;
   showFallbackNotice: boolean;
+  format: FormatSettings;
+  exportFolder: string;
 }
 
 export const defaults: EditorSettings = {
@@ -18,15 +21,26 @@ export const defaults: EditorSettings = {
   autoSpacing: true,
   readableLineLength: true,
   showFallbackNotice: true,
+  format: formatDefaults,
+  exportFolder: "Exports",
 };
+
+export function validExportFolder(value: string): boolean {
+  const parts = value.trim().split("/");
+  return parts.every(part => Boolean(part.trim()) && !part.startsWith(".") && !/[:*?"<>|\\\x00-\x1f]/.test(part));
+}
 
 export function loadSettings(data: unknown): EditorSettings {
   const settings = { ...defaults };
   if (typeof data === "object" && data !== null) {
     const values = data as Record<string, unknown>;
-    for (const key of Object.keys(defaults) as (keyof EditorSettings)[]) {
+    for (const key of options.map(([key]) => key)) {
       const value = values[key];
       if (typeof value === "boolean") settings[key] = value;
+    }
+    settings.format = loadFormatSettings(values.format);
+    if (typeof values.exportFolder === "string" && validExportFolder(values.exportFolder)) {
+      settings.exportFolder = values.exportFolder.trim();
     }
   }
   return settings;
@@ -35,7 +49,12 @@ export function loadSettings(data: unknown): EditorSettings {
 export const tr = (english: string, chinese: string): string =>
   getLanguage().startsWith("zh") ? chinese : english;
 
-const options: [keyof EditorSettings, [string, string], [string, string]][] = [
+type BooleanOption = { [K in keyof EditorSettings]: EditorSettings[K] extends boolean ? K : never }[keyof EditorSettings];
+type Label = [string, string];
+type Row = { name: string; desc: string; render: (setting: Setting) => void };
+type Group = { type: "group"; heading: string; items: Row[] };
+
+const options: [BooleanOption, Label, Label][] = [
   ["enabled", ["Replace the editor", "替换编辑器"],
     ["Use MDXEditor in Markdown notes opened in Live Preview.", "在实时预览模式下使用 MDXEditor 编辑 Markdown 笔记。"]],
   ["replaceSourceMode", ["Replace source mode too", "同时替换源码模式"],
@@ -53,6 +72,8 @@ const options: [keyof EditorSettings, [string, string], [string, string]][] = [
 ];
 
 export class EditorSettingsTab extends PluginSettingTab {
+  private legacyEditor = false;
+
   constructor(
     app: App,
     plugin: Plugin,
@@ -64,15 +85,41 @@ export class EditorSettingsTab extends PluginSettingTab {
 
   display(): void {
     this.containerEl.empty();
-    new Setting(this.containerEl).setName("MDXEditor").setHeading();
-    for (const definition of this.getSettingDefinitions()) {
-      definition.render(new Setting(this.containerEl).setName(definition.name).setDesc(definition.desc));
+    if (!this.legacyEditor) {
+      new Setting(this.containerEl).setName(tr("Editor", "编辑器"))
+        .setDesc(tr("Editing, formatting and note exports.", "编辑、自动格式化与笔记导出。"))
+        .addButton(button => button.setButtonText(tr("Open", "打开")).onClick(() => {
+          this.legacyEditor = true;
+          this.display();
+        }));
+      return;
+    }
+    new Setting(this.containerEl).setName(tr("Editor", "编辑器")).setHeading()
+      .addButton(button => button.setButtonText(tr("Back", "返回")).onClick(() => {
+        this.legacyEditor = false;
+        this.display();
+      }));
+    for (const group of this.editorGroups()) {
+      new Setting(this.containerEl).setName(group.heading).setHeading();
+      for (const row of group.items) row.render(new Setting(this.containerEl).setName(row.name).setDesc(row.desc));
     }
   }
 
-  getSettingDefinitions() {
-    return [
-      ...options.map(([key, name, description]) => ({
+  getSettingDefinitions(): SettingDefinitionItem[] {
+    return [{
+      type: "page", name: tr("Editor", "编辑器"),
+      desc: tr("Editing, formatting and note exports.", "编辑、自动格式化与笔记导出。"),
+      items: this.editorGroups(),
+    }];
+  }
+
+  private editorGroups(): Group[] {
+    const row = (name: Label, description: Label, render: Row["render"]): Row =>
+      ({ name: tr(...name), desc: tr(...description), render });
+    const group = (name: Label, items: Row[]): Group => ({ type: "group", heading: tr(...name), items });
+    const setFormat = <K extends keyof FormatSettings>(key: K, value: FormatSettings[K]): Promise<void> =>
+      this.persist({ ...this.readSettings(), format: { ...this.readSettings().format, [key]: value } });
+    const editorOptions = new Map(options.map(([key, name, description]): [BooleanOption, Row] => [key, {
         name: tr(...name),
         desc: tr(...description),
         render: (setting: Setting): void => {
@@ -80,18 +127,109 @@ export class EditorSettingsTab extends PluginSettingTab {
             this.persist({ ...this.readSettings(), [key]: value }),
           ));
         },
-      })),
-      {
-        name: tr("Reset settings", "重置设置"),
-        desc: tr("Restore the default editor settings.", "恢复编辑器的默认设置。"),
-        render: (setting: Setting): void => {
+    }]));
+    const select = <K extends keyof FormatSettings>(key: K, name: Label, desc: Label, values: [FormatSettings[K] & string, Label][]): Row =>
+      row(name, desc, setting => {
+        setting.addDropdown(dropdown => {
+          for (const [value, title] of values) dropdown.addOption(value, tr(...title));
+          dropdown.setValue(String(this.readSettings().format[key])).onChange(value => {
+            const match = values.find(([option]) => option === value);
+            if (match) return setFormat(key, match[0]);
+          });
+        });
+      });
+    const toggle = (key: "useTabs" | "preserveFrontmatter" | "cjkSpacing", name: Label, desc: Label): Row =>
+      row(name, desc, setting => {
+        setting.addToggle(control => control.setValue(this.readSettings().format[key])
+          .onChange(value => setFormat(key, value)));
+      });
+    const number = (key: "printWidth" | "tabWidth", name: Label, desc: Label, max: number): Row =>
+      row(name, desc, setting => {
+        setting.addText(control => {
+          control.inputEl.type = "number";
+          control.inputEl.min = "1";
+          control.inputEl.max = String(max);
+          control.setValue(String(this.readSettings().format[key]));
+          control.inputEl.addEventListener("change", () => {
+            const value = control.inputEl.valueAsNumber;
+            if (numberInRange(value, 1, max)) void setFormat(key, value);
+            else control.setValue(String(this.readSettings().format[key]));
+          });
+        });
+      });
+    return [
+      group(["Editing", "编辑行为"], ["enabled", "replaceSourceMode", "spellcheck", "showFallbackNotice"]
+        .map(key => editorOptions.get(key as BooleanOption)!)),
+      group(["Appearance", "界面与手机"], [editorOptions.get("toolbar")!, editorOptions.get("readableLineLength")!]),
+      group(["Typography", "文字排版"], [editorOptions.get("autoSpacing")!]),
+      group(["Markdown formatting", "Markdown 自动格式化"], [
+        select("trigger", ["When to format", "格式化时机"], ["Automatic formatting applies to notes edited in this pane.", "自动格式化适用于在本窗格中编辑过的笔记。"], [
+          ["manual", ["Command only", "仅手动命令"]], ["blur", ["On leaving the editor", "离开编辑器时"]],
+        ]),
+        number("printWidth", ["Print width", "目标行宽"], ["Prettier uses this when wrapping prose and supported code.", "Prettier 换行时参考的列数。"], 500),
+        number("tabWidth", ["Indent width", "缩进宽度"], ["Spaces per indentation level.", "每级缩进的空格数。"], 16),
+        toggle("useTabs", ["Use tabs", "使用制表符"], ["Apply to supported embedded languages.", "适用于支持的嵌入代码。"]),
+        select("proseWrap", ["Prose wrapping", "正文换行"], ["Choose how prose should wrap.", "选择正文的换行策略。"], [
+          ["preserve", ["Preserve", "保留"]], ["always", ["Wrap to print width", "按行宽换行"]], ["never", ["Join paragraph lines", "合并段内行"]],
+        ]),
+        select("endOfLine", ["Line endings", "换行符"], ["Line ending used for formatted Markdown.", "格式化后的 Markdown 换行符。"], [
+          ["auto", ["Preserve existing", "保留已有样式"]], ["lf", ["LF", "LF"]], ["crlf", ["CRLF", "CRLF"]], ["cr", ["CR", "CR"]],
+        ]),
+        select("bullet", ["Unordered list marker", "无序列表标记"], ["Marker used for formatted lists.", "格式化时使用的无序列表标记。"], [
+          ["-", ["Hyphen (-)", "短横线 (-)"]], ["*", ["Asterisk (*)", "星号 (*)"]], ["+", ["Plus (+)", "加号 (+)"]],
+        ]),
+        toggle("preserveFrontmatter", ["Preserve YAML properties", "保留 YAML 属性原样"], ["Keep existing YAML property formatting.", "保留已有 YAML 属性的写法。"]),
+        toggle("cjkSpacing", ["Apply Chinese spacing", "同时整理中英文空格"], ["Add spacing in prose during Markdown formatting.", "格式化 Markdown 时同时整理正文间距。"]),
+      ]),
+      group(["Embedded code and custom options", "代码块与自定义选项"], [
+        select("embeddedLanguageFormatting", ["Format code blocks", "格式化代码块"], ["Support includes JS, TS, JSON, CSS, HTML, YAML, and GraphQL.", "支持 JS、TS、JSON、CSS、HTML、YAML、GraphQL 等。"], [
+          ["off", ["Keep code unchanged", "保留代码原样"]], ["auto", ["Format recognized languages", "格式化可识别语言"]],
+        ]),
+        row(["Prettier overrides (JSON)", "Prettier 自定义选项（JSON）"], [
+          "Overrides the options above. Supports quotes, semicolons, trailing commas, brackets, HTML whitespace and pragma options.",
+          "优先于上面的选项。支持引号、分号、尾逗号、括号、HTML 空白和 pragma 等选项。",
+        ], setting => {
+          setting.addTextArea(control => {
+            control.inputEl.rows = 4;
+            control.setPlaceholder('{"singleQuote": true, "semi": false, "trailingComma": "all"}')
+              .setValue(this.readSettings().format.custom);
+            control.inputEl.addEventListener("change", () => {
+              try {
+                parseCustomOptions(control.getValue());
+                control.inputEl.removeAttribute("aria-invalid");
+                void setFormat("custom", control.getValue());
+              } catch (error) {
+                control.inputEl.setAttribute("aria-invalid", "true");
+                new Notice(tr("Invalid Prettier JSON or unsupported option.", "Prettier JSON 无效或包含不支持的选项。") + " " + (error as Error).message);
+              }
+            });
+          });
+        }),
+      ]),
+      group(["Note exports", "笔记导出"], [
+        row(["Export folder", "导出目录"], ["Path relative to the vault.", "相对于笔记库根目录的路径。"], setting => {
+          setting.addText(control => {
+            control.setValue(this.readSettings().exportFolder);
+            control.inputEl.addEventListener("change", () => {
+              if (validExportFolder(control.getValue())) {
+                void this.persist({ ...this.readSettings(), exportFolder: control.getValue().trim() });
+              } else {
+                new Notice(tr("Enter a valid vault-relative folder.", "请输入有效的库内相对目录。"));
+                control.setValue(this.readSettings().exportFolder);
+              }
+            });
+          });
+        }),
+      ]),
+      group(["Reset", "恢复默认"], [
+        row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {
           setting.addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
             .onClick(async () => {
-              await this.persist({ ...defaults });
+              await this.persist({ ...defaults, format: { ...formatDefaults } });
               this.refreshSettings();
             }));
-        },
-      },
+        }),
+      ]),
     ];
   }
 

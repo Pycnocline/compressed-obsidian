@@ -1,6 +1,6 @@
 {
   "name": "compressed-obsidian",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,11 +12,18 @@
     "@mdxeditor/editor": "4.5.0",
     "@radix-ui/react-toolbar": "1.2.1",
     "diff": "^8.0.2",
+    "docx": "9.16.2",
+    "html2canvas": "1.4.1",
+    "jspdf": "4.2.1",
+    "jszip": "3.10.2",
     "lexical": "0.48.0",
     "mdast-util-from-markdown": "2.0.0",
     "mdast-util-frontmatter": "2.0.1",
+    "mdast-util-gfm": "3.1.0",
     "micromark-extension-frontmatter": "2.0.0",
+    "micromark-extension-gfm": "3.0.0",
     "micromark-util-character": "^2.1.1",
+    "prettier": "3.10.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

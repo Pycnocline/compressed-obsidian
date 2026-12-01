@@ -1,6 +1,6 @@
 import type { Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
-import { MarkdownView, editorInfoField, editorLivePreviewField, type App } from "obsidian";
+import { MarkdownView, Notice, Platform, editorInfoField, editorLivePreviewField, type App } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
 import { nativeReason, textChange, type NativeReason } from "./compatibility";
 import { preserveFormatting } from "./markdown-format";
@@ -35,6 +35,7 @@ export class NoteEditor {
   private readonly titleSlot: HTMLElement;
   private readonly toolbarSlot: HTMLElement;
   private readonly contentLabel: HTMLElement;
+  private readonly toolbarLabel: HTMLElement;
   private header: HTMLElement | undefined;
   private inlineTitle: { element: HTMLElement; parent: HTMLElement; next: ChildNode | null } | undefined;
   private root: Root | undefined;
@@ -47,6 +48,8 @@ export class NoteEditor {
   private queued = false;
   private destroyed = false;
   private revision = 0;
+  private dirtyPath: string | undefined;
+  private formattingDoc: Text | undefined;
 
   constructor(
     private readonly cm: EditorView,
@@ -73,14 +76,21 @@ export class NoteEditor {
     this.contentLabel.id = `compressed-note-content-${++labelCount}`;
     this.contentLabel.hidden = true;
     this.contentLabel.textContent = tr("Note content", "笔记正文");
+    this.toolbarLabel = document.createElement("span");
+    this.toolbarLabel.id = `${this.contentLabel.id}-toolbar`;
+    this.toolbarLabel.hidden = true;
+    this.toolbarLabel.textContent = tr("Formatting toolbar", "格式工具栏");
     page.append(this.titleSlot, this.mount);
     scroll.append(page);
     this.notice = document.createElement("div");
     this.notice.className = "compressed-editor-notice";
     this.notice.setAttribute("role", "status");
     this.notice.hidden = true;
-    this.host.append(this.notice, this.contentLabel, scroll);
+    this.host.append(this.notice, this.contentLabel, this.toolbarLabel, scroll);
     this.host.addEventListener("focusin", this.activate);
+    for (const surface of [this.host, this.toolbarSlot, this.cm.dom]) {
+      surface.addEventListener("focusout", this.formatOnBlur);
+    }
     instances.add(this);
     this.schedule();
   }
@@ -92,6 +102,11 @@ export class NoteEditor {
 
   update(update: ViewUpdate): void {
     if (this.writing) this.syncedDoc = update.state.doc;
+    if (update.docChanged && update.transactions.some(transaction =>
+      !transaction.isUserEvent("input.format") &&
+      (this.writing || transaction.isUserEvent("input") || transaction.isUserEvent("delete")))) {
+      this.dirtyPath = this.owner?.file?.path;
+    }
     if (update.docChanged || update.startState.field(editorLivePreviewField, false) !==
       update.state.field(editorLivePreviewField, false)) this.schedule();
   }
@@ -198,6 +213,7 @@ export class NoteEditor {
         overlay={this.host}
         toolbarHost={this.toolbarSlot}
         contentLabelId={this.contentLabel.id}
+        toolbarLabelId={this.toolbarLabel.id}
         onChange={(value, initial) => this.accept(snapshot, value, initial)}
         onError={error => {
           if (this.snapshot !== snapshot || this.syncedDoc !== this.cm.state.doc) return;
@@ -231,6 +247,60 @@ export class NoteEditor {
 
   private readonly autoSpacing = (): boolean => this.settings().autoSpacing;
 
+  async format(interactive: boolean): Promise<void> {
+    const view = this.owner;
+    const file = view?.file;
+    if (!view || !file || view.getMode() !== "source" || this.cm.state.readOnly || this.destroyed) return;
+    const doc = this.cm.state.doc;
+    const path = file.path;
+    if (this.formattingDoc === doc || (!interactive && this.dirtyPath !== path)) return;
+    this.formattingDoc = doc;
+    const original = doc.toString();
+    const isCurrent = () => !this.destroyed && view.file === file && file.path === path;
+    try {
+      const { formatNote } = await import("./format-note");
+      const disk = await this.app.vault.cachedRead(file);
+      const eol = disk.match(/\r\n|\n|\r/)?.[0] ?? "\n";
+      const input = original.replace(/\n/g, eol);
+      const candidate = await formatNote(input, this.settings().format);
+      if (!isCurrent() || this.cm.state.doc !== doc) return;
+      this.dirtyPath = undefined;
+      if (candidate === input) {
+        if (interactive) new Notice(tr("The note already matches the format settings.", "当前笔记已符合格式设置。"));
+        return;
+      }
+      const formatted = candidate.replace(/\r\n?/g, "\n");
+      if (formatted !== original) {
+        this.cm.dispatch({ changes: textChange(original, formatted), userEvent: "input.format" });
+      }
+      if (candidate !== formatted || eol !== "\n") {
+        const savedDoc = this.cm.state.doc;
+        await view.save();
+        if (isCurrent() && this.cm.state.doc === savedDoc) {
+          await this.app.vault.process(file, current =>
+            current.replace(/\r\n?/g, "\n") === formatted ? candidate : current);
+        }
+      }
+      if (interactive) new Notice(tr("Markdown formatting complete.", "Markdown 格式化完成。"));
+    } catch (error) {
+      console.warn("Compressed Obsidian: Markdown formatting skipped", error);
+      if (interactive) new Notice(tr("Markdown was kept because it could not be formatted safely.", "无法安全格式化，已保留原笔记。"));
+    } finally {
+      if (this.formattingDoc === doc) this.formattingDoc = undefined;
+    }
+  }
+
+  private readonly formatOnBlur = (event: FocusEvent): void => {
+    if (this.settings().format.trigger !== "blur" || !this.dirtyPath) return;
+    const next = event.relatedTarget as Node | null;
+    const withinEditor = (target: Node | null) =>
+      [this.host, this.toolbarSlot, this.cm.dom].some(surface => surface.contains(target));
+    if (withinEditor(next)) return;
+    queueMicrotask(() => {
+      if (!withinEditor(this.cm.dom.ownerDocument.activeElement)) void this.format(false);
+    });
+  };
+
   private syncChrome(view: MarkdownView, showToolbar: boolean): void {
     const title = this.cm.dom.querySelector<HTMLElement>(".cm-sizer > .inline-title");
     if (title?.parentElement) {
@@ -246,9 +316,12 @@ export class NoteEditor {
     }
     const actions = header?.querySelector<HTMLElement>(":scope > .view-actions");
     const showsHeader = header && actions && header.ownerDocument.defaultView?.getComputedStyle(header).display !== "none";
+    const phone = Platform.isPhone || this.host.ownerDocument.body.classList.contains("is-phone");
     if (showsHeader) {
       header.classList.add("compressed-view-header");
       header.classList.toggle("compressed-has-inline-title", Boolean(this.inlineTitle));
+    }
+    if (showsHeader && !phone) {
       if (this.toolbarSlot.nextElementSibling !== actions) actions.before(this.toolbarSlot);
     } else if (this.toolbarSlot.parentElement !== this.host) {
       this.host.prepend(this.toolbarSlot);
@@ -290,6 +363,9 @@ export class NoteEditor {
     this.destroyed = true;
     this.deactivate();
     this.host.removeEventListener("focusin", this.activate);
+    for (const surface of [this.host, this.toolbarSlot, this.cm.dom]) {
+      surface.removeEventListener("focusout", this.formatOnBlur);
+    }
     this.toolbarSlot.removeEventListener("wheel", this.scrollToolbar);
     this.toolbarSlot.removeEventListener("focusin", this.activate);
     this.host.remove();

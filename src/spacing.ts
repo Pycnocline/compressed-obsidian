@@ -1,8 +1,5 @@
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
-import { frontmatter } from "micromark-extension-frontmatter";
 import type { Nodes } from "mdast";
-import { wikiFromMarkdown, wikiSyntax } from "./wiki-syntax.ts";
+import { parseNote } from "./note-ast.ts";
 
 const han = /\p{Script=Han}/u;
 const latinOrDigit = /[\p{Script=Latin}0-9]/u;
@@ -45,10 +42,7 @@ export function spacingOffsets(value: string, from = 0, to = value.length): numb
 }
 
 export function formatMarkdownSpacing(markdown: string): number[] {
-  const tree = fromMarkdown(markdown, {
-    extensions: [frontmatter(["yaml"]), wikiSyntax],
-    mdastExtensions: [frontmatterFromMarkdown(["yaml"]), wikiFromMarkdown],
-  });
+  const tree = parseNote(markdown);
   const protectedSource = protectedRanges(markdown);
   const offsets: number[] = [];
   let range = 0;

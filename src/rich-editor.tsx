@@ -50,7 +50,7 @@ const translateEditor: Translation = (key, fallback, interpolations) => {
   return result;
 };
 
-const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; useNative: () => void }>({
+const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; useNative: () => void }>({
   init(realm, options) {
     if (!options) return;
     realm.pubIn({
@@ -58,7 +58,7 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
         if (element) element.setAttribute("aria-labelledby", options.labelId);
       }),
       [addTopAreaChild$]: () => createPortal(
-        <ToolbarRoot className="mdxeditor-toolbar compressed-toolbar" aria-label={tr("Formatting toolbar", "格式工具栏")}>
+        <ToolbarRoot className="mdxeditor-toolbar compressed-toolbar" aria-labelledby={options.toolbarLabelId}>
           <Toolbar useNative={options.useNative} />
         </ToolbarRoot>,
         options.toolbar,
@@ -154,12 +154,13 @@ interface RichEditorProps {
   overlay: HTMLElement;
   toolbarHost: HTMLElement;
   contentLabelId: string;
+  toolbarLabelId: string;
   onChange: (markdown: string, initial: boolean) => void;
   onError: (error: unknown) => void;
   useNative: () => void;
 }
 
-export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, onChange, onError, useNative }: RichEditorProps) {
+export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, toolbarLabelId, onChange, onError, useNative }: RichEditorProps) {
   const note = useMemo(() => ({ app, view, path }), [app, path, view]);
   const plugins = useMemo(() => {
     const openLink = (url: string) => {
@@ -200,9 +201,9 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
         json: "JSON", md: "Markdown", py: "Python", ts: "TypeScript", yaml: "YAML",
       } }),
       markdownShortcutPlugin(),
-      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, useNative }),
+      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId, useNative }),
     ];
-  }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, useNative, view]);
+  }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, toolbarLabelId, useNative, view]);
 
   return (
     <NoteContext.Provider value={note}>

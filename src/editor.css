@@ -273,3 +273,50 @@
 .compressed-editor-notice[hidden] {
   display: none;
 }
+
+.is-mobile .compressed-toolbar button {
+  --compressed-toolbar-button-size: 42px;
+}
+
+.is-phone .compressed-editor-host > .compressed-toolbar-slot {
+  min-height: 44px;
+  padding-inline: max(var(--size-2-3, 6px), env(safe-area-inset-left)) max(var(--size-2-3, 6px), env(safe-area-inset-right));
+}
+
+.is-phone:is(.is-floating-nav, .auto-full-screen) .workspace-leaf-content:has(> .compressed-view-header) .compressed-editor-active {
+  box-sizing: border-box;
+  padding-top: calc(var(--view-header-top-offset, env(safe-area-inset-top)) + var(--view-header-height, 44px) + 8px);
+}
+
+.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-note-page {
+  padding-bottom: max(8px, calc(var(--navbar-bottom-offset, env(safe-area-inset-bottom)) + var(--navbar-height, 52px) - var(--keyboard-height, 0px) + 8px));
+}
+
+.is-mobile .compressed-toolbar {
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  -webkit-overflow-scrolling: touch;
+}
+
+.is-mobile:has(.workspace-leaf.mod-active .compressed-editor-active) .mobile-toolbar {
+  display: none;
+}
+
+.is-mobile .compressed-note-scroll {
+  scroll-padding-bottom: max(var(--size-4-4, 16px), env(safe-area-inset-bottom));
+}
+
+.compressed-pdf-render {
+  position: fixed;
+  inset: 0 auto auto -10000px;
+  width: 696px;
+  pointer-events: none;
+  color-scheme: light;
+  background: #fff;
+  color: #202124;
+}
+
+.compressed-pdf-render > article {
+  display: flow-root;
+  width: 696px;
+}
