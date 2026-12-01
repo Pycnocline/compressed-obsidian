@@ -1,4 +1,5 @@
 @import "@mdxeditor/editor/style.css";
+@import "./workspace.css";
 
 .compressed-editor-active + .cm-editor {
   display: none !important;
@@ -364,12 +365,23 @@
 
 .is-phone:is(.is-floating-nav, .auto-full-screen) .workspace-leaf-content:has(> .compressed-view-header) .compressed-editor-active {
   box-sizing: border-box;
-  padding-top: calc(var(--view-header-top-offset, env(safe-area-inset-top)) + var(--view-header-height, 44px) + 8px);
+  padding-top: 0;
 }
 
-/* Reserve floating navigation outside the scrollable document, not as blank scrollable content. */
+/* The note scrolls edge to edge, under floating navigation. Insets belong to
+   the page, not the scrollport, so the first/last content remains reachable. */
 .is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-editor-host.compressed-editor-active {
-  padding-bottom: max(0px, var(--view-bottom-spacing, calc(var(--navbar-bottom-offset, env(safe-area-inset-bottom)) + var(--navbar-height, 52px) - var(--keyboard-height, 0px))));
+  --compressed-floating-top: calc(var(--view-header-top-offset, env(safe-area-inset-top)) + var(--view-header-height, 44px) + 8px);
+  --compressed-floating-bottom: max(0px, var(--view-bottom-spacing, calc(var(--navbar-bottom-offset, env(safe-area-inset-bottom)) + var(--navbar-height, 52px) - var(--keyboard-height, 0px))));
+  padding: 0;
+}
+.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-editor-active .compressed-note-page {
+  padding-top: var(--compressed-floating-top);
+  padding-bottom: calc(var(--compressed-floating-bottom) + 8px);
+}
+.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-editor-active .compressed-note-scroll {
+  scroll-padding-top: var(--compressed-floating-top);
+  scroll-padding-bottom: calc(var(--compressed-floating-bottom) + 8px);
 }
 
 /* Phone controls retain their touch targets; only the central tool strip scrolls. */
@@ -409,10 +421,10 @@
   gap: var(--size-4-2, 8px);
   --compressed-strip-height: max(44px, var(--touch-size-m, 44px));
   box-sizing: border-box;
-  min-height: calc(var(--compressed-strip-height) + 8px);
-  padding: 4px max(8px, var(--safe-area-inset-right, 0px)) 4px max(8px, var(--safe-area-inset-left, 0px));
+  min-height: calc(var(--compressed-strip-height) + 16px);
+  padding: 4px max(0px, var(--safe-area-inset-right, 0px)) 12px max(0px, var(--safe-area-inset-left, 0px));
   border: 0;
-  background: var(--background-primary);
+  background: transparent;
 }
 
 .is-mobile .compressed-toolbar-keyboard .compressed-toolbar {
@@ -440,7 +452,7 @@
 }
 
 .is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-editor-host.compressed-editor-active:is(.compressed-keyboard-open, .compressed-keyboard-inset) {
-  padding-bottom: 0;
+  --compressed-floating-bottom: 0px;
 }
 
 .is-mobile:has(.workspace-leaf.mod-active :is(.compressed-keyboard-open,.compressed-keyboard-inset)) .mobile-navbar {
@@ -708,3 +720,37 @@
 .compressed-embed-surface .pdf-embed.compressed-pdf-static > :is(.pdf-toolbar,.pdf-container) {display:none;}
 .compressed-embed-surface .pdf-embed.compressed-pdf-static > .canvasWrapper {display:block;max-width:100%;height:auto;overflow:hidden;}
 .compressed-embed-surface .pdf-embed.compressed-pdf-static > .canvasWrapper canvas {display:block;max-width:100%;height:auto;}
+
+/* MDXEditor's tooltip span used a line box with descender space, raising
+   SVGs by ~3 px despite correctly centered buttons. Center the actual icon. */
+.compressed-toolbar button > [class*="_tooltipTrigger_"] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  padding: 0;
+  margin: 0;
+}
+.compressed-toolbar .compressed-editor-icon {display:flex;align-items:center;justify-content:center;line-height:0;vertical-align:middle;}
+.compressed-toolbar .compressed-editor-icon svg {display:block;flex:none;}
+.is-mobile .compressed-toolbar-keyboard .compressed-toolbar button {
+  --icon-size: var(--icon-m, 20px);
+  min-width: 40px;
+}
+.is-mobile .compressed-toolbar button.compressed-choice {
+  gap: 6px;
+  align-items: center;
+}
+.is-mobile .compressed-toolbar .compressed-choice-label {
+  display:flex;align-items:center;line-height:1.2;align-self:center;
+}
+.is-mobile .compressed-toolbar-keyboard .compressed-choice-label {
+  font-size:var(--font-ui-small);
+}
+.is-mobile .compressed-toolbar-keyboard .compressed-dismiss-keyboard {--icon-size:var(--icon-m,20px);}
+.is-phone .compressed-view-header:has(> .compressed-toolbar-slot:not([hidden])) {
+  align-items: center;
+}
+
+.cw-logical-title {cursor:pointer;}
+.is-phone .compressed-editor-active .compressed-note-page {scroll-margin-top:var(--compressed-floating-top,0px);}

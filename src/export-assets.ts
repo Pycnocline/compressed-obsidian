@@ -1,3 +1,4 @@
+import { workspaceStore } from "./workspace-store";
 import { getLinkpath, normalizePath, type App, type TFile } from "obsidian";
 import type { Nodes } from "mdast";
 import { applySourceEdits, parseNote, visitNote, type SourceEdit } from "./note-ast";
@@ -84,7 +85,7 @@ export async function exportSource(app: App, sourceFile: TFile, source: string):
     const existing = assets.get(file.path);
     if (existing) return existing;
     const id = assets.size + 1;
-    const name = safeExportName(file.name);
+    const name = safeExportName(workspaceStore(app)?.titleFor(file) || file.name);
     const contentType = mime[file.extension.toLowerCase()] ?? "application/octet-stream";
     const entry = { name, path: `attachments/${id}-${name}`, url: `#compressed-asset-${id}`,
       contentType, bytes: await app.vault.readBinary(file), image: contentType.startsWith("image/") };

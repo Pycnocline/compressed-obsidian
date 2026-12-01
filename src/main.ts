@@ -2,15 +2,18 @@ import { MarkdownView, Notice, Plugin, TFile } from "obsidian";
 import { editorExtension, type NoteEditor } from "./obsidian-editor";
 import { EditorSettingsTab, defaults, loadSettings, tr, type EditorSettings } from "./settings";
 import { formatMarkdownSpacing } from "./spacing";
+import { WorkspaceController } from "./workspace-controller";
 
 export default class CompressedObsidian extends Plugin {
   private editorSettings = { ...defaults };
   private savedSettings = this.editorSettings;
   private readonly editors = new Set<NoteEditor>();
   private settingsWrite = Promise.resolve();
+  private workspaceController: WorkspaceController | undefined;
 
   async onload(): Promise<void> {
     this.editorSettings = this.savedSettings = loadSettings(await this.loadData());
+    this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors));
     this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings)));
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
@@ -80,6 +83,7 @@ export default class CompressedObsidian extends Plugin {
 
   private async updateSettings(settings: EditorSettings): Promise<void> {
     this.editorSettings = settings;
+    this.workspaceController?.setEnabled(settings.workspaceEnabled);
     this.refreshEditors();
     const write = this.settingsWrite.then(async () => {
       await this.saveData(settings);
@@ -91,6 +95,7 @@ export default class CompressedObsidian extends Plugin {
     } catch (error) {
       if (this.editorSettings === settings) {
         this.editorSettings = this.savedSettings;
+        this.workspaceController?.setEnabled(this.savedSettings.workspaceEnabled);
         this.refreshEditors();
       }
       throw error;

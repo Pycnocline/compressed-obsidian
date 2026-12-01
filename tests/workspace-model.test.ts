@@ -1,0 +1,89 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ASSET_ROOT, NOTE_ROOT, INDEX_PATH, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, groupKey, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, readIndex, readView, resourceKind, safeName, validPath, visibleResources, wouldCycle, type CollectionRecord, type Resource } from "../src/workspace-model.ts";
+
+function resource(id:string,title:string,properties:Record<string,unknown>={},tags:string[]=[]):Resource {
+  return {id,title,path:title+".md",kind:"note",extension:"md",created:1,modified:2,size:10,tags,properties,available:true,updated:1};
+}
+function folder(id:string,patch:Partial<CollectionRecord>={}):CollectionRecord {
+  return {id,title:id,kind:"folder",members:[],related:[],query:defaultQuery(),view:defaultView(),archived:false,updated:1,...patch};
+}
+test("resource identity is independent from logical title and content hash",async()=>{
+  const id="7a07304b-2040-4948-ae3f-7b7fdd00b02d";
+  assert.equal(managedId(NOTE_ROOT+"/"+id+".md"),id);
+  assert.equal(legacyId("Old folder/Note.md"),"legacy:Old folder/Note.md");
+  const bytes=new TextEncoder().encode("same data");
+  const hash=await contentHash(bytes.buffer);
+  assert.equal(hash.length,64);
+  assert.equal(await contentHash(bytes.buffer),hash);
+  assert.notEqual(await contentHash(new TextEncoder().encode("other").buffer),hash);
+  assert.equal(managedAssetHash(ASSET_ROOT+"/"+hash.slice(0,2)+"/"+hash+".png"),hash);
+  assert.equal(managedId(ASSET_ROOT+"/"+hash.slice(0,2)+"/"+hash+".png"),"sha256:"+hash);
+  assert.equal(managedId(ASSET_ROOT+"/"+hash.slice(0,2)+"/"+hash+"-"+id+".png"),"asset:"+id);
+});
+test("resource type and path validation",()=>{
+  assert.equal(resourceKind("PNG"),"image");assert.equal(resourceKind("webm"),"video");
+  assert.equal(resourceKind("opus"),"audio");assert.equal(resourceKind("pdf"),"pdf");
+  assert.equal(resourceKind("canvas"),"other");
+  assert.equal(safeName("../a:b?.png"),".._a_b_.png");
+  for(const p of ["/outside","../escape","a/../b","a//b","a\\b",""])assert.equal(validPath(p),false);
+  assert(validPath("笔记库/资料.md"));
+});
+test("multi-membership and dynamic rules select the same resource",()=>{
+  const a=resource("a","Flight Manual",{status:"Ready",aircraft:"SR20"},["#flight/training"]);
+  const b=resource("b","Exam notes",{status:"Draft"},["#exam"]);
+  const c=resource("c","Other",{status:"Ready"},["#flight"]);
+  const resources=[a,b,c];
+  const library=folder("library",{members:["a"]});
+  const training=folder("training",{kind:"project",members:["a"],query:{...defaultQuery(),tag:"flight",property:"status",value:"ready"}});
+  assert.deepEqual(collectionResources(library,resources),[a]);
+  assert.deepEqual(collectionResources(training,resources),[a,c]);
+  assert.equal(matchesRule(a,{...defaultQuery(),text:"sr20",tag:"flight",property:"status",value:"Ready"}),true);
+  assert.equal(matchesRule(b,{...defaultQuery(),tag:"flight"}),false);
+});
+test("folder cycles are rejected and independent view configs retained",()=>{
+  const a=folder("a"),b=folder("b",{parent:"a"}),c=folder("c",{parent:"b"});
+  assert(wouldCycle("a","c",[a,b,c]));assert(wouldCycle("b","b",[a,b,c]));assert(!wouldCycle("c","a",[a,b,c]));
+  const v=readView({mode:"canvas",sort:"manual",pinned:["a","a"],positions:{a:{x:45,y:75},bad:{x:NaN,y:0}},scroll:90,session:["a"]});
+  assert.equal(v.mode,"canvas");assert.deepEqual(v.pinned,["a"]);assert.deepEqual(v.positions,{a:{x:45,y:75}});assert.equal(v.scroll,90);
+});
+test("metadata merges independent edits and retains tombstones, rejects damaged input",()=>{
+  const disk={...emptyIndex(),collections:[folder("A",{title:"Remote",updated:3}),folder("B")]};
+  const local={...emptyIndex(),collections:[folder("A",{title:"Old",updated:2}),folder("C"),folder("B",{deleted:true,updated:4})]};
+  const merged=mergeIndex(disk,local);
+  assert.equal(merged.collections.find(c=>c.id==="A")?.title,"Remote");
+  assert(merged.collections.find(c=>c.id==="B")?.deleted);
+  assert(merged.collections.some(c=>c.id==="C"));
+  assert.equal(readIndex(JSON.stringify(merged)).collections.length,3);
+  assert.throws(()=>readIndex('{"version":2}'));
+  assert.throws(()=>readIndex(JSON.stringify({...emptyIndex(),resources:[{id:"x",path:"../bad",updated:0}]})));
+  assert.throws(()=>readIndex(JSON.stringify({...emptyIndex(),resources:[{id:"x",path:INDEX_PATH,updated:0}]})));
+});
+test("view filtering, pinning, manual ordering and groups",()=>{
+  const a=resource("a","Note 10",{status:"Done"},["#tag"]),b=resource("b","Note 2",{status:"Todo"}),c=resource("c","Note 1");
+  assert.deepEqual(visibleResources([a,b,c],defaultView()).map(r=>r.id),["c","b","a"]);
+  assert.deepEqual(visibleResources([a,b,c],{...defaultView(),pinned:["a"]}).map(r=>r.id),["a","c","b"]);
+  assert.deepEqual(visibleResources([a,b,c],{...defaultView(),sort:"manual",order:["b","a","c"]}).map(r=>r.id),["b","a","c"]);
+  assert.deepEqual(visibleResources([a,b,c],{...defaultView(),filter:"done"}).map(r=>r.id),["a"]);
+  assert.equal(groupKey(a,"status"),"Done");assert.equal(groupKey(a,"tag"),"#tag");assert.equal(groupKey(a,"type"),"note");
+});
+test("1k, 10k and 50k metadata-only resource sorting and filtering",()=>{
+  for(const count of [1000,10000,50000]){
+    const resources=Array.from({length:count},(_,i)=>resource("id"+i,"Note "+(count-i),{status:i%2===0?"Ready":"Draft"},["#topic/"+(i%5)]));
+    const start=performance.now();
+    const sorted=visibleResources(resources,defaultView());
+    const filtered=collectionResources(folder("dynamic",{kind:"query",query:{...defaultQuery(),property:"status",value:"Ready"}}),resources);
+    const elapsed=performance.now()-start;
+    assert.equal(sorted.length,count);assert.equal(sorted[0]?.title,"Note 1");assert.equal(filtered.length,count/2);
+    assert(elapsed<5000,"metadata-only operations exceeded five seconds");
+    console.log("Workspace model "+count+" resources: "+elapsed.toFixed(1)+" ms (sort + query)");
+  }
+});
+
+test("concurrent collection membership changes merge independently",()=>{
+  const left=folder("shared",{members:["a","b"],membership:{a:{present:true,updated:1},b:{present:true,updated:3}},updated:3});
+  const right=folder("shared",{members:["c"],membership:{a:{present:false,updated:4},c:{present:true,updated:4}},updated:4});
+  const merged=mergeIndex({...emptyIndex(),collections:[left]},{...emptyIndex(),collections:[right]}).collections[0]!;
+  assert.deepEqual(new Set(merged.members),new Set(["b","c"]));
+  assert.equal(merged.membership?.a?.present,false);
+});

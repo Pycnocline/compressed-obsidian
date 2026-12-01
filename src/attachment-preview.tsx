@@ -1,6 +1,7 @@
 import { Component, MarkdownRenderer, getLinkpath, type TFile } from "obsidian";
 import { useContext, useEffect, useRef, useState } from "react";
 import { NoteContext } from "./wiki";
+import { workspaceStore } from "./workspace-store";
 import { ImageZoomModal } from "./image-zoom";
 import { EditorIcon } from "./editor-icons";
 import { tr } from "./settings";
@@ -57,6 +58,7 @@ export function AttachmentPreview({markdown,target,remark="",image=false}: {mark
   const [failed,setFailed]=useState(false);
   const file=note&&!external.test(target)?note.app.metadataCache.getFirstLinkpathDest(getLinkpath(target),note.path):null;
   const isCanvas=file?.extension==="canvas";
+  const store=note?workspaceStore(note.app):undefined;
   const open=()=>{
     if(!note)return;
     if(external.test(target)) {element.current?.ownerDocument.defaultView?.open(target,"_blank","noopener,noreferrer");return;}
@@ -107,7 +109,7 @@ export function AttachmentPreview({markdown,target,remark="",image=false}: {mark
     </span>
     {isCanvas && file && <CanvasOverview file={file}/>}
     {!image && <span className="compressed-attachment-footer">
-      <span className="compressed-attachment-name">{remark||file?.name||target}</span>
+      <span className="compressed-attachment-name">{remark||(file&&store?.enabled?store.titleFor(file):file?.name)||target}</span>
       <button type="button" className="clickable-icon" aria-label={tr("Open attachment","打开附件")} title={tr("Open attachment","打开附件")} onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();open();}}>
         <EditorIcon name="external-link"/>
       </button>

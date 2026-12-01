@@ -4,7 +4,8 @@ import {
   type LexicalExportVisitor, type MdastImportVisitor,
 } from "@mdxeditor/editor";
 import { $applyNodeReplacement, $getNodeByKey, DecoratorNode, HISTORY_PUSH_TAG, SKIP_DOM_SELECTION_TAG, SKIP_SCROLL_INTO_VIEW_TAG, type LexicalEditor, type NodeKey, type SerializedLexicalNode } from "lexical";
-import { type App, type MarkdownView } from "obsidian";
+import { getLinkpath, type App, type MarkdownView } from "obsidian";
+import { workspaceStore } from "./workspace-store";
 import { createContext, useContext, type ReactElement } from "react";
 import { AttachmentPreview, imagePath, nonImageAttachment } from "./attachment-preview";
 import type { Image } from "mdast";
@@ -21,7 +22,9 @@ function WikiLinkView({ raw, editor, nodeKey }: { raw: string; editor: LexicalEd
   const content = raw.slice(embed ? 3 : 2, -2);
   const [link, ...label] = content.split("|");
   const target = (link ?? "").replace(/\\([\[\]\\])/g, "$1");
-  const display = label.join("|") || target;
+  const store=context?workspaceStore(context.app):undefined;
+  const resolved=context?.app.metadataCache.getFirstLinkpathDest(getLinkpath(target),context.path);
+  const display = label.join("|") || (store?.enabled&&resolved?store.titleFor(resolved):target);
   const isImage = embed && imagePath.test(target);
   const attrs = parseImageAttributes(label.join("|"));
   const edit = () => {

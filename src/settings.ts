@@ -3,6 +3,7 @@ import { formatDefaults, loadFormatSettings, numberInRange, parseCustomOptions, 
 
 export interface EditorSettings {
   enabled: boolean;
+  workspaceEnabled: boolean;
   replaceSourceMode: boolean;
   toolbar: boolean;
   mobileToolbarPosition: "header" | "keyboard";
@@ -16,6 +17,7 @@ export interface EditorSettings {
 
 export const defaults: EditorSettings = {
   enabled: true,
+  workspaceEnabled: true,
   replaceSourceMode: false,
   toolbar: true,
   mobileToolbarPosition: "keyboard",
@@ -41,6 +43,7 @@ export function loadSettings(data: unknown): EditorSettings {
       if (typeof value === "boolean") settings[key] = value;
     }
     if (values.mobileToolbarPosition === "header" || values.mobileToolbarPosition === "keyboard") settings.mobileToolbarPosition = values.mobileToolbarPosition;
+    if (typeof values.workspaceEnabled === "boolean") settings.workspaceEnabled = values.workspaceEnabled;
     settings.format = loadFormatSettings(values.format);
     if (typeof values.exportFolder === "string" && validExportFolder(values.exportFolder)) {
       settings.exportFolder = values.exportFolder.trim();
@@ -76,6 +79,7 @@ const options: [BooleanOption, Label, Label][] = [
 
 export class EditorSettingsTab extends PluginSettingTab {
   private legacyEditor = false;
+  private legacyWorkspace = false;
 
   constructor(
     app: App,
@@ -88,6 +92,12 @@ export class EditorSettingsTab extends PluginSettingTab {
 
   display(): void {
     this.containerEl.empty();
+    if (this.legacyWorkspace) {
+      new Setting(this.containerEl).setName(tr("Resource workspace", "资源工作台")).setHeading()
+        .addButton(b=>b.setButtonText(tr("Back","返回")).onClick(()=>{this.legacyWorkspace=false;this.display();}));
+      for(const group of this.workspaceGroups())for(const row of group.items)row.render(new Setting(this.containerEl).setName(row.name).setDesc(row.desc));
+      return;
+    }
     if (!this.legacyEditor) {
       new Setting(this.containerEl).setName(tr("Editor", "编辑器"))
         .setDesc(tr("Editing, formatting and note exports.", "编辑、自动格式化与笔记导出。"))
@@ -95,6 +105,9 @@ export class EditorSettingsTab extends PluginSettingTab {
           this.legacyEditor = true;
           this.display();
         }));
+      new Setting(this.containerEl).setName(tr("Resource workspace","资源工作台"))
+        .setDesc(tr("Virtual organization and content-addressed attachment storage.","虚拟组织与内容寻址附件存储。"))
+        .addButton(button=>button.setButtonText(tr("Open","打开")).onClick(()=>{this.legacyWorkspace=true;this.display();}));
       return;
     }
     new Setting(this.containerEl).setName(tr("Editor", "编辑器")).setHeading()
@@ -113,7 +126,19 @@ export class EditorSettingsTab extends PluginSettingTab {
       type: "page", name: tr("Editor", "编辑器"),
       desc: tr("Editing, formatting and note exports.", "编辑、自动格式化与笔记导出。"),
       items: this.editorGroups(),
+    },{
+      type:"page",name:tr("Resource workspace","资源工作台"),
+      desc:tr("Virtual organization and content-addressed attachment storage.","虚拟组织与内容寻址附件存储。"),
+      items:this.workspaceGroups(),
     }];
+  }
+
+  private workspaceGroups(): Group[] {
+    return [{type:"group",heading:tr("Workspace","工作台"),items:[{
+      name:tr("Replace file explorer","替换文件管理器"),
+      desc:tr("Use virtual folders and projects. Existing files keep their paths. New notes have stable IDs and imported attachments are deduplicated. Disabling restores the native explorer without deleting data.","使用虚拟文件夹和项目。已有文件保留路径；新笔记使用稳定 ID，新导入附件去重。关闭后恢复原生文件管理器，不删除数据。"),
+      render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().workspaceEnabled).onChange(workspaceEnabled=>this.persist({...this.readSettings(),workspaceEnabled}))),
+    }]}];
   }
 
   private editorGroups(): Group[] {
@@ -237,7 +262,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {
           setting.addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
             .onClick(async () => {
-              await this.persist({ ...defaults, format: { ...formatDefaults } });
+              await this.persist({ ...defaults, workspaceEnabled: this.readSettings().workspaceEnabled, format: { ...formatDefaults } });
               this.refreshSettings();
             }));
         }),

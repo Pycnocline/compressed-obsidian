@@ -106,7 +106,7 @@ try {
     socket.send(JSON.stringify({ id, method, params }));
   });
   const ev = async expression => {
-    const response = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    const response = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }).catch(error=>{throw new Error(error.message+" evaluating "+expression.slice(0,300));});
     if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
     return response.result.value;
   };
@@ -187,6 +187,15 @@ try {
     const metrics=await ev(`(()=>{const t=document.querySelector(".compressed-toolbar"),r=t.getBoundingClientRect(),slot=t.parentElement.getBoundingClientRect(),buttons=[...t.querySelectorAll("button")].filter(b=>b.getBoundingClientRect().left>=r.left-1&&b.getBoundingClientRect().right<=r.right+1).map(b=>({rect:b.getBoundingClientRect().toJSON(),line:getComputedStyle(b).lineHeight})),d=document.querySelector(".compressed-dismiss-keyboard").getBoundingClientRect(),s=document.querySelector(".compressed-note-scroll").getBoundingClientRect(),app=document.querySelector(".app-container").getBoundingClientRect();return {r:r.toJSON(),slot:slot.toJSON(),buttons,d:d.toJSON(),s:s.toJSON(),app:app.toJSON()};})()`);
     assert(metrics.buttons.length>0);
     for(const {rect} of metrics.buttons)assert(Math.abs((rect.top+rect.bottom-metrics.r.top-metrics.r.bottom)/2)<=2&&rect.top>=metrics.r.top-1&&rect.bottom<=metrics.r.bottom+1,JSON.stringify(metrics));
+    const icons=await ev(`(()=>{const t=document.querySelector(".compressed-toolbar"),r=t.getBoundingClientRect(),slot=t.parentElement;const center=e=>{const b=e.getBoundingClientRect();return(b.top+b.bottom)/2;};const svg=[...t.querySelectorAll("svg")].filter(e=>{const b=e.getBoundingClientRect();return b.width>0&&b.left>=r.left-1&&b.right<=r.right+1;});const h=slot.closest(".view-header");const side=[...h?.querySelectorAll(".view-header-left svg,.view-actions svg")||[]].filter(e=>e.getBoundingClientRect().width>0);const choice=t.querySelector(".compressed-choice-label");return {center:(r.top+r.bottom)/2,icons:svg.map(e=>({y:center(e),w:e.getBoundingClientRect().width})),side:side.map(center),choice:choice?center(choice):null,strip:r.toJSON(),dismiss:slot.querySelector(".compressed-dismiss-keyboard")?.getBoundingClientRect().toJSON(),app:document.querySelector(".app-container").getBoundingClientRect().toJSON()};})()`);
+    assert(icons.icons.length>0&&icons.icons.every(x=>Math.abs(x.y-icons.center)<=1.1),"actual SVG centers "+JSON.stringify(icons));
+    if(profile.phone&&!keyboard)assert(icons.side.every(y=>Math.abs(y-icons.center)<=1.1),"native and custom glyph centers "+JSON.stringify(icons));
+    if(keyboard){
+      assert(icons.icons.every(i=>i.w<=21),"compact keyboard icons");
+      assert(Math.abs(icons.strip.left-icons.app.left)<=1&&Math.abs(icons.dismiss.right-icons.app.right)<=1,"keyboard edges aligned");
+      assert(icons.app.bottom-icons.dismiss.bottom>=11,"keyboard shadow clearance");
+      assert(Math.abs(icons.choice-icons.center)<=1.1,"dropdown label centered");
+    }
     if(keyboard){
       assert(Math.abs((metrics.d.top+metrics.d.bottom-metrics.r.top-metrics.r.bottom)/2)<=2);
       assert(Math.abs(metrics.slot.bottom-metrics.app.bottom)<=2);
@@ -227,6 +236,14 @@ try {
     }
     await open("Long.md");
     await waitFor(async()=>{const m=await scrollMetrics();return m.scrollHeight-m.height>100;}, "long note must be scrollable");
+    if(profile.phone){
+      const edge=await ev(`(()=>{const s=document.querySelector(".compressed-note-scroll"),p=document.querySelector(".compressed-note-page"),h=document.querySelector(".compressed-editor-host"),header=document.querySelector(".compressed-view-header"),nav=document.querySelector(".mobile-navbar");return {s:s.getBoundingClientRect().toJSON(),host:h.getBoundingClientRect().toJSON(),header:header.getBoundingClientRect().toJSON(),nav:nav?.getBoundingClientRect().toJSON(),top:parseFloat(getComputedStyle(p).paddingTop),bottom:parseFloat(getComputedStyle(p).paddingBottom)};})()`);
+      assert(Math.abs(edge.s.top-edge.host.top)<=1&&Math.abs(edge.s.bottom-edge.host.bottom)<=1,"edge-to-edge scrolling: "+JSON.stringify(edge));
+      assert(edge.s.top<edge.header.top&&edge.top>=edge.header.bottom-edge.s.top,"content starts below floating header");
+      if(edge.nav?.height)assert(edge.s.bottom>edge.nav.bottom&&edge.bottom>=edge.s.bottom-edge.nav.top,"content end clears floating bottom navigation");
+      await ev('document.querySelector(".compressed-note-scroll").scrollTop=300');
+      assert(await ev(`(()=>{const s=document.querySelector(".compressed-note-scroll"),h=document.querySelector(".compressed-view-header").getBoundingClientRect();return [...s.querySelectorAll(".compressed-note-content p")].some(p=>{const r=p.getBoundingClientRect();return r.top<h.bottom&&r.bottom>h.top;});})()`),"document passes beneath floating header");
+    }
     await ev('document.querySelector(".workspace-leaf.mod-active .compressed-note-scroll").scrollTop=99999');
     const long=await scrollMetrics();
     assert(long.scrollTop>100&&Math.abs(long.scrollHeight-long.height-long.scrollTop)<=2,JSON.stringify(long));
@@ -279,6 +296,14 @@ try {
     }
   };
   assert.equal(await ev('app.plugins.plugins["compressed-obsidian"].editorSettings.mobileToolbarPosition'), "keyboard");
+  const storeExpr='app.plugins.plugins["compressed-obsidian"].workspaceController.store';
+  await step("Default workspace replaces native explorer and restores it when disabled",async()=>{
+    assert.equal(await ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceEnabled'),true);
+    await waitFor(()=>ev('app.workspace.getLeavesOfType("compressed-workspace").length>0 && app.workspace.getLeavesOfType("file-explorer").length===0'),"default replacement");
+    await updateSettings({workspaceEnabled:false});
+    await waitFor(()=>ev('app.workspace.getLeavesOfType("file-explorer").length>0 && app.workspace.getLeavesOfType("compressed-workspace").length===0'),"native explorer restored");
+  });
+  if(!process.env.WORKSPACE_ONLY) {
   for (const [index, profile] of profiles.entries()) {
     await dismissNotices();
     const name = "Note-" + index;
@@ -532,6 +557,231 @@ try {
   }
   await size(profiles[1]);
   await step("Phone to tablet responsive transition", () => layout(profiles[1]));
+  }
+
+  // The resource workspace is tested with the real host and disposable vault.
+  const workspaceCall=code=>ev(`(async()=>{const store=${storeExpr};await store.ready;${code}})()`);
+  const showWorkspace=async()=>{
+    await ev('app.plugins.plugins["compressed-obsidian"].workspaceController.open()');
+    await waitFor(()=>ev('[...document.querySelectorAll(".cw-workspace")].some(e=>e.getBoundingClientRect().width>100)'),"workspace revealed").catch(async error=>{console.log("Workspace reveal diagnostics",await ev('JSON.stringify({leaves:app.workspace.getLeavesOfType("compressed-workspace").map(l=>({deferred:l.isDeferred,view:l.view.constructor.name,html:l.containerEl.innerHTML.slice(0,500)})),panels:[...document.querySelectorAll(".cw-workspace")].map(e=>({width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})),active:app.workspace.activeLeaf?.view.getViewType()})'));throw error;});
+    await delay(350);
+  };
+  const navTo=async(id)=>{
+    await showWorkspace();
+    await ev(`(()=>{const root=document.querySelector(".cw-workspace");if(!root.classList.contains("cw-wide")&&root.classList.contains("cw-show-list"))root.querySelector(".cw-list-heading .cw-icon")?.click();})()`);
+    await waitFor(()=>ev(`!![...document.querySelectorAll(".cw-collection-row")].find(e=>e.dataset.collectionId===${JSON.stringify(id)})`),"collection row available");
+    await ev(`[...document.querySelectorAll(".cw-collection-row")].find(e=>e.dataset.collectionId===${JSON.stringify(id)}).querySelector(".cw-collection-open").click()`);
+    await waitFor(()=>workspaceCall(`return store.scope==="collection:"+${JSON.stringify(id)};`),"collection navigated");
+  };
+  const changeSelect=async(label,value)=>{
+    await ev(`(()=>{const select=[...document.querySelectorAll(".cw-list-tools select")].find(e=>e.getAttribute("aria-label")===${JSON.stringify(label)});if(!select)throw Error("missing select "+${JSON.stringify(label)});select.value=${JSON.stringify(value)};select.dispatchEvent(new Event("change",{bubbles:true}));})()`);
+    await waitFor(()=>ev(`[...document.querySelectorAll(".cw-list-tools select")].find(e=>e.getAttribute("aria-label")===${JSON.stringify(label)})?.value===${JSON.stringify(value)}`),"select "+label);
+  };
+  await updateSettings({workspaceEnabled:true});
+  await waitFor(()=>ev('app.workspace.getLeavesOfType("compressed-workspace").length>0'),"workspace restored");
+  const fixtures=[];
+  for(const [i,profile] of profiles.entries()){
+    if(i===0){
+      await ev("app.emulateMobile(false)");
+      await waitFor(()=>ev('!app.isMobile&&app.workspace.layoutReady&&!!app.plugins.plugins["compressed-obsidian"]'),"return desktop",30000);
+    }else if(i===1){
+      await ev("app.emulateMobile(true)");
+      await waitFor(()=>ev('app.isMobile&&app.workspace.layoutReady&&!!app.plugins.plugins["compressed-obsidian"]'),"return mobile",30000);
+    }
+    await size(profile);
+    await updateSettings({workspaceEnabled:true,mobileToolbarPosition:"header"});
+    const fixture=await workspaceCall(`
+      const library=store.createCollection("Library "+${i},"folder");
+      const project=store.createCollection("Training "+${i},"project");
+      const sub=store.createCollection("Exam "+${i},"project",project.id);
+      const note=await store.createNote("Flight manual "+${i},"collection:"+library.id,"Attachment marker\\n\\nSecond marker\\n");
+      const other=await store.createNote("Planning "+${i},"collection:"+project.id,"Planning body\\n");
+      const id=store.resourceFor(note).id,otherId=store.resourceFor(other).id;
+      store.addMembers(project.id,[id]);store.addMembers(sub.id,[id]);
+      store.setHome(project.id,id);store.updateCollection(project.id,{related:[library.id]});
+      await store.setProperty(note,"status","Ready");await store.setProperty(other,"status","Draft");
+      const dynamic=store.createCollection("Ready "+${i},"query");
+      store.updateCollection(dynamic.id,{query:{text:"Flight manual "+${i},kind:"note",tag:"",property:"status",value:"Ready"}});
+      await store.flush();
+      return {library:library.id,project:project.id,sub:sub.id,dynamic:dynamic.id,note:note.path,other:other.path,id,otherId};
+    `);
+    fixtures.push(fixture);
+    await step(profile.name+" stable IDs, multiple memberships, projects and queries",async()=>{
+      assert(/^Compressed Workspace\/notes\/[0-9a-f-]{36}\.md$/.test(fixture.note));
+      assert(await workspaceCall(`return store.baseResources("collection:"+${JSON.stringify(fixture.library)}).some(r=>r.id===${JSON.stringify(fixture.id)})&&store.baseResources("collection:"+${JSON.stringify(fixture.project)}).some(r=>r.id===${JSON.stringify(fixture.id)})&&store.collections.get(${JSON.stringify(fixture.sub)}).parent===${JSON.stringify(fixture.project)};`));
+      await waitFor(()=>workspaceCall(`return store.baseResources("collection:"+${JSON.stringify(fixture.dynamic)}).some(r=>r.id===${JSON.stringify(fixture.id)});`),"dynamic metadata query");
+      assert(await workspaceCall(`try{store.updateCollection(${JSON.stringify(fixture.project)},{parent:${JSON.stringify(fixture.sub)}});return false}catch{return true}`));
+      const source=await readFile(join(vault,fixture.note),"utf8");
+      assert(source.includes("compressed-id:")&&source.includes("Flight manual "+i));
+    });
+    await step(profile.name+" workspace navigation and all nine display modes",async()=>{
+      await navTo(fixture.project);
+      await waitFor(()=>ev('document.querySelector(".cw-home")?.textContent.includes("Flight manual")'),"project homepage");
+      const views=[["tree",".cw-resource-tree"],["list",".cw-resource-list"],["summary",".cw-resource-summary"],["cards",".cw-resource-cards"],["gallery",".cw-resource-gallery"],["table",".cw-table-header"],["board",".cw-board-column"],["timeline",".cw-group-heading"],["canvas",".cw-canvas-node"]];
+      for(const [mode,selector] of views){
+        await changeSelect("Display mode",mode);
+        await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(selector)})`),"render "+mode);
+      }
+      await changeSelect("Display mode","list");
+      await changeSelect("Sort resources","manual");
+      await changeSelect("Group resources","type");
+      await changeSelect("Filter type","note");
+      await ev(`(()=>{const e=document.querySelector(".cw-search input");e.value="Planning";e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+      // React controlled input uses the native setter for genuine input events.
+      await ev(`(()=>{const e=document.querySelector(".cw-search input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"Flight manual");e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+      await waitFor(()=>workspaceCall(`return store.view("collection:"+${JSON.stringify(fixture.project)}).filter==="Flight manual";`),"saved search filter");
+      await workspaceCall(`store.setView("collection:"+${JSON.stringify(fixture.project)},{filter:"",kind:"all",group:"none",sort:"name"});await store.flush();return true;`);
+    });
+    await step(profile.name+" logical note title and native editor compatibility",async()=>{
+      await open(fixture.note);
+      await waitFor(()=>ev(`document.querySelector(".workspace-leaf.mod-active .inline-title")?.textContent===${JSON.stringify("Flight manual "+i)}`),"UUID hidden in inline title");
+      await clickElement(".workspace-leaf.mod-active .inline-title",profile);
+      await waitFor(()=>ev('!![...document.querySelectorAll(".modal input")].find(e=>e.getAttribute("aria-label")==="Resource name")'),"logical title edit dialog");
+      await ev(`(()=>{const e=document.querySelector(".modal input[aria-label='Resource name']");e.value=${JSON.stringify("Renamed manual "+i)};e.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".modal button")].find(b=>b.textContent==="Apply").click();})()`);
+      await waitFor(()=>ev(`app.workspace.getActiveFile()?.path===${JSON.stringify(fixture.note)}&&app.workspace.activeLeaf.view.getDisplayText()===${JSON.stringify("Renamed manual "+i)}`),"logical rename without physical move");
+      await assertMode("preview",false,false);
+      await waitFor(()=>ev(`app.workspace.activeLeaf.view.getDisplayText()===${JSON.stringify("Renamed manual "+i)}`),"reading mode display title");
+      await assertMode("source",false,true);
+      const source=await readFile(join(vault,fixture.note),"utf8");
+      assert(source.includes("Renamed manual "+i)&&source.includes("Flight manual "+i),"old alias remains searchable");
+    });
+    await step(profile.name+" drop/paste attachments, content dedup and reference hierarchy",async()=>{
+      await open(fixture.note);await focusText("Attachment marker");
+      const payload="workspace unique data "+i;
+      await ev(`(()=>{const root=document.querySelector(".compressed-note-content"),dt=new DataTransfer();dt.items.add(new File([${JSON.stringify(payload)}],"attachment-"+${i}+".txt",{type:"text/plain"}));root.dispatchEvent(new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true}));})()`);
+      await waitFor(async()=> (await value()).includes("![[")&&/([0-9a-f]{64})\.txt/.test(await value()),"pasted file stored and referenced");
+      const asset=await workspaceCall(`return store.all.find(r=>r.title==="attachment-"+${i}+".txt");`);
+      assert(asset.path.startsWith("Compressed Workspace/assets/"));
+      assert.equal(await readFile(join(vault,asset.path),"utf8"),payload);
+      await focusText("Second marker");
+      await ev(`(()=>{const root=document.querySelector(".compressed-note-content"),dt=new DataTransfer();dt.items.add(new File([${JSON.stringify(payload)}],"duplicate-"+${i}+".txt",{type:"text/plain"}));const p=[...root.querySelectorAll("p")].find(e=>e.textContent.includes("Second marker")),r=p.getBoundingClientRect();root.dispatchEvent(new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true,clientX:r.left+Math.min(r.width-2,60),clientY:r.top+r.height/2}));})()`);
+      await waitFor(async()=> (await value()).split(asset.path.split("/").at(-1)).length===3,"drop reused existing attachment");
+      await ev("app.workspace.activeLeaf.view.save()");
+      await waitFor(()=>workspaceCall(`return store.children(${JSON.stringify(fixture.id)}).some(r=>r.id===${JSON.stringify(asset.id)})&&store.references(${JSON.stringify(asset.id)}).some(r=>r.id===${JSON.stringify(fixture.id)});`),"attachment reference indexed");
+      assert(await workspaceCall(`return store.all.filter(r=>r.hash===${JSON.stringify(asset.hash)}).length===1&&store.resources.get(${JSON.stringify(asset.id)}).names.includes("duplicate-"+${i}+".txt");`));
+      assert(await workspaceCall(`return store.baseResources("collection:"+${JSON.stringify(fixture.project)}).some(r=>r.id===${JSON.stringify(asset.id)});`),"implicit project attachment membership");
+      fixture.asset=asset.id;fixture.assetPath=asset.path;
+      await navTo(fixture.project);
+      await changeSelect("Display mode","tree");
+      await waitFor(()=>ev(`!![...document.querySelectorAll(".cw-resource")].find(e=>e.dataset.resourceId===${JSON.stringify(fixture.id)})?.querySelector("button[aria-label='Referenced attachments']")`),"attachment child toggle");
+      await ev(`[...document.querySelectorAll(".cw-resource")].find(e=>e.dataset.resourceId===${JSON.stringify(fixture.id)}).querySelector("button[aria-label='Referenced attachments']").click()`);
+      await waitFor(()=>ev(`!![...document.querySelectorAll(".cw-resource")].find(e=>e.dataset.resourceId===${JSON.stringify(asset.id)})`),"child resource displayed");
+      await changeSelect("Display mode","gallery");await changeSelect("Filter type","other");
+      await waitFor(()=>ev(`!![...document.querySelectorAll(".cw-resource-gallery")].find(e=>e.dataset.resourceId===${JSON.stringify(asset.id)})`),"referenced attachment available in gallery");
+      await workspaceCall(`store.setView("collection:"+${JSON.stringify(fixture.project)},{kind:"all",mode:"canvas",positions:{[${JSON.stringify(fixture.id)}]:{x:45,y:60}},pinned:[${JSON.stringify(fixture.id)}],order:[${JSON.stringify(fixture.id)},${JSON.stringify(fixture.otherId)}],scroll:0});await store.flush();return true;`);
+    });
+    await step(profile.name+" archive keeps files and other project membership",async()=>{
+      await workspaceCall(`store.updateCollection(${JSON.stringify(fixture.project)},{archived:true});await store.flush();return true;`);
+      assert(await workspaceCall(`return store.isArchived(${JSON.stringify(fixture.sub)})&&!store.listCollections().some(c=>c.id===${JSON.stringify(fixture.project)})&&!!store.fileFor(${JSON.stringify(fixture.id)})&&store.baseResources("collection:"+${JSON.stringify(fixture.library)}).some(r=>r.id===${JSON.stringify(fixture.id)});`));
+      await workspaceCall(`store.updateCollection(${JSON.stringify(fixture.project)},{archived:false});await store.flush();return true;`);
+      assert(await workspaceCall(`return !store.isArchived(${JSON.stringify(fixture.sub)});`));
+    });
+  }
+  await step("Workspace UI creates a project, note and logical link",async()=>{
+    await showWorkspace();
+    await ev(`(()=>{const root=document.querySelector(".cw-workspace");if(!root.classList.contains("cw-wide")&&root.classList.contains("cw-show-list"))root.querySelector(".cw-list-heading .cw-icon")?.click();})()`);
+    await clickElement('.cw-nav-pane button[aria-label="New folder or project"]',profiles[3]);
+    await waitFor(()=>ev('!!document.querySelector(".compressed-collection-dialog")'),"collection creation dialog");
+    await ev(`(()=>{const m=document.querySelector(".compressed-collection-dialog"),i=m.querySelector("input");i.value="UI project";i.dispatchEvent(new Event("input",{bubbles:true}));const s=m.querySelector("select");s.value="project";s.dispatchEvent(new Event("change",{bubbles:true}));[...m.querySelectorAll("button")].find(b=>b.textContent==="Save").click();})()`);
+    await waitFor(()=>ev('document.querySelector(".cw-list-heading")?.textContent.includes("UI project")'),"project created through dialog");
+    await clickElement('.cw-list-heading button[aria-label="Add resource"]',profiles[3]);
+    await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="New note")'),"new note menu");
+    await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="New note").closest(".menu-item").click()');
+    await waitFor(()=>ev('!![...document.querySelectorAll(".modal input")].find(e=>e.getAttribute("aria-label")==="New note")'),"note name dialog");
+    await ev(`(()=>{const e=[...document.querySelectorAll(".modal input")].find(e=>e.getAttribute("aria-label")==="New note");e.value="UI note";e.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".modal button")].find(b=>b.textContent==="Apply").click();})()`);
+    await waitFor(()=>ev('app.workspace.getActiveFile()?.path.startsWith("Compressed Workspace/notes/")&&app.workspace.activeLeaf?.view.getDisplayText()==="UI note"'),"note opened from UI");
+    const id=await workspaceCall('return store.all.find(r=>r.title==="UI note").id;');
+    const project=await workspaceCall('return store.listCollections().find(c=>c.title==="UI project");');
+    assert(project.members.includes(id));
+    assert(await workspaceCall(`const f=store.fileFor(${JSON.stringify(id)});return store.link(f,"Target.md",false).endsWith("|UI note]]");`));
+  });
+  await step("Managed image paste, internal resource drag and native editor import",async()=>{
+    const f=fixtures[0];
+    await open(f.note);await focusText("Attachment marker");
+    await ev(`(()=>{const dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(atob(${JSON.stringify(image.toString("base64"))}),c=>c.charCodeAt(0))],"pasted-picture.png",{type:"image/png"}));document.querySelector(".compressed-note-content").dispatchEvent(new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true}));})()`);
+    await waitFor(()=>ev('!!document.querySelector(".compressed-wiki-image img")'),"managed pasted image visible");
+    const img=await workspaceCall('return store.all.find(r=>r.title==="pasted-picture.png");');
+    assert(img.path.startsWith("Compressed Workspace/assets/")&&(await readFile(join(vault,img.path))).equals(image));
+    await focusText("Attachment marker");
+    await ev(`(()=>{const root=document.querySelector(".compressed-note-content"),dt=new DataTransfer();dt.setData("application/x-compressed-resource",${JSON.stringify(f.otherId)});const p=[...root.querySelectorAll("p")].find(e=>e.textContent.includes("Attachment marker")),r=p.getBoundingClientRect();root.dispatchEvent(new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true,clientX:r.left+10,clientY:r.top+r.height/2}));})()`);
+    await waitFor(async()=> (await value()).includes("|Planning 0]]"),"internal resource drag creates titled note link");
+    await assertMode("source",true,false);
+    await ev(`(()=>{const view=app.workspace.activeLeaf.view,dt=new DataTransfer();dt.items.add(new File(["native attachment"],"native-import.txt"));view.editor.setCursor({line:view.editor.lastLine(),ch:0});app.workspace.trigger("editor-paste",new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true}),view.editor,view);})()`);
+    await waitFor(()=>workspaceCall('return store.all.some(r=>r.title==="native-import.txt");'),"native editor hook import");
+    const native=await workspaceCall('return store.all.find(r=>r.title==="native-import.txt");');
+    await waitFor(async()=> (await value()).includes(native.path.split("/").at(-1)),"native editor reference saved");
+    await assertMode("source",false,true);
+    await workspaceCall(`store.captureSession("collection:"+${JSON.stringify(f.project)});await store.flush();return true;`);
+    assert(await workspaceCall(`return !!store.view("collection:"+${JSON.stringify(f.project)}).sessionStates[${JSON.stringify(f.id)}];`));
+  });
+  await step("Workspace logical title is used by exported files",async()=>{
+    const f=fixtures[0];await open(f.note);
+    await command("export-note");
+    await waitFor(()=>ev('!!document.querySelector(".modal") && document.querySelector(".modal").textContent.includes("Renamed manual 0")'),"export dialog logical title");
+    // The existing export regression validates content; here ensure no UUID in the output filename.
+    await ev(`(()=>{const m=document.querySelector(".modal");const select=m.querySelector("select");select.value="md";select.dispatchEvent(new Event("change",{bubbles:true}));const b=[...m.querySelectorAll("button")].find(e=>e.textContent==="Export");if(b)b.click();})()`);
+    await waitFor(async()=>{try{return (await readdir(join(vault,"Exports","Renamed manual 0"))).includes("Renamed manual 0.md");}catch{return false;}},"logical export filename");
+    await waitFor(()=>ev('!document.querySelector(".modal")'),"export dialog closed");
+  });
+  await step("Workspace restart persistence, reference removal and stable legacy rename",async()=>{
+    const f=fixtures.at(-1);
+    console.log("Restart test: flushing metadata");
+    await workspaceCall(`await store.flush();return true;`);
+    const indexFile=join(vault,"Compressed Workspace","index.json");
+    const disk=JSON.parse(await readFile(indexFile,"utf8"));
+    assert.equal(disk.version,1);
+    assert(disk.collections.some(c=>c.id===f.project&&c.view.mode==="canvas"&&c.home===f.id&&c.members.includes(f.id)));
+    assert(disk.resources.some(r=>r.id===f.asset&&r.path===f.assetPath));
+    // Reload the plugin rather than losing the CDP session.
+    console.log("Restart test: unload plugin");
+    await ev('app.plugins.disablePlugin("compressed-obsidian")');
+    await waitFor(()=>ev('!app.plugins.plugins["compressed-obsidian"]'),"plugin unloaded");
+    console.log("Restart test: reload plugin");
+    await ev('app.plugins.enablePlugin("compressed-obsidian")');
+    await waitFor(()=>ev('!!app.plugins.plugins["compressed-obsidian"]?.workspaceController?.store?.initialized'),"plugin restored");
+    console.log("Restart test: check index");
+    assert(await workspaceCall(`return store.collections.get(${JSON.stringify(f.project)}).view.positions[${JSON.stringify(f.id)}].x===45&&store.resourceAt(${JSON.stringify(f.note)}).id===${JSON.stringify(f.id)}&&store.resourceAt(${JSON.stringify(f.assetPath)}).id===${JSON.stringify(f.asset)};`));
+    await waitFor(()=>workspaceCall(`return store.children(${JSON.stringify(f.id)}).some(r=>r.id===${JSON.stringify(f.asset)});`),"references restored");
+    await ev(`app.vault.modify(app.vault.getFileByPath(${JSON.stringify(f.note)}),"No attachment references\\n")`);
+    await waitFor(()=>workspaceCall(`return !store.children(${JSON.stringify(f.id)}).some(r=>r.id===${JSON.stringify(f.asset)})&&store.baseResources("unreferenced").some(r=>r.id===${JSON.stringify(f.asset)});`),"unreferenced resource detected");
+    assert.equal(await readFile(join(vault,f.assetPath),"utf8"),"workspace unique data "+(profiles.length-1));
+    const legacy=await workspaceCall(`const file=app.vault.getFileByPath("Target.md"),r=store.resourceFor(file);store.addMembers(${JSON.stringify(f.library)},[r.id]);await app.vault.rename(file,"Target renamed.md");await store.flush();return r.id;`);
+    assert(await workspaceCall(`return store.resourceAt("Target renamed.md")?.id===${JSON.stringify(legacy)}&&store.collections.get(${JSON.stringify(f.library)}).members.includes(${JSON.stringify(legacy)});`));
+  });
+  await step("Edited hash-path attachments never return incorrect bytes",async()=>{
+    const f=fixtures[0],old=await workspaceCall(`return store.resourceAt(${JSON.stringify(f.assetPath)});`);
+    await ev(`app.vault.modifyBinary(app.vault.getFileByPath(${JSON.stringify(f.assetPath)}),new TextEncoder().encode("edited binary").buffer)`);
+    const next=await workspaceCall(`const file=await store.importFile(new File(["workspace unique data 0"],"again.txt"));return {path:file.path,id:store.resourceFor(file).id};`);
+    assert.notEqual(next.path,f.assetPath);assert.notEqual(next.id,old.id);
+    assert.equal(await readFile(join(vault,f.assetPath),"utf8"),"edited binary");
+    assert.equal(await readFile(join(vault,next.path),"utf8"),"workspace unique data 0");
+  });
+
+  await step("Large vault list is virtualized and metadata recovery is non-destructive",async()=>{
+    const folder=join(vault,"Perf");await mkdir(folder,{recursive:true});
+    const t=performance.now();
+    for(let i=0;i<1000;i+=100)await Promise.all(Array.from({length:100},(_,j)=>writeFile(join(folder,"Resource "+(i+j)+".md"),"# Resource "+(i+j)+"\n\nSummary text\n")));
+    await waitFor(()=>workspaceCall('return store.all.filter(r=>r.path.startsWith("Perf/")).length===1000;'),"1000 real files indexed",30000);
+    await showWorkspace();
+    await ev(`(()=>{const root=document.querySelector(".cw-workspace");if(!root.classList.contains("cw-wide")&&root.classList.contains("cw-show-list"))root.querySelector(".cw-list-heading .cw-icon")?.click();[...root.querySelectorAll(".cw-nav-row")].find(e=>e.textContent.trim()==="All resources")?.click();})()`);
+    await waitFor(()=>workspaceCall('return store.scope==="all";'),"all resources selected");
+    await workspaceCall('store.setView("all",{mode:"list",filter:"Resource ",kind:"note",sort:"name",group:"none",scroll:0});return true;');
+    await waitFor(()=>ev('document.querySelector(".cw-count")?.textContent.startsWith("1000 resources")&&document.querySelectorAll(".cw-resource").length>0'),"1000 result list");
+    const rendered=await ev('document.querySelectorAll(".cw-resource").length');
+    assert(rendered<80,"only viewport items rendered, actual "+rendered);
+    await ev('document.querySelector(".cw-virtual-scroll").scrollTop=999999');
+    await waitFor(()=>ev('[...document.querySelectorAll(".cw-resource-title")].some(e=>e.textContent==="Resource 999")'),"virtual list end reachable");
+    console.log("Workspace real 1000-file fixture indexed and rendered in "+Math.round(performance.now()-t)+" ms; visible DOM rows "+rendered);
+    await workspaceCall('await store.flush();return true;');
+    const original=await ev('app.vault.read(app.vault.getFileByPath("Compressed Workspace/index.json"))');
+    await ev('app.vault.modify(app.vault.getFileByPath("Compressed Workspace/index.json"),"invalid json")');
+    await waitFor(()=>workspaceCall('return store.storageBlocked;'),"damaged index blocks mutations");
+    assert(await workspaceCall('try{store.createCollection("Should not exist","folder");return false}catch{return true}'));
+    await ev(`app.vault.modify(app.vault.getFileByPath("Compressed Workspace/index.json"),${JSON.stringify(original)})`);
+    await waitFor(()=>workspaceCall('return !store.storageBlocked;'),"metadata restored");
+    assert(await workspaceCall('return store.all.filter(r=>r.path.startsWith("Perf/")).length===1000;'));
+  });
+
   console.log("PASS " + count + " real-host checks; mobile profiles use Obsidian's native emulation, not physical devices.");
 } catch (error) {
   console.error(error);

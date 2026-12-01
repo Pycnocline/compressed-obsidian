@@ -1,0 +1,547 @@
+import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView } from "obsidian";
+import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type CollectionKind, type CollectionRecord, type QueryRule, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
+import { tr } from "./settings";
+
+const stores = new WeakMap<App, WorkspaceStore>();
+export const workspaceStore = (app:App) => stores.get(app);
+const unique = (ids:string[]) => [...new Set(ids)];
+export const RESOURCE_DRAG_TYPE="application/x-compressed-resource";
+export const ROOT_SCOPE = "all";
+export const UNREFERENCED_SCOPE = "unreferenced";
+export const RECENT_SCOPE = "recent";
+export const ARCHIVED_SCOPE = "archived";
+export const PHYSICAL_SCOPE = "physical:";
+export const TAG_SCOPE = "tag:";
+export const PROPERTY_SCOPE = "property:";
+export const COLLECTION_SCOPE = "collection:";
+export const collectionId = (scope:string) => scope.startsWith(COLLECTION_SCOPE)?scope.slice(COLLECTION_SCOPE.length):undefined;
+
+export class WorkspaceStore extends Component {
+  readonly resources = new Map<string, Resource>();
+  readonly collections = new Map<string, CollectionRecord>();
+  private readonly paths = new Map<string,string>();
+  private readonly records = new Map<string,ResourceRecord>();
+  private readonly scopes = new Map<string,ScopeRecord>();
+  private readonly refs = new Map<string,Set<string>>();
+  private readonly parents = new Map<string,Set<string>>();
+  private readonly listeners = new Set<()=>void>();
+  private readonly summaries = new Map<string,{modified:number,text:string}>();
+  private readonly pendingResources = new Map<string,ResourceRecord>();
+  private readonly pendingCollections = new Map<string,CollectionRecord>();
+  private readonly pendingScopes = new Map<string,ScopeRecord>();
+  private readonly imports = new Map<string,Promise<TFile>>();
+  private readonly hashes = new Map<string,Set<string>>();
+  private readonly folders = new Map<string,Promise<void>>();
+  private timer: ReturnType<typeof setTimeout>|undefined;
+  private frame: number|undefined;
+  private writes = Promise.resolve();
+  private disposed = false;
+  private blocked = false;
+  private clock = 0;
+  private generation=0;
+  private indexReady=false;
+  private refReady=false;
+  private refScan=0;
+  private recentIds:string[]=[];
+  private activeScope = ROOT_SCOPE;
+  enabled = true;
+  readonly ready:Promise<void>;
+
+  constructor(readonly app:App) {
+    super();
+    // File names and types are available before metadata, summaries or hashes.
+    for(const file of app.vault.getFiles())this.indexFile(file);
+    stores.set(app,this);
+    this.ready=this.initialize();
+  }
+  get revision(){return this.generation;}
+  get initialized(){return this.indexReady;}
+  get referencesReady(){return this.refReady;}
+  get storageBlocked(){return this.blocked;}
+  get scope(){return this.activeScope;}
+  setScope(scope:string){this.activeScope=scope;this.changed();}
+  subscribe=(fn:()=>void)=>{this.listeners.add(fn);return()=>this.listeners.delete(fn);};
+  getSnapshot=()=>this.generation;
+  private changed(){
+    if(this.disposed||this.frame!==undefined)return;
+    this.frame=requestAnimationFrame(()=>{this.frame=undefined;this.generation++;for(const listener of this.listeners)listener();});
+  }
+  private tick(){this.clock=Math.max(Date.now(),this.clock+1);return this.clock;}
+  private report(error:unknown){
+    console.error("Compressed Obsidian: workspace",error);
+    new Notice(tr("Workspace metadata could not be saved. Existing files were kept.","工作台元数据无法保存，已保留实际文件。"));
+  }
+  private async initialize(){
+    try{
+      const file=this.app.vault.getFileByPath(INDEX_PATH);
+      if(file)this.applyIndex(readIndex(await this.app.vault.read(file)));
+      this.indexReady=true;
+      this.blocked=false;
+    }catch(error){this.blocked=true;this.report(error);}
+    // Reconcile files that arrived while loading the index without reading them.
+    this.reindex();
+    this.changed();
+    void this.scanReferences();
+  }
+  onload(){
+    const {vault,metadataCache,workspace}=this.app;
+    this.registerEvent(vault.on("create",file=>{
+      if(file instanceof TFile&&!isMetadata(file.path)){this.indexFile(file);this.changed();}
+      if(file instanceof TFile&&isMetadata(file.path))void this.reloadIndex();
+    }));
+    this.registerEvent(vault.on("modify",file=>{
+      if(!(file instanceof TFile))return;
+      if(isMetadata(file.path)){void this.reloadIndex();return;}
+      const r=this.indexFile(file);this.changed();
+      if(r.hash&&this.records.has(r.id))void this.refreshHash(file,r.id).catch(error=>console.warn("Compressed Obsidian: cannot refresh attachment hash",error));
+    }));
+    this.registerEvent(vault.on("rename",(file,oldPath)=>{
+      if(file instanceof TFile){
+        if(isMetadata(oldPath)||isMetadata(file.path)){this.blocked=true;this.changed();return;}
+        this.renamePath(oldPath,file);
+      }else if(file instanceof TFolder){
+        // Preserve identity for every descendant even if a folder is renamed
+        // rather than individual file events being emitted.
+        for(const [path,id] of [...this.paths])if(path.startsWith(oldPath+"/")){
+          const moved=vault.getFileByPath(file.path+path.slice(oldPath.length));
+          if(moved)this.renamePath(path,moved,id);
+        }
+      }
+      this.changed();
+    }));
+    this.registerEvent(vault.on("delete",file=>{
+      if(isMetadata(file.path)){this.blocked=true;this.changed();return;}
+      for(const [path,id] of [...this.paths])if(path===file.path||path.startsWith(file.path+"/")){
+        const r=this.resources.get(id);if(r){
+          this.resources.set(id,{...r,available:false});
+          this.saveResource({...r,updated:this.tick()});
+        }
+        this.clearReferences(id);
+      }
+      this.changed();
+    }));
+    this.registerEvent(metadataCache.on("changed",file=>{
+      const r=this.indexFile(file);
+      const title=r.properties.title;
+      if(typeof title==="string"&&title.trim()&&title.trim()!==r.title&&this.records.has(r.id)&&!this.blocked){
+        const next={...r,title:title.trim(),updated:this.tick()};this.resources.set(r.id,next);this.saveResource(next);
+      }
+      this.indexReferences(file);this.changed();
+    }));
+    this.registerEvent(metadataCache.on("resolve",file=>{this.indexReferences(file);this.changed();}));
+    this.registerEvent(metadataCache.on("resolved",()=>{if(!this.refReady)void this.scanReferences();}));
+    this.registerEvent(workspace.on("file-open",file=>{
+      if(!this.enabled||!file||isMetadata(file.path))return;
+      const r=this.resourceFor(file);
+      this.recentIds=[r.id,...this.recentIds.filter(id=>id!==r.id)].slice(0,100);
+      const id=collectionId(this.activeScope),c=id?this.collections.get(id):undefined;
+      if(c&&!c.archived&&!c.deleted&&!this.blocked){
+        const view=c.view;
+        if(view.selected!==r.id||!view.session.includes(r.id)){
+          this.setView(this.activeScope,{selected:r.id,session:unique([r.id,...view.session]).slice(0,40)});
+        }
+      }
+      this.changed();
+    }));
+  }
+  onunload(){
+    this.disposed=true;this.refScan++;
+    if(this.frame!==undefined)cancelAnimationFrame(this.frame);
+    if(this.timer!==undefined)clearTimeout(this.timer);
+    this.listeners.clear();
+    if(stores.get(this.app)===this)stores.delete(this.app);
+    void this.flush().catch(error=>this.report(error));
+  }
+  private reindex(){
+    const files=this.app.vault.getFiles().filter(f=>!isMetadata(f.path));
+    const present=new Set(files.map(f=>f.path));
+    for(const [id,r] of this.resources)if(!present.has(r.path))this.resources.set(id,{...r,available:false});
+    for(const f of files)this.indexFile(f);
+  }
+  private applyIndex(index:WorkspaceIndex){
+    const previous=new Map(this.records);
+    const merged=mergeIndex(index,{version:1,resources:[...this.records.values()],collections:[...this.collections.values()],scopes:[...this.scopes.values()]});
+    this.records.clear();this.collections.clear();this.scopes.clear();
+    for(const r of merged.resources){this.records.set(r.id,r);this.clock=Math.max(this.clock,r.updated);}
+    for(const c of merged.collections){this.collections.set(c.id,c);this.clock=Math.max(this.clock,c.updated);}
+    for(const s of merged.scopes){this.scopes.set(s.id,s);this.clock=Math.max(this.clock,s.updated);}
+    for(const r of this.records.values())if(!r.deleted){
+      const before=previous.get(r.id);
+      if(before?.path!==r.path&&before&&this.paths.get(before.path)===r.id)this.paths.delete(before.path);
+      const old=this.paths.get(r.path);
+      if(old&&old!==r.id){this.resources.delete(old);this.clearReferences(old);}
+      this.paths.set(r.path,r.id);
+      if(old!==r.id||before?.updated!==r.updated){
+        const file=this.app.vault.getFileByPath(r.path);
+        if(file)this.indexFile(file);
+        else if(this.resources.has(r.id))this.resources.set(r.id,{...this.resources.get(r.id)!,...r,available:false});
+      }
+    }
+  }
+  private async reloadIndex(){
+    if(this.disposed)return;
+    try{
+      const file=this.app.vault.getFileByPath(INDEX_PATH);if(!file)return;
+      const disk=readIndex(await this.app.vault.read(file));
+      this.applyIndex(disk);this.blocked=false;this.indexReady=true;this.changed();
+    }catch(error){this.blocked=true;this.report(error);this.changed();}
+  }
+  private requireWritable(){if(this.blocked)throw Error(tr("Workspace index is invalid or missing. Restore it before changing organization.","工作台索引无效或丢失，请先恢复索引。"));}
+  private indexFile(file:TFile):Resource{
+    const cache=this.app.metadataCache.getFileCache(file);
+    const properties:Record<string,unknown>={...cache?.frontmatter};delete properties.position;
+    const storedId=this.paths.get(file.path);
+    const id=storedId||managedId(file.path)||legacyId(file.path);
+    let record=this.records.get(id);
+    // If a file arrives at a previously renamed path, give it its own identity.
+    const key=record&&record.path!==file.path?newId():id;
+    if(key!==id)record=undefined;
+    const declared=typeof properties.title==="string"&&properties.title.trim()?properties.title.trim():undefined;
+    const title=record?.title||(file.extension==="md"?declared:undefined)||(file.extension==="md"?file.basename:file.name);
+    const r:Resource={...record,id:key,path:file.path,title,updated:record?.updated??0,
+      hash:record?.hash||managedAssetHash(file.path),kind:resourceKind(file.extension),extension:file.extension,
+      created:file.stat.ctime,modified:file.stat.mtime,size:file.stat.size,tags:getAllTags(cache??{})??[],properties,available:true};
+    this.paths.set(file.path,key);this.setResource(r);
+    return r;
+  }
+  private setResource(resource:Resource){
+    const old=this.resources.get(resource.id);
+    if(old?.hash&&old.hash!==resource.hash){const ids=this.hashes.get(old.hash);ids?.delete(old.id);if(!ids?.size)this.hashes.delete(old.hash);}
+    this.resources.set(resource.id,resource);
+    if(resource.hash){let ids=this.hashes.get(resource.hash);if(!ids)this.hashes.set(resource.hash,ids=new Set());ids.add(resource.id);}
+  }
+  private async refreshHash(file:TFile,id:string){
+    const stamp=file.stat.mtime,bytes=await this.app.vault.readBinary(file),hash=await contentHash(bytes);
+    if(this.disposed||file.stat.mtime!==stamp||this.paths.get(file.path)!==id)return;
+    const r=this.resources.get(id);if(!r||r.hash===hash)return;
+    const next={...r,hash,updated:this.tick()};this.setResource(next);this.saveResource(next);this.changed();
+  }
+  resourceFor(file:TFile):Resource{return this.resources.get(this.paths.get(file.path)||"")??this.indexFile(file);}
+  resourceAt(path:string):Resource|undefined{const id=this.paths.get(path);return id?this.resources.get(id):undefined;}
+  titleFor(file:TFile):string{return this.resourceFor(file).title||file.basename;}
+  fileFor(id:string):TFile|null{const r=this.resources.get(id);return r?.available?this.app.vault.getFileByPath(r.path):null;}
+  private saveResource(r:ResourceRecord){
+    const record:ResourceRecord={id:r.id,path:r.path,title:r.title,names:r.names,hash:r.hash,updated:r.updated,deleted:r.deleted};
+    this.records.set(record.id,record);this.pendingResources.set(record.id,record);this.queueWrite();
+  }
+  private renamePath(oldPath:string,file:TFile,knownId?:string){
+    const id=knownId||this.paths.get(oldPath);
+    if(!id){this.indexFile(file);return;}
+    const old=this.resources.get(id);
+    this.paths.delete(oldPath);
+    const transient=this.paths.get(file.path);
+    if(transient&&transient!==id){this.resources.delete(transient);this.clearReferences(transient);}
+    this.paths.set(file.path,id);
+    if(old){
+      const title=this.records.get(id)?.title||((file.extension==="md")?file.basename:file.name);
+      if(this.enabled||this.records.has(id))this.saveResource({...old,path:file.path,title,updated:this.tick()});
+    }
+    this.indexFile(file);
+    this.changed();
+  }
+  private queueWrite(){
+    if(this.disposed||this.blocked)return;
+    if(this.timer!==undefined)clearTimeout(this.timer);
+    this.timer=setTimeout(()=>{this.timer=undefined;void this.flush().catch(error=>this.report(error));},180);
+  }
+  async flush():Promise<void>{
+    if(!this.pendingResources.size&&!this.pendingCollections.size&&!this.pendingScopes.size)return;
+    if(this.timer!==undefined){clearTimeout(this.timer);this.timer=undefined;}
+    const run=async()=>{
+      this.requireWritable();
+      const patch:WorkspaceIndex={version:1,resources:[...this.pendingResources.values()],collections:[...this.pendingCollections.values()],scopes:[...this.pendingScopes.values()]};
+      if(!patch.resources.length&&!patch.collections.length&&!patch.scopes.length)return;
+      await this.ensureFolder(WORKSPACE_ROOT);
+      let file=this.app.vault.getFileByPath(INDEX_PATH);
+      const serialize=(index:WorkspaceIndex)=>JSON.stringify(index,null,2)+"\n";
+      if(!file){
+        try{file=await this.app.vault.create(INDEX_PATH,serialize(patch));}
+        catch(error){file=this.app.vault.getFileByPath(INDEX_PATH);if(!file)throw error;}
+      }
+      let written:WorkspaceIndex|undefined;
+      await this.app.vault.process(file,raw=>{written=mergeIndex(readIndex(raw),patch);return serialize(written);});
+      const clear=<T extends {id:string}>(pending:Map<string,T>,done:T[])=>{for(const r of done)if(pending.get(r.id)===r)pending.delete(r.id);};
+      clear(this.pendingResources,patch.resources);clear(this.pendingCollections,patch.collections);clear(this.pendingScopes,patch.scopes);
+      if(written)this.applyIndex(written);
+    };
+    const task=this.writes.then(run);
+    this.writes=task.catch(()=>undefined);
+    return task;
+  }
+  private ensureFolder(path:string):Promise<void>{
+    const existing=this.app.vault.getAbstractFileByPath(path);
+    if(existing instanceof TFolder)return Promise.resolve();
+    if(existing)return Promise.reject(Error("Storage path is occupied by a file: "+path));
+    const pending=this.folders.get(path);if(pending)return pending;
+    const task=(async()=>{
+      const parent=path.includes("/")?path.slice(0,path.lastIndexOf("/")):"";
+      if(parent)await this.ensureFolder(parent);
+      try{await this.app.vault.createFolder(path);}catch(error){if(!(this.app.vault.getAbstractFileByPath(path) instanceof TFolder))throw error;}
+    })();
+    this.folders.set(path,task);
+    void task.finally(()=>this.folders.delete(path)).catch(()=>{});
+    return task;
+  }
+  listCollections(includeArchived=false):CollectionRecord[]{
+    return [...this.collections.values()].filter(c=>!c.deleted&&(includeArchived||!this.isArchived(c.id)));
+  }
+  isArchived(id:string):boolean{
+    const seen=new Set<string>();let c=this.collections.get(id);
+    while(c&&!seen.has(c.id)){if(c.archived)return true;seen.add(c.id);c=c.parent?this.collections.get(c.parent):undefined;}
+    return false;
+  }
+  collection(scope:string):CollectionRecord|undefined{const id=collectionId(scope);const c=id?this.collections.get(id):undefined;return c&&!c.deleted?c:undefined;}
+  createCollection(title:string,kind:CollectionKind,parent?:string):CollectionRecord{
+    this.requireWritable();if(!validTitle(title))throw Error("Invalid title");
+    if(parent&&!this.listCollections(true).some(c=>c.id===parent))throw Error("Invalid parent");
+    const c:CollectionRecord={id:newId(),title:title.trim(),kind,parent,members:[],query:defaultQuery(),view:defaultView(),related:[],archived:false,updated:this.tick()};
+    this.saveCollection(c);return c;
+  }
+  private saveCollection(c:CollectionRecord){this.collections.set(c.id,c);this.pendingCollections.set(c.id,c);this.queueWrite();this.changed();}
+  updateCollection(id:string,patch:Partial<Omit<CollectionRecord,"id"|"updated">>){
+    this.requireWritable();const current=this.collections.get(id);if(!current||current.deleted)throw Error("Unknown collection");
+    const next={...current,...patch,updated:this.tick()};
+    if(!validTitle(next.title)||wouldCycle(id,next.parent,this.listCollections(true)))throw Error(tr("Invalid name or circular folder relationship.","名称无效或文件夹关系形成循环。"));
+    this.saveCollection(next);return next;
+  }
+  removeCollection(id:string){
+    const c=this.collections.get(id);if(!c||c.deleted)return;
+    // Preserve descendants and resources. Only remove the logical container.
+    for(const child of this.listCollections(true))if(child.parent===id)this.updateCollection(child.id,{parent:c.parent});
+    this.updateCollection(id,{deleted:true});
+  }
+  addMembers(id:string,ids:string[]){
+    const c=this.collections.get(id);if(!c||c.deleted)throw Error("Unknown collection");
+    const members=unique([...c.members,...ids]);
+    const membership={...Object.fromEntries(c.members.map(id=>[id,{present:true,updated:c.updated}])),...c.membership};
+    for(const id of ids)Object.defineProperty(membership,id,{value:{present:true,updated:this.tick()},enumerable:true,configurable:true,writable:true});
+    for(const rid of ids){const r=this.resources.get(rid);if(r)this.saveResource({...r,updated:this.tick()});}
+    this.updateCollection(id,{members,membership});
+  }
+  removeMember(id:string,rid:string){
+    const c=this.collections.get(id);if(!c)return;
+    const membership={...Object.fromEntries(c.members.map(id=>[id,{present:true,updated:c.updated}])),...c.membership,[rid]:{present:false,updated:this.tick()}};
+    this.updateCollection(id,{members:c.members.filter(x=>x!==rid),membership,home:c.home===rid?undefined:c.home});
+  }
+  setHome(id:string,rid:string|undefined){
+    if(rid){const r=this.resources.get(rid);if(r?.kind!=="note")throw Error("Homepage must be a note");this.addMembers(id,[rid]);}
+    this.updateCollection(id,{home:rid});
+  }
+  view(scope:string):ViewConfig{return this.collection(scope)?.view||this.scopes.get(scope)?.view||defaultView();}
+  setView(scope:string,patch:Partial<ViewConfig>){
+    this.requireWritable();
+    const view={...this.view(scope),...patch};
+    const c=this.collection(scope);
+    if(c){this.updateCollection(c.id,{view});return;}
+    const item:ScopeRecord={id:scope,view,updated:this.tick()};
+    this.scopes.set(scope,item);this.pendingScopes.set(scope,item);this.queueWrite();this.changed();
+  }
+  captureSession(scope:string){
+    const c=this.collection(scope);if(!c||this.blocked)return;
+    const current=this.view(scope),ids=new Set([...current.session,...this.baseResources(scope).map(r=>r.id)]);
+    const states:Record<string,SessionState>={...current.sessionStates};
+    const session:string[]=[];
+    for(const leaf of this.app.workspace.getLeavesOfType("markdown")){
+      const view=leaf.view as MarkdownView;if(!view.file)continue;
+      const r=this.resourceFor(view.file);if(!ids.has(r.id))continue;
+      const state=leaf.getViewState().state as {mode?:"source"|"preview";source?:boolean}|undefined;
+      const ephemeral=leaf.getEphemeralState() as {scroll?:number}|undefined;
+      const cursor=view.getMode()==="source"?view.editor.getCursor():undefined;
+      states[r.id]={mode:state?.mode,source:state?.source,line:cursor?.line,ch:cursor?.ch,scroll:typeof ephemeral?.scroll==="number"?ephemeral.scroll:undefined};
+      session.push(r.id);
+    }
+    const selected=this.app.workspace.getActiveFile();
+    const selectedId=selected?this.resourceFor(selected).id:current.selected;
+    this.setView(scope,{session:unique([...session,...current.session]).slice(0,40),sessionStates:states,selected:selectedId&&ids.has(selectedId)?selectedId:current.selected});
+  }
+  async restoreSession(scope:string){
+    const config=this.view(scope);
+    for(const id of [...config.session].reverse()){
+      const file=this.fileFor(id);if(!file)continue;
+      const session=config.sessionStates[id];
+      let leaf=this.app.workspace.getLeavesOfType("markdown").find(l=>(l.view as MarkdownView).file===file);
+      if(!leaf){leaf=this.app.workspace.getLeaf("tab");await leaf.openFile(file,{active:false,state:session?.mode?{mode:session.mode,source:session.source}:undefined});}
+      if(session&&file.extension==="md"){
+        const state=leaf.getViewState();
+        if(session.mode)await leaf.setViewState({...state,state:{...state.state,mode:session.mode,source:session.source}});
+        const view=leaf.view as MarkdownView;
+        if(view.getMode()==="source"&&typeof session.line==="number")view.editor.setCursor({line:session.line,ch:session.ch||0});
+        if(typeof session.scroll==="number")leaf.setEphemeralState({...leaf.getEphemeralState(),scroll:session.scroll});
+      }
+      if(id===config.selected)this.app.workspace.setActiveLeaf(leaf,{focus:false});
+    }
+  }
+  get all(){return [...this.resources.values()].filter(r=>r.available);}
+  baseResources(scope:string):Resource[]{
+    const all=this.all;
+    const c=this.collection(scope);
+    if(c){
+      const direct=collectionResources(c,all);
+      const ids=new Set(direct.map(r=>r.id));
+      for(const resource of direct)if(resource.kind==="note")for(const child of this.children(resource.id))ids.add(child.id);
+      return all.filter(r=>ids.has(r.id));
+    }
+    if(scope===UNREFERENCED_SCOPE)return this.refReady?all.filter(r=>r.kind!=="note"&&!this.parents.get(r.id)?.size):[];
+    if(scope===RECENT_SCOPE){const ids=new Set(this.recentIds);return all.filter(r=>ids.has(r.id));}
+    if(scope===ARCHIVED_SCOPE)return [];
+    if(scope.startsWith(PHYSICAL_SCOPE)){const path=scope.slice(PHYSICAL_SCOPE.length);return all.filter(r=>!path||r.path.startsWith(path+"/"));}
+    if(scope.startsWith(TAG_SCOPE))return all.filter(r=>matchesRule(r,{...defaultQuery(),tag:scope.slice(TAG_SCOPE.length)}));
+    if(scope.startsWith(PROPERTY_SCOPE)){
+      const [property,value]=scope.slice(PROPERTY_SCOPE.length).split("\u0000");
+      return all.filter(r=>matchesRule(r,{...defaultQuery(),property:property||"",value:value||""}));
+    }
+    return all;
+  }
+  entries(scope:string){
+    const view=this.view(scope),base=this.baseResources(scope);
+    const c=this.collection(scope);
+    let candidates=base;
+    if(["tree","list","summary"].includes(view.mode)&&view.kind==="all"&&!view.filter){
+      const notes=new Set(base.filter(r=>r.kind==="note").map(r=>r.id));
+      const explicit=c?new Set(collectionResources(c,this.all).map(r=>r.id)):undefined;
+      if(c||view.mode==="tree")candidates=base.filter(r=>r.kind==="note"||explicit?.has(r.id)||![...(this.parents.get(r.id)||[])].some(id=>notes.has(id)));
+    }
+    return visibleResources(candidates,view);
+  }
+  tags():string[]{return unique(this.all.flatMap(r=>r.tags)).sort((a,b)=>a.localeCompare(b));}
+  propertyKeys():string[]{return unique(this.all.flatMap(r=>Object.keys(r.properties))).filter(k=>!["compressed-id","title","aliases","tags"].includes(k)).sort();}
+  physicalFolders():string[]{return this.app.vault.getAllLoadedFiles().filter((f):f is TFolder=>f instanceof TFolder&&!f.isRoot()&&f.path!==WORKSPACE_ROOT&&!f.path.startsWith(WORKSPACE_ROOT+"/")).map(f=>f.path).sort();}
+  private clearReferences(id:string){
+    for(const target of this.refs.get(id)||[]){const parents=this.parents.get(target);parents?.delete(id);if(!parents?.size)this.parents.delete(target);}
+    this.refs.delete(id);
+  }
+  private indexReferences(file:TFile){
+    if(file.extension!=="md"||isMetadata(file.path))return;
+    const source=this.resourceFor(file).id;
+    const cache=this.app.metadataCache.getFileCache(file);
+    const links=cache?[...(cache.links||[]),...(cache.embeds||[])]:[];
+    const targets=new Set<string>();
+    for(const link of links){
+      const dest=this.app.metadataCache.getFirstLinkpathDest(getLinkpath(link.link),file.path);
+      if(dest&&!isMetadata(dest.path))targets.add(this.resourceFor(dest).id);
+    }
+    // Resolved references also include links from properties supported by host.
+    for(const path of Object.keys(this.app.metadataCache.resolvedLinks[file.path]||{})){
+      const dest=this.app.vault.getFileByPath(path);if(dest&&!isMetadata(path))targets.add(this.resourceFor(dest).id);
+    }
+    this.clearReferences(source);
+    this.refs.set(source,targets);
+    for(const target of targets){let parents=this.parents.get(target);if(!parents)this.parents.set(target,parents=new Set());parents.add(source);}
+  }
+  private async scanReferences(){
+    const serial=++this.refScan;const files=this.app.vault.getMarkdownFiles();
+    for(let i=0;i<files.length;i+=200){
+      if(this.disposed||serial!==this.refScan)return;
+      for(const f of files.slice(i,i+200))this.indexReferences(f);
+      if(i+200<files.length)await new Promise<void>(r=>setTimeout(r,0));
+    }
+    if(!this.disposed&&serial===this.refScan){this.refReady=files.every(f=>this.app.metadataCache.getFileCache(f)!==null);this.changed();}
+  }
+  children(id:string):Resource[]{return [...(this.refs.get(id)||[])].map(x=>this.resources.get(x)).filter((r):r is Resource=>!!r?.available&&r.kind!=="note");}
+  references(id:string):Resource[]{return [...(this.parents.get(id)||[])].map(x=>this.resources.get(x)).filter((r):r is Resource=>!!r?.available);}
+  async summary(r:Resource):Promise<string>{
+    if(r.kind!=="note"||r.size>512*1024)return "";
+    const cached=this.summaries.get(r.id);if(cached?.modified===r.modified)return cached.text;
+    const file=this.fileFor(r.id);if(!file)return "";
+    const text=(await this.app.vault.cachedRead(file)).replace(/^---\s*\n[\s\S]*?\n---\s*(?:\n|$)/,"").replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g,"").replace(/^[#>*\s-]+/gm,"").replace(/\s+/g," ").trim().slice(0,160);
+    this.summaries.set(r.id,{modified:r.modified,text});
+    while(this.summaries.size>128)this.summaries.delete(this.summaries.keys().next().value!);
+    return text;
+  }
+  async createNote(title:string,scope=this.activeScope,body=""):Promise<TFile>{
+    await this.ready;this.requireWritable();if(!validTitle(title))throw Error("Invalid title");
+    const id=newId();await this.ensureFolder(NOTE_ROOT);
+    const content="---\ncompressed-id: "+JSON.stringify(id)+"\ntitle: "+JSON.stringify(title.trim())+"\naliases:\n  - "+JSON.stringify(title.trim())+"\n---\n\n"+body;
+    const file=await this.app.vault.create(NOTE_ROOT+"/"+id+".md",content);
+    const r=this.indexFile(file);const record={...r,title:title.trim(),updated:this.tick()};
+    this.setResource(record);this.saveResource(record);
+    const c=this.collection(scope);if(c)this.addMembers(c.id,[r.id]);
+    await this.flush();return file;
+  }
+  async setProperty(file:TFile,key:string,value:string){
+    this.requireWritable();
+    for(const leaf of this.app.workspace.getLeavesOfType("markdown")){
+      const view=leaf.view as MarkdownView;if(view.file===file)await view.save();
+    }
+    await this.app.fileManager.processFrontMatter(file,frontmatter=>{
+      if(value)frontmatter[key]=value;else delete frontmatter[key];
+    });
+  }
+  async renameResource(id:string,title:string){
+    await this.ready;this.requireWritable();if(!validTitle(title))throw Error("Invalid title");
+    const r=this.resources.get(id),file=this.fileFor(id);if(!r||!file)throw Error("Resource unavailable");
+    const value=title.trim();
+    if(file.extension==="md"){
+      for(const leaf of this.app.workspace.getLeavesOfType("markdown")){
+        const view=leaf.view as MarkdownView;if(view.file===file)await view.save();
+      }
+      await this.app.fileManager.processFrontMatter(file,frontmatter=>{
+        const old=typeof frontmatter.title==="string"?frontmatter.title:r.title;
+        const aliases=Array.isArray(frontmatter.aliases)?frontmatter.aliases:typeof frontmatter.aliases==="string"?[frontmatter.aliases]:[];
+        frontmatter.title=value;
+        frontmatter.aliases=unique([...aliases.filter((x:unknown):x is string=>typeof x==="string"),...(old?[old]:[]),value]);
+      });
+    }
+    const current=this.resources.get(id)||r;
+    const updated={...current,title:value,updated:this.tick()};
+    this.setResource(updated);this.saveResource(updated);await this.flush();this.changed();
+  }
+  async importFile(file:File,scope?:string):Promise<TFile>{
+    await this.ready;this.requireWritable();
+    const bytes=await file.arrayBuffer(),hash=await contentHash(bytes),id="sha256:"+hash;
+    let task=this.imports.get(hash);
+    if(!task){
+      task=(async()=>{
+        for(const candidateId of [...(this.hashes.get(hash)||[])]) {
+          const existing=this.fileFor(candidateId);
+          if(!existing)continue;
+          const actual=await contentHash(await this.app.vault.readBinary(existing));
+          if(actual===hash)return existing;
+          const r=this.resources.get(candidateId);
+          if(r){const next={...r,hash:actual,updated:this.tick()};this.setResource(next);this.saveResource(next);}
+        }
+        const ext=safeExtension(file.name),dir=ASSET_ROOT+"/"+hash.slice(0,2);await this.ensureFolder(dir);
+        let path=dir+"/"+hash+(ext?"."+ext:"");
+        // A user may edit an attachment in another app. Keep that file and
+        // its links; allocate a new identity instead of overwriting it.
+        const present=this.app.vault.getFileByPath(path);
+        if(present){
+          if(await contentHash(await this.app.vault.readBinary(present))===hash)return present;
+          path=dir+"/"+hash+"-"+newId()+(ext?"."+ext:"");
+        }
+        try{return await this.app.vault.createBinary(path,bytes);}
+        catch(error){const other=this.app.vault.getFileByPath(path);if(other&&await contentHash(await this.app.vault.readBinary(other))===hash)return other;throw error;}
+      })();
+      this.imports.set(hash,task);
+      void task.finally(()=>this.imports.delete(hash)).catch(()=>{});
+    }
+    const saved=await task;
+    const r=this.resourceFor(saved),name=safeName(file.name),old=this.records.get(r.id);
+    const record={...r,title:old?.title||name,names:unique([...(old?.names||[]),name]),hash,updated:this.tick()};
+    this.setResource(record);this.saveResource(record);
+    if(scope){const c=this.collection(scope);if(c)this.addMembers(c.id,[r.id]);}
+    await this.flush();this.changed();return saved;
+  }
+  link(file:TFile,sourcePath:string,embed:boolean):string{
+    const r=this.resourceFor(file);
+    const target=this.app.metadataCache.fileToLinktext(file,sourcePath,file.extension==="md").replace(/[\\\]]/g,"\\$&");
+    const title=(r.title||file.basename).replace(/[|\[\]\r\n\\]/g,"_");
+    // Images keep their caption free for user-editable image attributes.
+    const alias=!embed&&title!==file.basename?"|"+title:"";
+    return (embed?"!":"")+"[["+target+alias+"]]";
+  }
+  async importIntoNative(event:ClipboardEvent|DragEvent,editor:Editor,info:MarkdownFileInfo|MarkdownView){
+    if(!this.enabled)return;
+    const data="clipboardData" in event?event.clipboardData:event.dataTransfer;
+    const files=Array.from(data?.files||[]),resource=data?.getData(RESOURCE_DRAG_TYPE);if((!files.length&&!resource)||!info.file)return;
+    if(event.defaultPrevented)return;
+    event.preventDefault();const path=info.file.path,original=editor.getValue(),cursor=editor.getCursor();
+    try{
+      const links:string[]=[];
+      const existing=resource?this.fileFor(resource):null;if(existing)links.push(this.link(existing,path,existing.extension!=="md"));
+      for(const file of files){const saved=await this.importFile(file);links.push(this.link(saved,path,true));}
+      if(info.file?.path!==path||editor.getValue()!==original){new Notice(tr("Attachments saved. The note changed; insert them from the workspace.","附件已保存，但原笔记已变化，请从工作台插入。"));return;}
+      if(links.length)editor.replaceRange(links.join("\n\n"),cursor);
+    }catch(error){this.report(error);}
+  }
+}

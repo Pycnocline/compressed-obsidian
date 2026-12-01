@@ -22,6 +22,9 @@ import { tr, type EditorSettings } from "./settings";
 import { spacingPlugin } from "./rich-spacing";
 import { NoteContext, wikiPlugin } from "./wiki";
 import { EditorIcon, editorIcon } from "./editor-icons";
+import { workspaceStore } from "./workspace-store";
+import { workspaceImportPlugin } from "./workspace-import";
+import { isMetadata } from "./workspace-model";
 
 const labels: Record<string, string> = {
   "toolbar.blockTypes.paragraph": "正文",
@@ -82,11 +85,15 @@ function validWikiPath(file: TFile): boolean {
 }
 
 function wikiMarkup(app: App, file: TFile, path: string, embed: boolean): string {
+  const store=workspaceStore(app);
+  if(store?.enabled)return store.link(file,path,embed);
   const target = app.metadataCache.fileToLinktext(file, path, file.extension === "md");
   return `${embed ? "!" : ""}[[${target.replace(/[\\\]]/g, "\\$&")}]]`;
 }
 
 async function saveAttachment(app: App, path: string, file: File): Promise<TFile> {
+  const store=workspaceStore(app);
+  if(store?.enabled)return store.importFile(file);
   // File.name is a basename; remove characters which cannot be represented in vault links.
   const name = file.name.replace(/[\\/:*?"<>|#^\[\]\r\n]/g, "_").trim() || "attachment";
   const destination = await app.fileManager.getAvailablePathForAttachment(name, path);
@@ -102,10 +109,10 @@ class VaultPicker extends FuzzySuggestModal<TFile> {
 
   getItems(): TFile[] {
     const files = this.kind === "note" ? this.app.vault.getMarkdownFiles() : this.app.vault.getFiles();
-    return files.filter(file => validWikiPath(file) && (this.kind !== "image" || imageExtensions.has(file.extension.toLowerCase())));
+    return files.filter(file => !isMetadata(file.path) && validWikiPath(file) && (this.kind !== "image" || imageExtensions.has(file.extension.toLowerCase())));
   }
 
-  getItemText(file: TFile): string { return file.path; }
+  getItemText(file: TFile): string { const store=workspaceStore(this.app);return store?.enabled?store.titleFor(file)+" · "+file.path:file.path; }
   onChooseItem(file: TFile): void { this.choose(file); }
 }
 
@@ -127,7 +134,7 @@ class AttachmentModal extends Modal {
     input.hidden = true;
     if (this.kind === "image") input.accept = "image/*";
     new Setting(this.contentEl).setName(this.kind === "image" ? tr("Import image from device", "从设备导入图片") : tr("Import file from device", "从设备导入文件"))
-      .setDesc(tr("Save in the configured attachment folder.", "保存到 Obsidian 设置的附件目录。"))
+      .setDesc(workspaceStore(this.app)?.enabled?tr("Store and deduplicate automatically.","自动存储并去重。"):tr("Save in the configured attachment folder.", "保存到 Obsidian 设置的附件目录。"))
       .addButton(button => button.setButtonText(tr("Import", "导入")).onClick(() => input.click()));
     input.addEventListener("change", async () => {
       const files = Array.from(input.files ?? []);
@@ -205,10 +212,11 @@ function focusInsertedBlock(editor: LexicalEditor, key: string) {
     target.focus({preventScroll:true});
     const scroll=host.closest<HTMLElement>(".compressed-note-scroll");
     if(scroll){
-      const b=target.getBoundingClientRect(),r=scroll.getBoundingClientRect();
-      const pad=12;
-      if(b.bottom>r.bottom-pad) scroll.scrollTop+=b.bottom-r.bottom+pad;
-      else if(b.top<r.top+pad) scroll.scrollTop-=r.top+pad-b.top;
+      const b=target.getBoundingClientRect(),r=scroll.getBoundingClientRect(),style=getComputedStyle(scroll);
+      const top=r.top+(parseFloat(style.scrollPaddingTop)||0)+12;
+      const bottom=r.bottom-(parseFloat(style.scrollPaddingBottom)||0)-12;
+      if(b.bottom>bottom)scroll.scrollTop+=b.bottom-bottom;
+      else if(b.top<top)scroll.scrollTop-=top-b.top;
     }
   };
   win.requestAnimationFrame(tryFocus);
@@ -363,7 +371,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
     };
 
     return [
-      wikiPlugin(), spacingPlugin({ enabled: autoSpacing }), headingsPlugin(), listsPlugin(), quotePlugin(), thematicBreakPlugin(),
+      wikiPlugin(), workspaceImportPlugin({app,view,path}), spacingPlugin({ enabled: autoSpacing }), headingsPlugin(), listsPlugin(), quotePlugin(), thematicBreakPlugin(),
       tablePlugin(), frontmatterPlugin(), linkPlugin({ disableAutoLink: false }),
       linkDialogPlugin({ onClickLinkCallback: openLink }),
       imagePlugin({

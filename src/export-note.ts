@@ -1,3 +1,4 @@
+import { workspaceStore } from "./workspace-store";
 import { Modal, Notice, Setting, TFolder, normalizePath, type App, type TFile } from "obsidian";
 import { exportSource, safeExportName } from "./export-assets";
 import { portableHtml, portableText, renderExport } from "./export-render";
@@ -47,7 +48,7 @@ async function newExportFolder(app: App, directory: string, filename: string): P
 export async function buildNoteExport(app: App, document: Document, file: TFile, markdown: string, format: ExportFormat) {
   const source = await exportSource(app, file, markdown);
   if (format === "md") return { content: source.markdown, assets: source.assets, missing: source.missing };
-  const title = file.basename;
+  const title = workspaceStore(app)?.titleFor(file) || file.basename;
   const article = await renderExport(app, document, file.path, title, source);
   const language = tr("en", "zh-CN");
   let content: ArrayBuffer | string;
@@ -70,7 +71,7 @@ export async function buildNoteExport(app: App, document: Document, file: TFile,
 export async function saveNoteExport(app: App, document: Document, file: TFile, markdown: string, format: ExportFormat, folder: string) {
   if (!validExportFolder(folder)) throw new Error("Use a path within the current vault.");
   const result = await buildNoteExport(app, document, file, markdown, format);
-  const basename = safeExportName(file.basename);
+  const basename = safeExportName(workspaceStore(app)?.titleFor(file) || file.basename);
   const target = await newExportFolder(app, normalizePath(folder.trim()), basename);
   if (result.assets.length) {
     await app.vault.createFolder(target + "/attachments");
@@ -93,7 +94,7 @@ export class ExportNoteModal extends Modal {
   onOpen(): void {
     this.setTitle(tr("Export note", "导出笔记"));
     this.contentEl.empty();
-    this.contentEl.createEl("p", { text: this.file.basename });
+    this.contentEl.createEl("p", { text: workspaceStore(this.app)?.titleFor(this.file) || this.file.basename });
     new Setting(this.contentEl).setName(tr("File format", "文件格式")).addDropdown(dropdown => {
       for (const [value, label] of Object.entries(formats)) {
         const text = value === "txt" ? tr(label, "纯文本 (.txt)") :
