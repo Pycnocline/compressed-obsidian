@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useId, type KeyboardEvent, type CSSProperties } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { EditorIcon } from "./editor-icons";
 
 export interface Choice { value: string; label: string }
@@ -48,7 +48,9 @@ export function EditorChoice({ label, value, items, onChange, disabled = false, 
   const [index, setIndex] = useState(0);
   const doc = anchor.current?.ownerDocument;
   const choose = (next: string) => {
-    setOpen(false);
+    // Close the portal before restoring the caller's editor focus.
+    // A later portal commit must not invalidate the selection just restored.
+    flushSync(() => setOpen(false));
     onChange(next);
   };
   useLayoutEffect(() => {

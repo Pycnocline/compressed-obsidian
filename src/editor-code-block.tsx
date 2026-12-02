@@ -3,7 +3,7 @@ import { EditorState, Compartment } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { languages } from "@codemirror/language-data";
-import { $getNodeByKey, $setSelection, SKIP_DOM_SELECTION_TAG } from "lexical";
+import { $getNodeByKey, $getSelection, $setSelection, SKIP_DOM_SELECTION_TAG } from "lexical";
 import { useCodeBlockEditorContext, usePublisher, useCellValue, editorInFocus$, readOnly$, $isCodeBlockNode, type CodeBlockEditorProps } from "@mdxeditor/editor";
 import { EditorChoice } from "./editor-choice";
 import { EditorIcon } from "./editor-icons";
@@ -30,23 +30,21 @@ const codeTheme = EditorView.theme({
 });
 
 export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeBlockEditorProps) {
-  const { parentEditor, lexicalNode, setCode } = useCodeBlockEditorContext();
+  const { parentEditor, lexicalNode } = useCodeBlockEditorContext();
   const readOnly = useCellValue(readOnly$);
   const setInFocus = usePublisher(editorInFocus$);
   const holder = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const languageSlot = useRef(new Compartment());
   const readOnlySlot = useRef(new Compartment());
-  const change = useRef(setCode);
   const focus = useRef(() => {});
   const codeValue = useRef(code);
   const pendingLanguageFocus = useRef<string | null>(null);
-  change.current = setCode;
   codeValue.current = code;
   focus.current = () => {
     const current = view.current;
     if (!current) return;
-    parentEditor.update(() => $setSelection(null), {discrete: true, tag: SKIP_DOM_SELECTION_TAG});
+    parentEditor.update(() => {if($getSelection()!==null)$setSelection(null);}, {discrete: true, tag: SKIP_DOM_SELECTION_TAG});
     setInFocus({editorType:"codeblock", rootNode:lexicalNode, editorRef:{getCodemirror:()=>current}});
     current.focus();
   };
@@ -59,10 +57,19 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
         basicSetup, codeTheme, EditorView.lineWrapping, languageSlot.current.of([]),
         readOnlySlot.current.of([EditorState.readOnly.of(readOnly),EditorView.editable.of(!readOnly)]),
         EditorView.updateListener.of(update => {
-          if (update.docChanged && !update.transactions.some(t => t.annotation(externalCode))) change.current(update.state.doc.toString());
+          if (update.docChanged && !update.transactions.some(t => t.annotation(externalCode))) {
+            const text=update.state.doc.toString();
+            // Persist against the latest node, not a possibly stale decorator
+            // prop. The nested editor owns DOM focus during this transaction.
+            parentEditor.update(()=>{
+              const node=$getNodeByKey(nodeKey);
+              if($isCodeBlockNode(node))node.setCode(text);
+              if($getSelection()!==null)$setSelection(null);
+            },{discrete:true,tag:SKIP_DOM_SELECTION_TAG});
+          }
         }),
         EditorView.domEventHandlers({
-          focus: () => {parentEditor.update(()=>$setSelection(null),{tag:SKIP_DOM_SELECTION_TAG});setInFocus({editorType:"codeblock",rootNode:lexicalNode,editorRef:{getCodemirror:()=>cm}});}
+          focus: () => {parentEditor.update(()=>{if($getSelection()!==null)$setSelection(null);},{discrete:true,tag:SKIP_DOM_SELECTION_TAG});setInFocus({editorType:"codeblock",rootNode:lexicalNode,editorRef:{getCodemirror:()=>cm}});}
         }),
       ]})
     });
@@ -72,10 +79,16 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
     return () => {element.removeEventListener("keydown",stop); view.current=null;cm.destroy();};
   }, [parentEditor, nodeKey]);
   useEffect(() => { focusEmitter.subscribe(() => focus.current()); return () => {focusEmitter.subscribe(()=>{});}; }, [focusEmitter]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const cm = view.current;
-    if (cm && cm.state.doc.toString() !== code) cm.dispatch({changes:{from:0,to:cm.state.doc.length,insert:code}, annotations:externalCode.of(true)});
-  }, [code]);
+    // Ignore stale props from an earlier React render when the user has
+    // already typed into the live CodeMirror view.
+    const latest=parentEditor.getEditorState().read(()=>{
+      const node=$getNodeByKey(nodeKey);
+      return $isCodeBlockNode(node)?node.getCode():null;
+    });
+    if (cm && latest!==null && cm.state.doc.toString() !== latest) cm.dispatch({changes:{from:0,to:cm.state.doc.length,insert:latest}, annotations:externalCode.of(true)});
+  }, [code,parentEditor,nodeKey]);
   useEffect(() => {view.current?.dispatch({effects:readOnlySlot.current.reconfigure([EditorState.readOnly.of(readOnly),EditorView.editable.of(!readOnly)])});},[readOnly]);
   useEffect(() => {
     let cancelled = false;
@@ -95,7 +108,7 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
     pendingLanguageFocus.current = null;
     const current = view.current;
     if(!current || !current.contentDOM.isConnected) return;
-    focus.current();
+    if(!current.hasFocus)focus.current();
     const doc = current.contentDOM.ownerDocument, win = doc.defaultView;
     if(!win) return;
     let cancelled = false;
@@ -107,7 +120,7 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
     const recover=()=>{
       if(cancelled||view.current!==current||!current.contentDOM.isConnected)return;
       const active=doc.activeElement;
-      if(!current.hasFocus&&(active===doc.body||active===null))focus.current();
+      if(!current.hasFocus&&(active===doc.body||active===null||active===parentEditor.getRootElement()))focus.current();
       // Guard the few frames in which the mobile portal and Lexical may
       // reconcile selection. Never steal focus from a different control.
       if(win.performance.now()<recoveryEnds)frame=win.requestAnimationFrame(recover);
