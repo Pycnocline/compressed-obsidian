@@ -48,7 +48,7 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
     if (!current) return;
     parentEditor.update(() => $setSelection(null), {discrete: true, tag: SKIP_DOM_SELECTION_TAG});
     setInFocus({editorType:"codeblock", rootNode:lexicalNode, editorRef:{getCodemirror:()=>current}});
-    current.contentDOM.focus({preventScroll:true});
+    current.focus();
   };
   useLayoutEffect(() => {
     const element = holder.current;
@@ -102,14 +102,15 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
     const cancel = () => { cancelled = true; };
     doc.addEventListener("pointerdown", cancel, true);
     doc.addEventListener("keydown", cancel, true);
-    let frame=0,frames=0;
+    let frame=0;
+    const recoveryEnds=win.performance.now()+350;
     const recover=()=>{
       if(cancelled||view.current!==current||!current.contentDOM.isConnected)return;
       const active=doc.activeElement;
       if(!current.hasFocus&&(active===doc.body||active===null))focus.current();
       // Guard the few frames in which the mobile portal and Lexical may
       // reconcile selection. Never steal focus from a different control.
-      if(++frames<8)frame=win.requestAnimationFrame(recover);
+      if(win.performance.now()<recoveryEnds)frame=win.requestAnimationFrame(recover);
     };
     frame=win.requestAnimationFrame(recover);
     return () => {
