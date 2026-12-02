@@ -1,0 +1,124 @@
+/** Portable file identities, manifests and three-way reconciliation.
+ * No Obsidian or network dependencies. Missing entries are deletions only
+ * if a previously acknowledged common ancestor exists. */
+export const MAX_FILE_BYTES=128*1024*1024;
+export const MAX_MANIFEST_BYTES=32*1024*1024;
+export const MAX_ENTRIES=150000;
+export const INDEX_KEY="vault/Compressed Workspace/index.json";
+export type Entry={path:string;hash:string;size:number;id?:string};
+export type Manifest={version:1;entries:Entry[]};
+export type Snapshot={version:1;id:string;created:number;reason:string;entries:Entry[]};
+export type Stamp={mtime:number;size:number;hash:string;id?:string};
+export type SyncConfig={autoBackup:boolean;backupMinutes:number;autoSync:boolean;syncMinutes:number;url:string;username:string;backupConfig:boolean;backupPlugins:boolean;syncConfig:boolean;allowHttp:boolean};
+export const syncDefaults:SyncConfig={autoBackup:false,backupMinutes:60,autoSync:false,syncMinutes:5,url:"",username:"",backupConfig:true,backupPlugins:false,syncConfig:false,allowHttp:false};
+export function readSyncConfig(raw:unknown):SyncConfig{
+  const v=raw&&typeof raw==="object"?raw as Record<string,unknown>:{};
+  const result={...syncDefaults};
+  for(const k of ["autoBackup","autoSync","backupConfig","backupPlugins","syncConfig","allowHttp"] as const)if(typeof v[k]==="boolean")result[k]=v[k] as boolean;
+  for(const k of ["backupMinutes","syncMinutes"] as const)if(typeof v[k]==="number"&&Number.isInteger(v[k])&&v[k]>=1&&v[k]<=1440)result[k]=v[k];
+  for(const k of ["url","username"] as const)if(typeof v[k]==="string")result[k]=v[k].trim();
+  return result;
+}
+export const isHash=(s:unknown):s is string=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
+export function portablePath(path:string):boolean{
+  return !!path&&path.length<=4096&&path.split("/").every(s=>!!s&&s!=="."&&s!==".."&&!/[\\:*?"<>|\x00-\x1f]/.test(s)&&!/[ .]$/.test(s)&&!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(s));
+}
+export function allowedConfig(relative:string,plugins=false):boolean{
+  if(!portablePath(relative))return false;
+  if(["app.json","appearance.json","hotkeys.json","core-plugins.json","core-plugins-migration.json"].includes(relative))return true;
+  if(/^themes\/[^/.][^/]*\/(manifest\.json|theme\.css)$/.test(relative)||/^snippets\/[^/.][^/]*\.css$/.test(relative))return true;
+  // Community plugin code, enabled list and potentially sensitive data are
+  // explicit backup-only opt-ins. Never distribute executable code by sync.
+  return plugins&&(relative==="community-plugins.json"||/^plugins\/(?!compressed-obsidian\/)[^/]+\/(manifest\.json|main\.js|styles\.css|data\.json)$/.test(relative));
+}
+export function validKey(path:string,plugins=false):boolean{
+  if(!portablePath(path))return false;
+  if(path.startsWith("vault/"))return !path.slice(6).split("/").some(s=>s.startsWith("."));
+  return path.startsWith("config/")&&allowedConfig(path.slice(7),plugins);
+}
+export function validateEntries(value:unknown,plugins=false):Entry[]{
+  if(!Array.isArray(value)||value.length>MAX_ENTRIES)throw Error("Invalid manifest entry count");
+  const seen=new Set<string>(),ids=new Set<string>(),files=new Set<string>(),folders=new Set<string>(),entries:Entry[]=[];
+  for(const item of value){
+    if(!item||typeof item!=="object")throw Error("Invalid manifest entry");
+    const {path,hash,size,id}=item as Record<string,unknown>;
+    if(typeof path!=="string"||!validKey(path,plugins)||!isHash(hash)||typeof size!=="number"||!Number.isSafeInteger(size)||size<0||size>MAX_FILE_BYTES)throw Error("Invalid manifest path or content size");
+    const key=path.normalize("NFC").toLowerCase();
+    if(seen.has(key)||folders.has(key))throw Error("Duplicate or incompatible manifest path: "+path);
+    const segments=key.split("/");
+    for(let i=1;i<segments.length;i++){const parent=segments.slice(0,i).join("/");if(files.has(parent))throw Error("File/folder path collision: "+path);folders.add(parent);}
+    seen.add(key);files.add(key);if(id!==undefined&&(typeof id!=="string"||!id||id.length>4096||/[\x00-\x1f]/.test(id)))throw Error("Invalid resource identity");
+    if(typeof id==="string"){if(ids.has(id))throw Error("Duplicate resource identity: "+id);ids.add(id);}
+    entries.push({path,hash,size,...(typeof id==="string"?{id}:{})});
+  }
+  return entries.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+}
+export function readManifest(raw:string,plugins=false):Manifest{
+  if(raw.length>MAX_MANIFEST_BYTES)throw Error("Manifest too large");
+  const m=JSON.parse(raw);
+  if(m?.version!==1)throw Error("Unsupported sync manifest");
+  return {version:1,entries:validateEntries(m.entries,plugins)};
+}
+export function readSnapshot(raw:string):Snapshot{
+  const m=readManifest(raw,true),s=JSON.parse(raw);
+  if(typeof s.id!=="string"||!/^[a-f0-9-]{36}$/.test(s.id)||!Number.isSafeInteger(s.created)||s.created<0||typeof s.reason!=="string"||s.reason.length>100)throw Error("Invalid backup snapshot");
+  return {...m,id:s.id,created:s.created,reason:s.reason};
+}
+export const entriesByPath=(entries:readonly Entry[])=>new Map(entries.map(e=>[e.path,e]));
+export const sameEntry=(a:Entry|undefined,b:Entry|undefined)=>a?.hash===b?.hash&&a?.size===b?.size;
+export type Change={path:string;local?:Entry;remote?:Entry;base?:Entry;action:"equal"|"push"|"pull"|"conflict";related?:string;reason?:string};
+export function reconcile(local:Entry[],remote:Entry[],base:Entry[],include:(path:string)=>boolean=()=>true):Change[]{
+  const l=entriesByPath(local),r=entriesByPath(remote),b=entriesByPath(base);
+  return [...new Set([...l.keys(),...r.keys(),...b.keys()])].sort().filter(include).map(path=>{
+    const local=l.get(path),remote=r.get(path),base=b.get(path);
+    const action=sameEntry(local,remote)?"equal":sameEntry(local,base)?"pull":sameEntry(remote,base)?"push":"conflict";
+    return {path,local,remote,base,action};
+  });
+}
+export function normalizeRemoteUrl(value:string,allowHttp:boolean):string{
+  const url=new URL(value.trim());
+  if((url.protocol!=="https:"&&!(allowHttp&&url.protocol==="http:"))||url.username||url.password||url.search||url.hash)throw Error("Use an HTTPS WebDAV collection URL (HTTP only with explicit opt-in), without embedded credentials or query.");
+  url.pathname=url.pathname.replace(/\/+$/,"")+"/";
+  return url.href;
+}
+export const textBytes=(value:string):ArrayBuffer=>new TextEncoder().encode(value).buffer as ArrayBuffer;
+export const decodeText=(value:ArrayBuffer)=>new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(value);
+export async function sha256(value:ArrayBuffer):Promise<string>{return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",value)),b=>b.toString(16).padStart(2,"0")).join("");}
+
+export type MovePair={old:Change;next:Change;direction:"push"|"pull"};
+/** Group a rename by stable resource identity, or a unique unchanged
+ * hash for legacy files. Do not guess an ambiguous same-content move.
+ * Block BOTH paths if the other device edited/renamed the original. */
+export function planMoves(actions:Change[]):MovePair[]{
+  const result:MovePair[]=[];
+  const bySide=(side:"local"|"remote")=>{
+    const present=actions.filter(c=>c[side]),byId=new Map<string,Change[]>(),byHash=new Map<string,Change[]>();
+    const add=(map:Map<string,Change[]>,key:string,c:Change)=>{const list=map.get(key);if(list)list.push(c);else map.set(key,[c]);};
+    for(const c of present){const e=c[side]!;if(e.id)add(byId,e.id,c);add(byHash,e.hash,c);}
+    return {byId,byHash};
+  };
+  const local=bySide("local"),remote=bySide("remote"),used=new Set<string>();
+  const find=(old:Change,side:"local"|"remote",maps:ReturnType<typeof bySide>)=>{
+    const base=old.base;if(!base||old[side]||!old.path.startsWith("vault/")||old.path===INDEX_KEY)return undefined;
+    const exact=base.id?maps.byId.get(base.id):undefined,hash=maps.byHash.get(base.hash);
+    const candidates=base.id?exact?.length===1?exact:[]:hash?.length===1?hash:[];
+    const c=candidates[0];return c&&c.path!==old.path&&!c.base&&c.path.startsWith("vault/")?c:undefined;
+  };
+  const block=(a:Change,b:Change,reason:string)=>{a.action=b.action="conflict";a.related=b.path;b.related=a.path;a.reason=b.reason=reason;};
+  for(const old of actions){
+    if(!old.base||used.has(old.path))continue;
+    const l=find(old,"local",local),r=find(old,"remote",remote);
+    if(!l&&!r)continue;
+    if(l&&r){
+      if(l.path!==r.path){block(l,r,"Divergent rename");if(old.action!=="equal"){old.action="conflict";old.reason="Divergent rename";old.related=l.path;}}
+      continue;
+    }
+    const next=(l||r)!,direction=l?"push":"pull";
+    if(used.has(next.path))continue;
+    used.add(old.path);used.add(next.path);
+    if(old.action===direction&&next.action===direction&&!(direction==="pull"?next.local:next.remote)){
+      result.push({old,next,direction});
+    }else block(old,next,"Rename conflicts with a modification or deletion");
+  }
+  return result;
+}

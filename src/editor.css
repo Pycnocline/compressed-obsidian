@@ -862,3 +862,12 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 .compressed-choice-menu{padding:var(--size-2-2,4px);border-radius:var(--menu-radius,var(--radius-m));background:var(--background-primary);border-color:var(--background-modifier-border);box-shadow:var(--shadow-s);}
 .compressed-choice-menu .compressed-choice-option{font-family:var(--font-interface);font-size:var(--font-ui-small);border-radius:var(--radius-s);min-height:var(--input-height,30px);}
 .compressed-choice-menu .compressed-choice-option:focus-visible{outline:2px solid var(--interactive-accent);outline-offset:-2px;}
+
+/* Native Setting controls and a layout-only status area. */
+.compressed-sync-panel .setting-item{flex-wrap:wrap;gap:var(--size-4-2);}
+.compressed-sync-panel .setting-item-info{min-width:0;overflow-wrap:anywhere;}
+.compressed-sync-panel .setting-item-control{flex-wrap:wrap;min-width:0;max-width:100%;}
+.compressed-sync-panel .setting-item-control input{max-width:100%;min-width:0;}
+.compressed-sync-panel .compressed-sync-status{padding:var(--size-4-2) 0;overflow-wrap:anywhere;}
+.compressed-sync-panel .compressed-sync-status progress{display:block;width:100%;margin-block:var(--size-2-2);}
+.compressed-sync-panel p{overflow-wrap:anywhere;}

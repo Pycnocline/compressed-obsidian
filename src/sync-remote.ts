@@ -1,0 +1,124 @@
+import {decodeText,MAX_FILE_BYTES,MAX_MANIFEST_BYTES,normalizeRemoteUrl,readManifest,sha256,textBytes,isHash,type Entry} from "./sync-model.ts";
+export type HttpResponse={status:number;headers:Record<string,string>;arrayBuffer:ArrayBuffer};
+export type HttpRequest={url:string;method:string;headers:Record<string,string>;body?:ArrayBuffer};
+export type Transport=(request:HttpRequest)=>Promise<HttpResponse>;
+export type Credentials={password:string;passphrase:string};
+const bytes=(a:Uint8Array):ArrayBuffer=>a.slice().buffer as ArrayBuffer;
+const hex=(b:ArrayBuffer)=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,"0")).join("");
+const unhex=(s:string)=>Uint8Array.from(s.match(/../g)??[],v=>parseInt(v,16));
+const random=(n:number)=>crypto.getRandomValues(new Uint8Array(n));
+function b64(b:ArrayBuffer){const a=new Uint8Array(b);let s="";for(let i=0;i<a.length;i+=16384)s+=String.fromCharCode(...a.subarray(i,i+16384));return btoa(s);}
+function from64(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0)).buffer as ArrayBuffer;}
+type Head={version:1;salt:string;data:string};
+export type RemoteState={salt:string;etag?:string;entries:Entry[];history?:string;created?:number;raw?:ArrayBuffer};
+export class RemoteChanged extends Error {constructor(){super("Remote changed during synchronization. Run sync again; no remote changes were overwritten.");}}
+class Cipher{
+  private constructor(private aes:CryptoKey,private hmac:CryptoKey){}
+  static async derive(passphrase:string,salt:string){
+    if(passphrase.length<12)throw Error("Encryption passphrase must have at least 12 characters.");
+    if(!/^[a-f0-9]{32}$/.test(salt))throw Error("Invalid remote encryption salt");
+    const root=await crypto.subtle.importKey("raw",textBytes(passphrase),"PBKDF2",false,["deriveBits"]);
+    const material=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:bytes(unhex(salt)),iterations:600000},root,512);
+    const aes=await crypto.subtle.importKey("raw",material.slice(0,32),"AES-GCM",false,["encrypt","decrypt"]);
+    const hmac=await crypto.subtle.importKey("raw",material.slice(32),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+    new Uint8Array(material).fill(0);return new Cipher(aes,hmac);
+  }
+  async name(hash:string){return hex(await crypto.subtle.sign("HMAC",this.hmac,textBytes("blob:"+hash)));}
+  async seal(data:ArrayBuffer,aad:string){
+    const iv=random(12),encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv:bytes(iv),additionalData:textBytes(aad)},this.aes,data);
+    const result=new Uint8Array(12+encrypted.byteLength);result.set(iv);result.set(new Uint8Array(encrypted),12);return result.buffer as ArrayBuffer;
+  }
+  async open(data:ArrayBuffer,aad:string){
+    if(data.byteLength<28)throw Error("Invalid encrypted object");
+    try{return await crypto.subtle.decrypt({name:"AES-GCM",iv:data.slice(0,12),additionalData:textBytes(aad)},this.aes,data.slice(12));}
+    catch{throw Error("Remote encryption authentication failed (wrong passphrase or damaged data).");}
+  }
+}
+/** WebDAV object repository. Remote collection must already exist.
+ * A strongly tagged, conditional head is the only mutable remote object.
+ * Immutable history and ciphertext blobs are uploaded before committing it. */
+export class WebDavRepository {
+  readonly url:string;
+  private cipher?:Cipher;
+  private salt?:string;
+  private checked=false;
+  constructor(url:string,allowHttp:boolean,private username:string,private credentials:Credentials,private transport:Transport){
+    this.url=normalizeRemoteUrl(url,allowHttp);
+  }
+  private async request(name:string,method:string,body?:ArrayBuffer,headers:Record<string,string>={}){
+    if(!/^[a-z0-9.-]+$/.test(name))throw Error("Invalid remote object name");
+    const auth:Record<string,string>=this.username||this.credentials.password?{Authorization:"Basic "+b64(textBytes(this.username+":"+this.credentials.password))}:{};
+    return this.transport({url:new URL(name,this.url).href,method,headers:{...auth,"Content-Type":"application/octet-stream","Cache-Control":"no-cache",...headers},body});
+  }
+  private expect(r:HttpResponse,codes:number[],action:string){if(!codes.includes(r.status))throw Error(action+" failed: HTTP "+r.status);}
+  private etag(r:HttpResponse){const etag=Object.entries(r.headers).find(([k])=>k.toLowerCase()==="etag")?.[1];if(!etag||!/^"[^"]+"$/.test(etag))throw Error("WebDAV must return strong ETags for safe concurrent sync.");return etag;}
+  /** Prove the endpoint actually enforces both conditional writes. A server
+   * ignoring these headers cannot safely host this protocol. */
+  async check(){
+    if(this.checked)return;
+    const name="probe-"+hex(bytes(random(16))),data=bytes(random(24));
+    let created=false;
+    try{
+      const create=await this.request(name,"PUT",data,{"If-None-Match":"*"});this.expect(create,[200,201,204],"Create WebDAV probe");created=true;
+      const got=await this.request(name,"GET");this.expect(got,[200],"Read WebDAV probe");const tag=this.etag(got);
+      if(await sha256(got.arrayBuffer)!==await sha256(data))throw Error("WebDAV probe content differs");
+      this.expect(await this.request(name,"PUT",data,{"If-None-Match":"*"}),[412],"Conditional create");
+      this.expect(await this.request(name,"PUT",data,{"If-Match":'"compressed-invalid-'+name+'"'}),[412],"Conditional update");
+      this.expect(await this.request(name,"PUT",data,{"If-Match":tag}),[200,201,204],"Compare-and-swap update");
+      this.checked=true;
+    }finally{if(created)await this.request(name,"DELETE").catch(()=>{});}
+  }
+  private async cryptoFor(salt:string){
+    if(this.cipher&&this.salt===salt)return this.cipher;
+    this.cipher=await Cipher.derive(this.credentials.passphrase,salt);this.salt=salt;return this.cipher;
+  }
+  async head():Promise<RemoteState>{
+    const r=await this.request("head.json","GET");
+    if(r.status===404){const salt=hex(bytes(random(16)));await this.cryptoFor(salt);return {salt,entries:[]};}
+    this.expect(r,[200],"Read remote manifest");
+    if(r.arrayBuffer.byteLength>MAX_MANIFEST_BYTES*2)throw Error("Remote manifest too large");
+    const envelope=JSON.parse(decodeText(r.arrayBuffer)) as Head;
+    if(envelope?.version!==1||typeof envelope.salt!=="string"||typeof envelope.data!=="string")throw Error("Unsupported remote repository");
+    const cipher=await this.cryptoFor(envelope.salt),plain=decodeText(await cipher.open(from64(envelope.data),"manifest:v1:"+envelope.salt));
+    const m=readManifest(plain),history=JSON.parse(plain).previous;
+    if(history!==undefined&&!isHash(history))throw Error("Invalid history identifier");
+    return {salt:envelope.salt,etag:this.etag(r),entries:m.entries,history,created:Number(JSON.parse(plain).created)||0,raw:r.arrayBuffer};
+  }
+  async putBlob(entry:Entry,data:ArrayBuffer,salt:string){
+    if(data.byteLength!==entry.size||await sha256(data)!==entry.hash)throw Error("Local blob verification failed: "+entry.path);
+    const cipher=await this.cryptoFor(salt),name="b-"+await cipher.name(entry.hash);
+    const existing=await this.request(name,"HEAD");
+    if(existing.status===200)return;
+    this.expect(existing,[404],"Check remote blob");
+    const r=await this.request(name,"PUT",await cipher.seal(data,name),{"If-None-Match":"*"});
+    this.expect(r,[200,201,204,412],"Upload encrypted blob");
+  }
+  async getBlob(entry:Entry,salt:string){
+    const cipher=await this.cryptoFor(salt),name="b-"+await cipher.name(entry.hash);
+    const r=await this.request(name,"GET");this.expect(r,[200],"Download encrypted blob");
+    if(r.arrayBuffer.byteLength!==entry.size+28||r.arrayBuffer.byteLength>MAX_FILE_BYTES+28)throw Error("Remote blob length mismatch");
+    const data=await cipher.open(r.arrayBuffer,name);
+    if(await sha256(data)!==entry.hash)throw Error("Remote blob hash mismatch");
+    return data;
+  }
+  async commit(previous:RemoteState,entries:Entry[]):Promise<void>{
+    const cipher=await this.cryptoFor(previous.salt);
+    let history:string|undefined;
+    if(previous.raw){history=await sha256(previous.raw);const stored=await this.request("h-"+history,"PUT",previous.raw,{"If-None-Match":"*"});this.expect(stored,[200,201,204,412],"Preserve remote history");}
+    const plain=textBytes(JSON.stringify({version:1,entries,previous:history,created:Date.now()}));
+    if(plain.byteLength>MAX_MANIFEST_BYTES)throw Error("Remote manifest too large");
+    const body=textBytes(JSON.stringify({version:1,salt:previous.salt,data:b64(await cipher.seal(plain,"manifest:v1:"+previous.salt))}));
+    const r=await this.request("head.json","PUT",body,previous.etag?{"If-Match":previous.etag}:{"If-None-Match":"*"});
+    if(r.status===412)throw new RemoteChanged();
+    this.expect(r,[200,201,204],"Commit encrypted manifest");
+  }
+  async history(id:string,salt:string):Promise<RemoteState>{
+    if(!isHash(id))throw Error("Invalid history identifier");
+    const r=await this.request("h-"+id,"GET");this.expect(r,[200],"Read remote history");
+    if(r.arrayBuffer.byteLength>MAX_MANIFEST_BYTES*2||await sha256(r.arrayBuffer)!==id)throw Error("Damaged history");
+    const h=JSON.parse(decodeText(r.arrayBuffer)) as Head;if(h.version!==1||h.salt!==salt)throw Error("Invalid history");
+    const plain=decodeText(await (await this.cryptoFor(salt)).open(from64(h.data),"manifest:v1:"+salt)),manifest=readManifest(plain),previous=JSON.parse(plain).previous;
+    if(previous!==undefined&&!isHash(previous))throw Error("Invalid history identifier");
+    return {salt,entries:manifest.entries,history:previous,created:Number(JSON.parse(plain).created)||0,raw:r.arrayBuffer};
+  }
+}

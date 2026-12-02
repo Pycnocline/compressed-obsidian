@@ -1,3 +1,4 @@
+import {SyncController} from "./sync-controller";
 import { MarkdownView, Notice, Plugin, TFile } from "obsidian";
 import { editorExtension, type NoteEditor } from "./obsidian-editor";
 import { EditorSettingsTab, defaults, loadSettings, tr, type EditorSettings } from "./settings";
@@ -18,6 +19,7 @@ export default class CompressedObsidian extends Plugin {
   private workspaceController: WorkspaceController | undefined;
   private documentViews: DocumentViews | undefined;
   private linkService?:ObsidianLinkService;
+  private syncController?:SyncController;
 
   async onload(): Promise<void> {
     this.editorSettings = this.savedSettings = loadSettings(await this.loadData());
@@ -25,9 +27,10 @@ export default class CompressedObsidian extends Plugin {
     this.documentViews=this.addChild(new DocumentViews(this,this.app,this.editorSettings.documentViewsEnabled));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.workspaceController.store.setLayoutSettings(this.editorSettings);
+    this.syncController=this.addChild(new SyncController(this,this.app,this.editorSettings.sync,()=>this.workspaceController?.store));
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors));
-    this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings)));
+    this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings),()=>void this.openSync()));
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("layout-change", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("active-leaf-change", this.refreshEditors));
@@ -46,6 +49,9 @@ export default class CompressedObsidian extends Plugin {
       }
     }));
 
+    this.addCommand({id:"sync-backup",name:tr("Sync and backup","同步与备份"),callback:()=>void this.openSync()});
+    this.addCommand({id:"backup-now",name:tr("Create backup now","立即创建备份"),callback:async()=>{try{const s=await this.syncController!.backup();new Notice(tr("Backup saved: ","备份已保存：")+s.entries.length+tr(" files"," 个文件"));}catch(e){new Notice(String(e),8000);}}});
+    this.addCommand({id:"sync-now",name:tr("Synchronize now","立即同步"),callback:async()=>{try{const r=await this.syncController!.sync();new Notice(tr("Uploaded / received / conflicts / deferred / errors: ","上传 / 接收 / 冲突 / 延后 / 错误：")+[r.pushed,r.pulled,r.conflicts.length,r.deferred.length,r.errors.length].join(" / "),8000);}catch(e){new Notice(String(e),8000);}}});
     this.addCommand({id:"migrate-vault",name:tr("Migrate existing vault","迁移现有仓库"),callback:async()=>{
       const controller=this.workspaceController;if(!controller)return;await controller.open();
       const {MigrationPanel}=await import("./workspace-migration");new MigrationPanel(controller.store,()=>{}).open();
@@ -97,6 +103,10 @@ export default class CompressedObsidian extends Plugin {
     for (const editor of this.editors) editor.schedule();
   };
 
+  private async openSync(){
+    if(!this.syncController)return;
+    const {SyncPanel}=await import("./sync-panel");new SyncPanel(this.app,this.syncController,()=>this.editorSettings,s=>this.updateSettings(s)).open();
+  }
   private async openExport(file: TFile): Promise<void> {
     const { openResourceExport } = await import("./export-note");
     openResourceExport(this.app,[file],this.workspaceController?.store.scope||ROOT_SCOPE,"editor");
@@ -108,6 +118,7 @@ export default class CompressedObsidian extends Plugin {
     this.workspaceController?.store.setLayoutSettings(settings);
     this.documentViews?.setEnabled(settings.documentViewsEnabled);
     this.linkService?.setHideLinkExtension(settings.hideLinkExtension);
+    this.syncController?.configure(settings.sync);
     this.refreshEditors();
     const write = this.settingsWrite.then(async () => {
       await this.saveData(settings);
@@ -123,6 +134,7 @@ export default class CompressedObsidian extends Plugin {
         this.workspaceController?.store.setLayoutSettings(this.savedSettings);
         this.documentViews?.setEnabled(this.savedSettings.documentViewsEnabled);
         this.linkService?.setHideLinkExtension(this.savedSettings.hideLinkExtension);
+        this.syncController?.configure(this.savedSettings.sync);
         this.refreshEditors();
       }
       throw error;

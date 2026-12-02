@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useId, type KeyboardEvent, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { EditorIcon } from "./editor-icons";
 
@@ -11,6 +11,7 @@ export function EditorChoice({ label, value, items, onChange, disabled = false, 
   label: string; value: string; items: Choice[]; onChange: (value: string) => void;
   disabled?: boolean; className?: string;
 }) {
+  const choiceId=useId();
   const anchor = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const glyph = useRef<HTMLSpanElement>(null), baseline = useRef<HTMLSpanElement>(null);
@@ -109,14 +110,14 @@ export function EditorChoice({ label, value, items, onChange, disabled = false, 
     } else if (event.key === "Escape") setOpen(false);
   };
   return <>
-    <button ref={anchor} type="button" className={"compressed-choice " + className} data-toolbar-item
+    <button ref={anchor} id={choiceId} type="button" className={"compressed-choice " + className} data-toolbar-item
       role="combobox" aria-label={label} aria-expanded={open} aria-haspopup="listbox" disabled={disabled}
       onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={toggle} onKeyDown={keyDown}>
       <span className="compressed-choice-label"><span className="compressed-choice-glyph" ref={glyph}>{currentLabel}<span ref={baseline} className="compressed-choice-baseline" aria-hidden="true"/></span></span>
       <EditorIcon name="chevron-down" />
     </button>
     {open && doc && createPortal(
-      <div ref={popup} role="listbox" aria-label={label} className="compressed-choice-menu" style={style}>
+      <div ref={popup} role="listbox" aria-label={label} className="compressed-choice-menu" data-compressed-choice-anchor={choiceId} style={style}>
         {items.map((item, i) => <button key={item.value} type="button" role="option" aria-selected={item.value === value}
           data-highlighted={index === i} className="compressed-choice-option"
           onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => choose(item.value)}>

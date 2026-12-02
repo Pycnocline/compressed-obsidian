@@ -102,11 +102,16 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
     const cancel = () => { cancelled = true; };
     doc.addEventListener("pointerdown", cancel, true);
     doc.addEventListener("keydown", cancel, true);
-    const frame = win.requestAnimationFrame(() => {
-      doc.removeEventListener("pointerdown", cancel, true);
-      doc.removeEventListener("keydown", cancel, true);
-      if(!cancelled && view.current === current && current.contentDOM.isConnected && !current.hasFocus) focus.current();
-    });
+    let frame=0,frames=0;
+    const recover=()=>{
+      if(cancelled||view.current!==current||!current.contentDOM.isConnected)return;
+      const active=doc.activeElement;
+      if(!current.hasFocus&&(active===doc.body||active===null))focus.current();
+      // Guard the few frames in which the mobile portal and Lexical may
+      // reconcile selection. Never steal focus from a different control.
+      if(++frames<8)frame=win.requestAnimationFrame(recover);
+    };
+    frame=win.requestAnimationFrame(recover);
     return () => {
       win.cancelAnimationFrame(frame);
       doc.removeEventListener("pointerdown", cancel, true);

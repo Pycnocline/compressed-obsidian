@@ -87,6 +87,7 @@ export class NoteEditor {
     this.toolbarSlot.addEventListener("wheel", this.scrollToolbar, { passive: false });
     this.toolbarSlot.addEventListener("pointerdown", this.beginToolbarInteraction, true);
     this.toolbarSlot.addEventListener("mousedown", this.keepEditorFocus, true);
+    document.addEventListener("pointerdown", this.beginChoiceInteraction, true);
     document.addEventListener("pointerup", this.endToolbarInteraction, true);
     document.addEventListener("pointercancel", this.endToolbarInteraction, true);
     this.toolbarSlot.addEventListener("focusin", this.activate);
@@ -159,9 +160,28 @@ export class NoteEditor {
     if (!this.host.classList.contains("compressed-editor-active")) return;
     const active = this.host.ownerDocument.activeElement;
     const focused = this.mount.contains(active) || this.toolbarSlot.contains(active);
-    if (!focused && this.toolbarInteracting) return;
+    if (!focused && (this.toolbarInteracting||this.hasOpenChoice())) return;
     this.host.classList.toggle("compressed-keyboard-open", focused);
     this.updateToolbarVisibility();
+  };
+
+  private ownsChoiceMenu(menu:Element):boolean {
+    const id=menu.getAttribute("data-compressed-choice-anchor");
+    const anchor=id?this.host.ownerDocument.getElementById(id):null;
+    return !!anchor&&(this.host.contains(anchor)||this.toolbarSlot.contains(anchor));
+  }
+  private hasOpenChoice():boolean {
+    return [...this.host.ownerDocument.querySelectorAll(".compressed-choice-menu")].some(menu=>this.ownsChoiceMenu(menu));
+  }
+  private editorEngaged():boolean {
+    const active=this.host.ownerDocument.activeElement;
+    return this.toolbarInteracting||this.hasOpenChoice()||[this.host,this.toolbarSlot,this.cm.dom].some(surface=>surface.contains(active));
+  }
+  private readonly beginChoiceInteraction=(event:PointerEvent):void=>{
+    const target=event.target instanceof Element?event.target:null;
+    if(!target)return;
+    const menu=target.closest(".compressed-choice-menu");
+    if((menu&&this.ownsChoiceMenu(menu))||(this.host.contains(target)&&target.closest(".compressed-code-header .compressed-choice")))this.beginToolbarInteraction(event);
   };
 
   private readonly beginToolbarInteraction = (event: PointerEvent): void => {
@@ -184,7 +204,7 @@ export class NoteEditor {
     this.toolbarReleaseTimer = setTimeout(() => {
       this.toolbarInteracting = false;
       this.syncKeyboardFocus();
-      if (this.settings().format.trigger==="blur" && this.dirtyPath && ![this.host,this.toolbarSlot,this.cm.dom].some(e=>e.contains(this.cm.dom.ownerDocument.activeElement))) void this.format(false);
+      if (this.settings().format.trigger==="blur" && this.dirtyPath && !this.editorEngaged()) void this.format(false);
     }, 200);
   };
 
@@ -331,7 +351,7 @@ export class NoteEditor {
       const eol = disk.match(/\r\n|\n|\r/)?.[0] ?? "\n";
       const input = original.replace(/\n/g, eol);
       const candidate = await formatNote(input, this.settings().format);
-      if (!isCurrent() || this.cm.state.doc !== doc) return;
+      if (!isCurrent() || this.cm.state.doc !== doc || (!interactive&&this.editorEngaged())) return;
       this.dirtyPath = undefined;
       if (candidate === input) {
         if (interactive) new Notice(tr("The note already matches the format settings.", "当前笔记已符合格式设置。"));
@@ -365,7 +385,7 @@ export class NoteEditor {
       [this.host, this.toolbarSlot, this.cm.dom].some(surface => surface.contains(target));
     if (withinEditor(next)) return;
     queueMicrotask(() => {
-      if (!this.toolbarInteracting && !withinEditor(this.cm.dom.ownerDocument.activeElement)) void this.format(false);
+      if (!this.editorEngaged()) void this.format(false);
     });
   };
 
@@ -455,6 +475,7 @@ export class NoteEditor {
     this.dismissKeyboard.removeEventListener("click", this.hideKeyboard);
     this.toolbarSlot.removeEventListener("pointerdown", this.beginToolbarInteraction, true);
     this.toolbarSlot.removeEventListener("mousedown", this.keepEditorFocus, true);
+    this.host.ownerDocument.removeEventListener("pointerdown", this.beginChoiceInteraction, true);
     this.host.ownerDocument.removeEventListener("pointerup", this.endToolbarInteraction, true);
     this.host.ownerDocument.removeEventListener("pointercancel", this.endToolbarInteraction, true);
     this.deactivate();

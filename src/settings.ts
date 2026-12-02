@@ -1,9 +1,11 @@
+import {readSyncConfig,syncDefaults,type SyncConfig} from "./sync-model";
 import { NAV_ACTIONS, LIST_ACTIONS, actionLabels, defaultToolbar, readToolbar, type ToolbarPreferences } from "./workspace-toolbar";
 import { App, Notice, PluginSettingTab, Setting, getLanguage, type Plugin, type SettingDefinitionItem } from "obsidian";
 import { formatDefaults, loadFormatSettings, numberInRange, parseCustomOptions, type FormatSettings } from "./format-settings";
 
 export interface EditorSettings {
   enabled: boolean;
+  sync:SyncConfig;
   workspaceEnabled: boolean;
   workspaceTwoColumnWidth: number;
   workspaceToolbar:ToolbarPreferences;
@@ -25,6 +27,7 @@ export interface EditorSettings {
 
 export const defaults: EditorSettings = {
   enabled: true,
+  sync:{...syncDefaults},
   workspaceEnabled: true,
   workspaceTwoColumnWidth: 570,
   workspaceToolbar:readToolbar(defaultToolbar),
@@ -53,6 +56,7 @@ export function loadSettings(data: unknown): EditorSettings {
   const settings = { ...defaults };
   if (typeof data === "object" && data !== null) {
     const values = data as Record<string, unknown>;
+    settings.sync=readSyncConfig(values.sync);
     for (const key of options.map(([key]) => key)) {
       const value = values[key];
       if (typeof value === "boolean") settings[key] = value;
@@ -109,6 +113,7 @@ export class EditorSettingsTab extends PluginSettingTab {
     plugin: Plugin,
     private readonly readSettings: () => EditorSettings,
     private readonly saveSettings: (settings: EditorSettings) => Promise<void>,
+    private readonly openSync:()=>void,
   ) {
     super(app, plugin);
   }
@@ -131,6 +136,7 @@ export class EditorSettingsTab extends PluginSettingTab {
       new Setting(this.containerEl).setName(tr("Resource workspace","资源工作台"))
         .setDesc(tr("Virtual organization and content-addressed attachment storage.","虚拟组织与内容寻址附件存储。"))
         .addButton(button=>button.setButtonText(tr("Open","打开")).onClick(()=>{this.legacyWorkspace=true;this.display();}));
+      new Setting(this.containerEl).setName(tr("Sync and backup","同步与备份")).setDesc(tr("Versioned backups, encrypted WebDAV synchronization and recovery.","版本备份、加密 WebDAV 同步及恢复。")).addButton(b=>b.setButtonText(tr("Open","打开")).onClick(this.openSync));
       return;
     }
     new Setting(this.containerEl).setName(tr("Editor", "编辑器")).setHeading()
@@ -153,6 +159,9 @@ export class EditorSettingsTab extends PluginSettingTab {
       type:"page",name:tr("Resource workspace","资源工作台"),
       desc:tr("Virtual organization and content-addressed attachment storage.","虚拟组织与内容寻址附件存储。"),
       items:this.workspaceGroups(),
+    },{
+      name:tr("Sync and backup","同步与备份"),desc:tr("Versioned backups, encrypted WebDAV synchronization and recovery.","版本备份、加密 WebDAV 同步及恢复。"),
+      render:setting=>{setting.addButton(b=>b.setButtonText(tr("Open","打开")).onClick(this.openSync));}
     }];
   }
 
@@ -311,7 +320,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {
           setting.addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
             .onClick(async () => {
-              await this.persist({ ...defaults, workspaceEnabled: this.readSettings().workspaceEnabled, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceToolbar:this.readSettings().workspaceToolbar, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, hideLinkExtension:this.readSettings().hideLinkExtension, format: { ...formatDefaults } });
+              await this.persist({ ...defaults, sync:this.readSettings().sync, workspaceEnabled: this.readSettings().workspaceEnabled, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceToolbar:this.readSettings().workspaceToolbar, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, hideLinkExtension:this.readSettings().hideLinkExtension, format: { ...formatDefaults } });
               this.refreshSettings();
             }));
         }),

@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import JSZip from "jszip";
 import { jsPDF } from "jspdf";
+import { createSyncServer } from "../sync-server/server.mjs";
+import { WebDavRepository } from "../src/sync-remote.ts";
+import { sha256,textBytes } from "../src/sync-model.ts";
 
 const executable = process.env.OBSIDIAN_TEST_EXECUTABLE;
 if (!executable) throw new Error("Set OBSIDIAN_TEST_EXECUTABLE to an installed Obsidian executable.");
@@ -41,7 +44,7 @@ async function reservePort() {
   await new Promise(resolve => server.close(resolve));
   return port;
 }
-let child, socket;
+let child, socket, syncServer;
 const logs = [];
 let count = 0;
 async function step(name, task) {
@@ -119,6 +122,10 @@ try {
   assert.equal(await ev("app.vault.adapter.getBasePath()"), vault, "must only test the disposable vault");
   await ev(`[...document.querySelectorAll("button")].find(b=>b.textContent==="Trust author and enable plugins")?.click()`);
   await waitFor(() => ev(`!!app.plugins.plugins["${id}"]`), "plugin load");
+  await step("Sync startup performs no backup enumeration or checkpoint initialization",async()=>{
+    const state=await ev(`(async()=>{const c=app.plugins.plugins["${id}"].syncController;return {lazy:c.engine.state===undefined,storage:await app.vault.adapter.exists(c.engine.storage.root),auto:c.settings.autoSync||c.settings.autoBackup};})()`);
+    assert.deepEqual(state,{lazy:true,storage:false,auto:false});
+  });
   const videoBytes=await ev(`(async()=>{const c=document.createElement("canvas");c.width=160;c.height=90;const g=c.getContext("2d");g.fillStyle="#2277dd";g.fillRect(0,0,160,90);const stream=c.captureStream(10);const recorder=new MediaRecorder(stream,{mimeType:"video/webm"}),chunks=[];recorder.ondataavailable=e=>chunks.push(e.data);const done=new Promise(r=>recorder.onstop=r);recorder.start();for(let i=0;i<4;i++){g.fillRect(i*10,0,10,10);await new Promise(r=>setTimeout(r,100));}recorder.stop();await done;stream.getTracks().forEach(t=>t.stop());return Array.from(new Uint8Array(await new Blob(chunks,{type:"video/webm"}).arrayBuffer()));})()`);
   await writeFile(join(vault,"preview.webm"),Buffer.from(videoBytes));
   await waitFor(()=>ev('!!app.vault.getFileByPath("preview.webm")'),"video fixture indexed");
@@ -1813,6 +1820,102 @@ try {
     await waitFor(()=>ev('!app.workspace.getLeavesOfType("compressed-document").length'),"native handling restored");
     await updateSettings({documentViewsEnabled:true});
   });
+  await step("Native backup and encrypted synchronization panel, file restore, and exact workspace index recovery",async()=>{
+    const p='app.plugins.plugins["compressed-obsidian"]',c=p+'.syncController';
+    // Isolated remote server, with no real account credentials or user data.
+    syncServer=createSyncServer({root:join(root,"sync-remote"),username:"host-test",password:"synthetic-password"});
+    await new Promise(r=>syncServer.listen(0,"127.0.0.1",r));
+    const url="http://127.0.0.1:"+syncServer.address().port+"/vault/test/";
+    await ev(`(async()=>{const p=${p};await p.updateSettings({...p.editorSettings,sync:{...p.editorSettings.sync,backupConfig:true,autoBackup:false,autoSync:false,url:${JSON.stringify(url)},username:"host-test",allowHttp:true}});await p.syncController.setCredentials("synthetic-password","synthetic encryption passphrase");await app.vault.create("Sync test.md","version one");await app.vault.create("Sync backlink.md","[[Sync test]]\\n\\n![[image.png]]");const store=p.workspaceController.store;const folder=store.createCollection("Backup identity","folder");store.addMembers(folder.id,[store.resourceFor(app.vault.getFileByPath("Sync test.md")).id]);await store.flush();window.__backupFolderId=folder.id;})()`);
+    const initial=await ev(`${c}.backup()`);
+    assert(initial.entries.some(e=>e.path==="vault/Sync test.md"));
+    assert(initial.entries.some(e=>e.path==="config/app.json"));
+    assert(initial.entries.every(e=>!e.path.includes("sync-store")&&!e.path.includes("workspace-mobile.json")));
+    await ev(`(async()=>{const p=${p};await app.vault.modify(app.vault.getFileByPath("Sync test.md"),"version two");p.workspaceController.store.updateCollection(window.__backupFolderId,{title:"Changed identity"});await p.workspaceController.store.flush();})()`);
+    assert.equal((await ev(`${c}.restore(${JSON.stringify(initial.id)},"vault/Sync test.md")`)).restored,1);
+    assert.equal(await readFile(join(vault,"Sync test.md"),"utf8"),"version one");
+    const restored=await ev(`${c}.restore(${JSON.stringify(initial.id)},"vault/Compressed Workspace/index.json")`);
+    assert.equal(restored.restored,1,JSON.stringify(restored));
+    assert.equal(await ev(`${p}.workspaceController.store.collections.get(window.__backupFolderId).title`),"Backup identity");
+    const zip=await ev(`(async()=>Array.from(new Uint8Array(await ${c}.exportData(${JSON.stringify(initial.id)}))))()`);
+    const archived=await JSZip.loadAsync(Uint8Array.from(zip));
+    assert.equal(await archived.file("vault/Sync test.md").async("string"),"version one");
+    await ev(`${c}.test()`);
+    const sync=await ev(`${c}.sync()`);
+    assert(sync.pushed>0&&sync.conflicts.length===0&&sync.errors.length===0,JSON.stringify(sync));
+    const encrypted=await readFile(join(root,"sync-remote","test","head.json"),"utf8");
+    assert(!encrypted.includes("Sync test.md")&&!encrypted.includes("version one"));
+    const again=await ev(`${c}.sync()`);
+    assert.equal(again.pushed,0);assert.equal(again.pulled,0);
+    const versions=await ev(`${c}.remoteHistory()`);
+    assert(versions.length>0);
+    // Real second protocol client, real native Obsidian backlinks.
+    const peer=new WebDavRepository(url,true,"host-test",{password:"synthetic-password",passphrase:"synthetic encryption passphrase"},async req=>{const r=await fetch(req.url,{method:req.method,headers:req.headers,body:req.body});return {status:r.status,headers:Object.fromEntries(r.headers),arrayBuffer:await r.arrayBuffer()};});
+    await peer.check();let head=await peer.head();
+    const initialEntry=head.entries.find(e=>e.path==="vault/Sync test.md");assert(initialEntry.id);
+    const replace=async(path,newPath,content)=>{
+      const old=head.entries.find(e=>e.path===path),data=textBytes(content),next={...old,path:newPath,hash:await sha256(data),size:data.byteLength};
+      await peer.putBlob(next,data,head.salt);head.entries=head.entries.filter(e=>e.path!==path);head.entries.push(next);
+      return next;
+    };
+    await replace("vault/Sync test.md","vault/Sync test.md","version three");
+    await peer.commit(head,head.entries);const received=await ev(`${c}.sync()`);assert.equal(received.pulled,1,JSON.stringify(received));
+    await waitFor(()=>ev('app.metadataCache.getFirstLinkpathDest("Sync test","Sync backlink.md")?.path==="Sync test.md"&&app.metadataCache.resolvedLinks["Sync backlink.md"]?.["Sync test.md"]>0'),"live backlink after update");
+    assert.equal(await readFile(join(vault,"Sync test.md"),"utf8"),"version three");
+    assert.equal(await ev('app.vault.getMarkdownFiles().filter(f=>f.basename==="Sync test").length'),1);
+    assert.equal(await ev('app.vault.getMarkdownFiles().filter(f=>f.path.includes("sync-store")).length'),0);
+    // Open original must defer BOTH paths, including linked-note edits.
+    head=await peer.head();
+    // Peer changes the actual workspace index as well. A distinct local
+    // organization edit must survive the remote path update.
+    const indexPath="vault/Compressed Workspace/index.json";
+    const indexBefore=head.entries.find(e=>e.path===indexPath);
+    const index=JSON.parse(new TextDecoder().decode(await peer.getBlob(indexBefore,head.salt)));
+    const record=index.resources.find(r=>r.id===initialEntry.id);assert(record);
+    record.path="Sync moved.md";record.updated+=1;
+    await replace(indexPath,indexPath,JSON.stringify(index,null,2)+"\n");
+    await ev(`(async()=>{const store=${p}.workspaceController.store;store.createCollection("Independent local edit","folder");await store.flush();})()`);
+
+    await replace("vault/Sync test.md","vault/Sync moved.md","version four");
+    await replace("vault/Sync backlink.md","vault/Sync backlink.md","[[Sync moved]]\n\n![[image.png]]");
+    await peer.commit(head,head.entries);
+    await open("Sync test.md");const deferred=await ev(`${c}.sync()`);
+    assert(deferred.deferred.includes("vault/Sync test.md")&&deferred.deferred.includes("vault/Sync moved.md"),JSON.stringify(deferred));
+    assert(await ev('!!app.vault.getFileByPath("Sync test.md")&&!app.vault.getFileByPath("Sync moved.md")'));
+    assert.equal(await readFile(join(vault,"Sync backlink.md"),"utf8"),"[[Sync test]]\n\n![[image.png]]");
+    // Close original and use native rename; no conflict copy enters cache.
+    await ev('app.workspace.iterateAllLeaves(l=>{if(l.getViewState()?.state?.file==="Sync test.md")l.detach()});app.vault.setConfig("alwaysUpdateLinks",true)');
+    const moved=await ev(`${c}.sync()`);assert.equal(moved.deferred.length,0,JSON.stringify(moved));assert.equal(moved.errors.length,0,JSON.stringify(moved));
+    await waitFor(()=>ev('!!app.vault.getFileByPath("Sync moved.md")&&!app.vault.getFileByPath("Sync test.md")&&app.metadataCache.getFirstLinkpathDest("Sync moved","Sync backlink.md")?.path==="Sync moved.md"&&app.metadataCache.resolvedLinks["Sync backlink.md"]?.["Sync moved.md"]>0'),"native rename and backlink resolution");
+    assert.equal(await readFile(join(vault,"Sync moved.md"),"utf8"),"version four");
+    assert.equal(await ev(`${p}.workspaceController.store.resourceAt("Sync moved.md").id`),initialEntry.id);
+    assert(await ev(`(()=>{const store=${p}.workspaceController.store,r=store.resourceAt("Sync moved.md");return store.references(r.id).some(x=>x.path==="Sync backlink.md")})()`));
+    assert(await ev(`(()=>{const store=${p}.workspaceController.store;return [...store.collections.values()].some(c=>c.title==="Independent local edit")&&store.resources.get(${JSON.stringify(initialEntry.id)})?.path==="Sync moved.md";})()`),"independent workspace change and canonical resource path retained");
+    // Historical restore of old name must modify live canonical file.
+    const recovery=await ev(`${c}.restore(${JSON.stringify(initial.id)},"vault/Sync test.md")`);
+    assert.equal(recovery.restored,1,JSON.stringify(recovery));
+    assert.equal(await readFile(join(vault,"Sync moved.md"),"utf8"),"version one");
+    assert(await ev('!app.vault.getFileByPath("Sync test.md")&&app.metadataCache.getFirstLinkpathDest("Sync moved","Sync backlink.md")?.path==="Sync moved.md"'));
+    const imported=await ev(`(async()=>{const bytes=await ${c}.exportData(${JSON.stringify(initial.id)});return ${c}.importData(bytes)})()`);
+    assert.deepEqual(imported.entries,initial.entries);
+    await ev(`${c}.verify(${JSON.stringify(imported.id)})`);
+
+    // Native settings and commands are available on the phone viewport.
+    await command("sync-backup");await waitFor(()=>ev('!!document.querySelector(".compressed-sync-panel")'),"sync panel opens");
+    await waitFor(()=>ev(`!${c}.busy`),"history read");
+    assert(await ev('document.querySelector(".compressed-sync-panel").textContent.includes("WebDAV")'));
+    assert(await ev('document.querySelectorAll(".compressed-sync-panel input[type=password]").length===2'));
+    const bounds=await ev(`(()=>{const e=document.querySelector(".compressed-sync-panel"),r=e.getBoundingClientRect();return {w:e.clientWidth,scroll:e.scrollWidth,left:r.left,right:r.right}})()`);
+    assert(bounds.scroll<=bounds.w+2&&bounds.left>=-1&&bounds.right<=await ev("innerWidth")+1,JSON.stringify(bounds));
+    await ev('document.querySelector(".compressed-sync-panel").closest(".modal").querySelector(".modal-close-button,.modal-header-button")?.click()');
+    await waitFor(()=>ev('!document.querySelector(".compressed-sync-panel")'),"sync panel closed");
+    // Reload the plugin and prove even a populated cache is not read until
+    // an explicit job. Enable automatic scheduling, then disable within grace.
+    await ev(`(async()=>{const p=${p};await p.updateSettings({...p.editorSettings,sync:{...p.editorSettings.sync,autoBackup:true}});await app.plugins.disablePlugin("compressed-obsidian");await app.plugins.enablePlugin("compressed-obsidian");})()`);
+    assert(await ev(`${c}.engine.state===undefined&&${c}.graceUntil>Date.now()`),"warm restart remains lazy inside grace interval");
+    await ev(`(async()=>{const p=${p};await p.updateSettings({...p.editorSettings,sync:{...p.editorSettings.sync,autoBackup:false,autoSync:false}});})()`);
+    await new Promise(r=>syncServer.close(()=>r()));syncServer=undefined;
+  });
   await step("Large vault list is virtualized and metadata recovery is non-destructive",async()=>{
     const folder=join(vault,"Perf");await mkdir(folder,{recursive:true});
     const t=performance.now();
@@ -1845,6 +1948,7 @@ try {
   process.exitCode = 1;
 } finally {
   socket?.close();
+  if(syncServer)await new Promise(r=>{syncServer.closeAllConnections();syncServer.close(()=>r());});
   if (child?.pid) {
     try { process.kill(-child.pid, "SIGTERM"); } catch { /* Already exited */ }
     await delay(500);

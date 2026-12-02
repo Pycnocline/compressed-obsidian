@@ -44,6 +44,7 @@ export class WorkspaceStore extends Component {
   private writes = Promise.resolve();
   private disposed = false;
   private blocked = false;
+  private replacingIndex=false;
   private clock = 0;
   private generation=0;
   private indexReady=false;
@@ -198,12 +199,44 @@ export class WorkspaceStore extends Component {
     }
   }
   private async reloadIndex(){
-    if(this.disposed)return;
+    if(this.disposed||this.replacingIndex)return;
     try{
       const file=this.app.vault.getFileByPath(INDEX_PATH);if(!file)return;
       const disk=readIndex(await this.app.vault.read(file));
+      if(this.replacingIndex||this.disposed)return;
       this.applyIndex(disk);this.blocked=false;this.indexReady=true;this.changed();
     }catch(error){this.blocked=true;this.report(error);this.changed();}
+  }
+  /** Apply a verified historical index as an exact replacement, not LWW
+   * merge with old in-memory records. Guard against unsaved local changes. */
+  async replaceIndexFromBackup(raw:string,expected?:string):Promise<boolean>{
+    const restored=readIndex(raw);
+    await this.flush();await this.writes;
+    if(this.disposed||this.replacingIndex||this.pendingResources.size||this.pendingCollections.size||this.pendingScopes.size)return false;
+    const previousBlocked=this.blocked;
+    this.replacingIndex=true;this.blocked=true;
+    let committed=false;
+    try{
+      const file=this.app.vault.getFileByPath(INDEX_PATH);
+      if(file){
+        if(expected===undefined)return false;
+        await this.app.vault.process(file,current=>{if(current!==expected)throw Error("Workspace changed during restore");return raw;});
+      }else{
+        if(expected!==undefined)return false;
+        await this.ensureFolder(WORKSPACE_ROOT);
+        await this.app.vault.create(INDEX_PATH,raw);
+      }
+      committed=true;
+      // Clear data derived from the old metadata before indexing again.
+      this.refScan++;this.refReady=false;this.records.clear();this.collections.clear();this.scopes.clear();
+      this.resources.clear();this.paths.clear();this.hashes.clear();this.derivedChildren.clear();this.refs.clear();this.parents.clear();
+      this.summaries.clear();this.shortcutReferenceReads.clear();this.recentIds=[];
+      this.applyIndex(restored);this.reindex();this.indexReady=true;
+      this.blocked=false;this.changed();void this.scanReferences();return true;
+    }finally{
+      this.replacingIndex=false;
+      if(!committed)this.blocked=previousBlocked;
+    }
   }
   private requireWritable(){if(this.blocked)throw Error(tr("Workspace index is invalid or missing. Restore it before changing organization.","工作台索引无效或丢失，请先恢复索引。"));}
   private indexFile(file:TFile):Resource{
@@ -245,6 +278,7 @@ export class WorkspaceStore extends Component {
 
   fileFor(id:string):TFile|null{const r=this.resources.get(id);return r?.available?this.app.vault.getFileByPath(r.path):null;}
   private saveResource(r:ResourceRecord){
+    if(this.replacingIndex)return;
     const record:ResourceRecord={id:r.id,path:r.path,title:r.title,names:r.names,derivedFrom:r.derivedFrom,hash:r.hash,icon:r.icon,color:r.color,backgroundColor:r.backgroundColor,hidden:r.hidden,updated:r.updated,deleted:r.deleted,archived:r.archived};
     this.records.set(record.id,record);this.pendingResources.set(record.id,record);this.queueWrite();
   }
