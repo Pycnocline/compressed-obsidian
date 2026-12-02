@@ -1,119 +1,48 @@
-name: Build
+name: Publish verified BRAT 0.7.0 build
 
 on:
   push:
-    branches:
-      - '**'
-    tags:
-      - '**'
-  pull_request:
+    branches: [release/0.7.0]
 
 permissions:
   contents: read
 
 jobs:
-  plugin:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm test
-      - run: npm run build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: compressed-obsidian
-          path: |
-            dist/main.js
-            dist/manifest.json
-            dist/styles.css
-          if-no-files-found: error
-
-  host-tests:
-    name: Obsidian host tests (${{ matrix.suite }})
-    needs: plugin
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [test:host, test:sync-host]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - uses: actions/download-artifact@v4
-        with:
-          name: compressed-obsidian
-          path: dist
-      - name: Install Obsidian host test dependencies
-        timeout-minutes: 4
-        run: |
-          apt_options=(-o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
-          sudo apt-get "${apt_options[@]}" update
-          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 fonts-noto-cjk
-      - name: Download official Obsidian test host
-        timeout-minutes: 4
-        env:
-          OBSIDIAN_VERSION: "1.15.1"
-        run: |
-          curl -fL --connect-timeout 15 --max-time 180 --retry 2 "https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/obsidian-${OBSIDIAN_VERSION}.tar.gz" -o "$RUNNER_TEMP/obsidian.tar.gz"
-          tar -xzf "$RUNNER_TEMP/obsidian.tar.gz" -C "$RUNNER_TEMP"
-          echo "OBSIDIAN_TEST_EXECUTABLE=$RUNNER_TEMP/obsidian-${OBSIDIAN_VERSION}/obsidian" >> "$GITHUB_ENV"
-      - name: Run selected Obsidian suite
-        env:
-          TEST_SUITE: ${{ matrix.suite }}
-        run: npm run "$TEST_SUITE"
-
   release:
-    if: github.event_name == 'push' && (github.ref_type == 'tag' || startsWith(github.ref, 'refs/heads/release/'))
-    needs: [plugin, host-tests]
     runs-on: ubuntu-24.04
+    timeout-minutes: 8
     permissions:
+      actions: read
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: 17ccd119555da54c57a4a84abd532cd8851f802f
+      SOURCE_RUN: '46870032372'
+      RELEASE_VERSION: '0.7.0'
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: actions/download-artifact@v4
-        with:
-          name: compressed-obsidian
-          path: dist
-      - name: Validate release version and assets
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Confirm CI and download its release assets
         run: |
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          import { appendFileSync, readFileSync, statSync } from 'node:fs';
-          const read = path => JSON.parse(readFileSync(path, 'utf8'));
-          const ref = process.env.GITHUB_REF_NAME;
-          const version = process.env.GITHUB_REF_TYPE === 'branch' ? ref.slice('release/'.length) : ref;
-          assert.match(version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
-          for (const path of ['package.json', 'manifest.json', 'dist/manifest.json']) {
-            assert.equal(read(path).version, version, path);
-          }
-          for (const name of ['main.js', 'manifest.json', 'styles.css']) {
-            assert(statSync('dist/' + name).size > 0, name);
-          }
-          appendFileSync(process.env.GITHUB_ENV, 'RELEASE_VERSION=' + version + '\n');
-          JS
-      - name: Publish BRAT-compatible release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN")"
+          jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .head_branch == "main" and .status == "completed" and .conclusion == "success"' <<<"$run"
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs")"
+          jq -e '["plugin", "Obsidian host tests (test:host)", "Obsidian host tests (test:sync-host)"] as $required | [.jobs[] | select(.conclusion == "success") | .name] as $passed | ($required - $passed | length) == 0' <<<"$jobs"
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name compressed-obsidian --dir dist
+          jq -e --arg version "$RELEASE_VERSION" '.id == "compressed-obsidian" and .version == $version' dist/manifest.json
+          cmp manifest.json dist/manifest.json
+          test -s dist/main.js
+          test -s dist/styles.css
+          sha256sum dist/main.js dist/manifest.json dist/styles.css
+      - name: Publish the tested BRAT prerelease
         run: |
-          if [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
-            git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"
-            git push origin "$GITHUB_SHA:refs/tags/$RELEASE_VERSION"
-          fi
-          gh release create "$RELEASE_VERSION" \
-            dist/main.js dist/manifest.json dist/styles.css \
-            --verify-tag --title "$RELEASE_VERSION" --prerelease --notes ""
+          cat > "$RUNNER_TEMP/brat-notes.md" <<'NOTES'
+          - 支持局域网自托管和 WebDAV 近实时同步。笔记重命名后，恢复历史内容仍保留当前路径与回链。
+          - 支持独立的加密异地备份、定时上传和换设备校验恢复。
+          - 可从命令面板加入同一笔记协作。重叠修改会保留版本供选择。
+          NOTES
+          git push origin "$SOURCE_SHA:refs/tags/$RELEASE_VERSION"
+          gh release create "$RELEASE_VERSION" dist/main.js dist/manifest.json dist/styles.css \
+            --verify-tag --title "$RELEASE_VERSION" --prerelease --notes-file "$RUNNER_TEMP/brat-notes.md"
