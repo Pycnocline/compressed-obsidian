@@ -45,7 +45,7 @@ function rtfText(text: string): string {
 
 export async function rtfNote(article: HTMLElement, assets: ExportAsset[]): Promise<string> {
   const links = new Map(assets.map(asset => [asset.url, asset]));
-  const output: string[] = ["{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Arial;}}\\uc1\\fs22 "];
+  const output: string[] = ["{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Arial;}{\\f1 Consolas;}}{\\stylesheet{\\s0 Normal;}{\\s1\\b\\fs48 Title;}{\\s2\\b\\fs36\\outlinelevel0 Heading 1;}{\\s3\\b\\fs30\\outlinelevel1 Heading 2;}{\\s4\\b\\fs26\\outlinelevel2 Heading 3;}}\\uc1\\paperw11906\\paperh16838\\margl1134\\margr1134\\margt1134\\margb1134\\fs22 "];
   const write = async (node: Node): Promise<void> => {
     if (node.nodeType === 3) { output.push(rtfText(node.textContent ?? "")); return; }
     if (node.nodeType !== 1) return;
@@ -69,7 +69,10 @@ export async function rtfNote(article: HTMLElement, assets: ExportAsset[]): Prom
       return;
     }
     let style = /^(b|strong)$/.test(name) ? "\\b" : /^(i|em)$/.test(name) ? "\\i" : "";
-    if (/^h[1-6]$/.test(name)) style = "\\b\\fs" + (36 - Number(name.slice(1)) * 2);
+    if(element.dataset.documentTitle==="true")style="\\s1\\b\\fs48\\sa320";
+    else if (/^h[1-6]$/.test(name)) style = "\\s"+Math.min(4,Number(name.slice(1))+1)+"\\b\\fs"+Math.max(22,38-Number(name.slice(1))*2)+"\\sb240\\sa120";
+    if(name==="pre"||name==="code")style+="\\f1\\fs19";
+    if(name==="u")style+="\\ul";if(name==="s"||name==="del")style+="\\strike";
     if (style) output.push("{", style, " ");
     if (name === "li") output.push("\\bullet ");
     for (const child of node.childNodes) await write(child);

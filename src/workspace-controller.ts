@@ -133,7 +133,7 @@ export class WorkspaceController extends Component {
     const apply=()=>{const text=this.desired(view);if(text&&element.textContent!==text)element.textContent=text;};
     const rename=()=>{
       if(!view.file)return;const resource=this.store.resourceFor(view.file);
-      new TextPrompt(this.app,tr("Resource name","资源名称"),resource.title||view.file.basename,name=>this.store.renameResource(resource.id,name)).open();
+      new TextPrompt(this.app,tr("Resource name","资源名称"),resource.title||view.file.basename,name=>this.store.renameResource(resource.id,name),false,"editor").open();
     };
     const down=(event:Event)=>{event.preventDefault();event.stopImmediatePropagation();};
     const click=(event:MouseEvent)=>{down(event);rename();};

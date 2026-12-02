@@ -250,27 +250,50 @@ try {
     assert(await ev(`(()=>{const s=document.querySelector(".workspace-leaf.mod-active .compressed-note-scroll"),p=[...s.querySelectorAll(".compressed-note-content p")].at(-1),r=p.getBoundingClientRect(),b=s.getBoundingClientRect();return p.textContent.includes("Last scroll marker")&&r.bottom<=b.bottom+1&&r.top>=b.top})()`),"last paragraph visible at end");
     await open("Short.md"); await checkShort(); await open(original);
   };
-  const exportFile = async (name, format) => {
+  const sharePrepared = async () => {
+    await ev(`(()=>{window.__cwShared=null;Object.defineProperty(navigator,"canShare",{configurable:true,value:data=>!!data.files?.length});Object.defineProperty(navigator,"share",{configurable:true,value:async data=>{window.__cwShared=await Promise.all(data.files.map(async f=>({name:f.name,type:f.type,bytes:Array.from(new Uint8Array(await f.arrayBuffer()))})));}});})()`);
+    await waitFor(()=>ev('[...document.querySelectorAll(".cw-export-panel button")].some(b=>b.textContent==="Share files")'),"share action");
+    await ev('[...document.querySelectorAll(".cw-export-panel button")].find(b=>b.textContent==="Share files").click()');
+    const result=await waitFor(()=>ev("window.__cwShared"),"captured share file");
+    await waitFor(()=>ev('!document.querySelector(".cw-export-panel")'),"export page closed");
+    await ev('delete navigator.share;delete navigator.canShare;delete window.__cwShared');
+    return result.map(f=>({...f,bytes:Buffer.from(f.bytes)}));
+  };
+  const prepareExport = async (format) => {
+    // Install the test-only Web Share receiver before preparation so capability
+    // detection sees it. The native OS share sheet is not emulated.
+    await ev(`(()=>{window.__cwShared=null;Object.defineProperty(navigator,"canShare",{configurable:true,value:data=>!!data.files?.length});Object.defineProperty(navigator,"share",{configurable:true,value:async data=>{window.__cwShared=await Promise.all(data.files.map(async f=>({name:f.name,type:f.type,bytes:Array.from(new Uint8Array(await f.arrayBuffer()))})));}});})()`);
     await command("export-note");
-    await waitFor(() => ev('!!document.querySelector(".modal select")'), "export dialog");
-    await ev(`(()=>{const modal=document.querySelector(".modal");const select=modal.querySelector("select");select.value=${JSON.stringify(format)};select.dispatchEvent(new Event("change",{bubbles:true}));[...modal.querySelectorAll("button")].find(b=>b.textContent==="Export").click();})()`);
-    const output = await waitFor(async () => {
-      const directories = await readdir(join(vault, "Exports")).catch(() => []);
-      for (const dir of directories.filter(dir => dir === name || dir.startsWith(name + " ("))) {
-        const path = join(vault, "Exports", dir, name + "." + format);
-        try { const bytes = await readFile(path); if (bytes.length) return { bytes, dir }; } catch { /* export is still writing */ }
-      }
-      const error = await ev('[...document.querySelectorAll(".notice")].find(n=>n.textContent.includes("Could not export"))?.textContent');
-      if (error) throw new Error(error);
-      return false;
-    }, "export " + format, 30000);
-    await waitFor(() => ev('!document.querySelector(".modal select")'), "export dialog close");
-    const { bytes, dir } = output;
+    await waitFor(() => ev('!!document.querySelector(".cw-export-panel select")'), "export page");
+    assert(await ev('!document.querySelector(".modal-container .cw-export-panel")'));
+    await ev(`(()=>{const panel=document.querySelector(".cw-export-panel");const select=panel.querySelector("select");select.value=${JSON.stringify(format)};select.dispatchEvent(new Event("change",{bubbles:true}));[...panel.querySelectorAll("button")].find(b=>b.textContent==="Prepare export").click();})()`);
+    await waitFor(()=>ev('!!document.querySelector(".cw-export-files")'),"prepared "+format,30000);
+    return sharePrepared();
+  };
+  const exported=new Map();
+  const exportFile = async (name, format) => {
+    const [file]=await prepareExport(format);
+    assert(file&&file.bytes.length>0);
+    let bytes=file.bytes;
+    assert.equal(file.name,name+"."+(format==="md"?"zip":format));
+    assert(!(await readdir(vault)).includes("Exports"),"export must not create a vault folder");
+    if(format==="md"){
+      const zip=await JSZip.loadAsync(bytes,{checkCRC32:true});
+      const md=await zip.file(name+".md").async("string");
+      assert(md.includes("Heading")&&md.includes("attachments/"));
+      const asset=Object.keys(zip.files).find(n=>n.startsWith("attachments/")&&n.endsWith(".png"));
+      assert(Buffer.from(await zip.file(asset).async("uint8array")).equals(image));
+      return;
+    }
     if (["docx", "epub", "zip"].includes(format)) {
       const zip = await JSZip.loadAsync(bytes, { checkCRC32: true });
       if (format === "docx") {
         const xml = await zip.file("word/document.xml")?.async("string");
+        const styles=await zip.file("word/styles.xml").async("string");
         assert(xml?.includes("Heading"), "Word body");
+        assert(/<w:pStyle w:val="Title"\s*\/>/.test(xml),"semantic Title style");
+        assert(/<w:pStyle w:val="Heading1"\s*\/>/.test(xml),"semantic Heading1 style");
+        assert(styles.includes('w:styleId="Title"'),"Title style defined");
         assert(Object.keys(zip.files).some(path => path.startsWith("word/media/")), "Word embedded image");
       } else if (format === "epub") {
         assert.equal(await zip.file("mimetype")?.async("string"), "application/epub+zip");
@@ -287,13 +310,9 @@ try {
       assert(bytes.toString().startsWith("{\\rtf1") && bytes.toString().includes("Heading"));
     } else {
       assert(bytes.toString().includes("Heading"));
-      if (format === "html" || format === "md") assert(bytes.toString().includes("attachments/"), "portable attachment link");
+      if (format === "html") assert(bytes.toString().includes("data:image/png;base64,"), "HTML embeds its attachments");
     }
-    if (format !== "zip" && format !== "epub") {
-      const names = await readdir(join(vault, "Exports", dir, "attachments"));
-      assert.equal(names.length, 1);
-      assert((await readFile(join(vault, "Exports", dir, "attachments", names[0]))).equals(image));
-    }
+    if(name==="Note-0")exported.set(format,bytes);
   };
   assert.equal(await ev('app.plugins.plugins["compressed-obsidian"].editorSettings.mobileToolbarPosition'), "keyboard");
   const storeExpr='app.plugins.plugins["compressed-obsidian"].workspaceController.store';
@@ -422,35 +441,34 @@ try {
       await open("Insert-"+index+".md");
       assert(await select("Cursor",true));await delay(100);
       await tapToolbar("Insert image",profile);
-      await waitFor(()=>ev('!!document.querySelector(".modal .setting-item-name") && document.querySelector(".modal").textContent.includes("From vault")'),"native image modal");
-      assert(await ev('document.querySelector(".modal input[type=file]").accept==="image/*"'));
-      await ev(`[...document.querySelectorAll(".modal button")].find(b=>b.textContent==="Choose").click()`);
-      await waitFor(()=>ev('!!document.querySelector(".prompt input")'),"vault image picker");
-      await ev(`(()=>{const i=document.querySelector(".prompt input");i.value="image.png";i.dispatchEvent(new Event("input",{bubbles:true}))})()`);
-      await waitFor(()=>ev('!![...document.querySelectorAll(".suggestion-item")].find(e=>e.textContent.includes("image.png"))'),"image suggestion");
-      await ev(`[...document.querySelectorAll(".suggestion-item")].find(e=>e.textContent.includes("image.png")).click()`);
+      await waitFor(()=>ev('!!document.querySelector(".cw-action-page .cw-picker-search")'),"native image modal");
+      assert(await ev('document.querySelector(".cw-action-page input[type=file]").accept==="image/*"'));
+      await waitFor(()=>ev('!!document.querySelector(".cw-action-page .cw-picker-search")'),"vault image picker");
+      await ev(`(()=>{const i=document.querySelector(".cw-action-page .cw-picker-search");i.value="image.png";i.dispatchEvent(new Event("input",{bubbles:true}))})()`);
+      await waitFor(()=>ev('!![...document.querySelectorAll(".cw-action-page .cw-picker-item")].find(e=>e.textContent.includes("image.png"))'),"image suggestion");
+      await ev(`[...document.querySelectorAll(".cw-action-page .cw-picker-item")].find(e=>e.textContent.includes("image.png")).click()`);
       await waitFor(async()=> (await value()).includes("Cursor![[image.png]] before text"),"vault image inserted at original cursor");
       assert(await select("End marker",true));await delay(100);
       await tapToolbar("Insert attachment",profile);
-      await waitFor(()=>ev('!!document.querySelector(".modal input[type=file]")'),"native attachment modal");
+      await waitFor(()=>ev('!!document.querySelector(".cw-action-page input[type=file]")'),"native attachment modal");
       const fileName="import-"+index+".txt";
-      await ev(`(()=>{const input=document.querySelector(".modal input[type=file]"),dt=new DataTransfer();dt.items.add(new File(["test bytes"],${JSON.stringify(fileName)},{type:"text/plain"}));input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true}))})()`);
+      await ev(`(()=>{const input=document.querySelector(".cw-action-page input[type=file]"),dt=new DataTransfer();dt.items.add(new File(["test bytes"],${JSON.stringify(fileName)},{type:"text/plain"}));input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true}))})()`);
       await waitFor(async()=> {const v=await value();return /End marker!\[\[/.test(v)&&v.includes(fileName+"]]");},"imported attachment inserted at original cursor");
       const imported=await ev(`app.vault.getFiles().find(f=>f.name===${JSON.stringify(fileName)})?.path`);
       assert.equal(imported,"Attachments/"+fileName);
       assert.equal(await readFile(join(vault,imported),"utf8"),"test bytes");
       assert(await select("End marker",true));await delay(100);
       await tapToolbar("Insert image",profile);
-      await waitFor(()=>ev('!!document.querySelector(".modal input[type=file]")'),"image import modal");
+      await waitFor(()=>ev('!!document.querySelector(".cw-action-page input[type=file]")'),"image import modal");
       const imageName="photo-"+index+".png";
-      await ev(`(()=>{const input=document.querySelector(".modal input[type=file]"),dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(atob(${JSON.stringify(image.toString("base64"))}),c=>c.charCodeAt(0))],${JSON.stringify(imageName)},{type:"image/png"}));input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true}))})()`);
+      await ev(`(()=>{const input=document.querySelector(".cw-action-page input[type=file]"),dt=new DataTransfer();dt.items.add(new File([Uint8Array.from(atob(${JSON.stringify(image.toString("base64"))}),c=>c.charCodeAt(0))],${JSON.stringify(imageName)},{type:"image/png"}));input.files=dt.files;input.dispatchEvent(new Event("change",{bubbles:true}))})()`);
       await waitFor(async()=> (await value()).includes(imageName+"]]"),"imported image link");
       const savedImage=await readFile(join(vault,"Attachments",imageName));
       assert(savedImage.equals(image),"imported image bytes preserved");
       assert(await select("before text"));await delay(100);
       await tapToolbar("Insert link",profile);
-      await waitFor(()=>ev('!!document.querySelector(".modal input[type=url]")'),"native link modal");
-      await ev(`(()=>{const i=document.querySelector(".modal input[type=url]");i.value="https://example.com";i.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".modal button")].find(b=>b.textContent==="Insert").click()})()`);
+      await waitFor(()=>ev('!!document.querySelector(".cw-action-page input[type=url]")'),"native link modal");
+      await ev(`(()=>{const i=document.querySelector(".cw-action-page input[type=url]");i.value="https://example.com";i.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Insert").click()})()`);
       await waitFor(async()=> (await value()).includes("[before text](https://example.com)"),"native link replaces selection");
       await updateSettings({mobileToolbarPosition:"header"});
       await open(name+".md");
@@ -625,6 +643,15 @@ try {
         await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(selector)})`),"render "+mode);
       }
       await changeSelect("Display mode","list");
+      const geometry=await ev(`(()=>{const root=document.querySelector(".cw-workspace"),tools=root.querySelector(".cw-list-tools"),search=root.querySelector(".cw-search"),controls=[...tools.children].map(e=>e.getBoundingClientRect().toJSON());return {controls,tool:tools.getBoundingClientRect().toJSON(),search:search.getBoundingClientRect().toJSON(),tile:getComputedStyle(root.querySelector(".cw-resource-title")).backgroundColor}})()`);
+      assert(geometry.controls.every(c=>c.width>0&&c.left>=geometry.tool.left-1&&c.right<=geometry.tool.right+1&&Math.abs(c.top-geometry.controls[0].top)<=2),"single filter row "+JSON.stringify(geometry));
+      assert(geometry.search.bottom<=geometry.tool.top+1,"search and filters form two rows");
+      const rowStyle=await ev('(()=>{const b=document.querySelector(".cw-resource-open"),s=getComputedStyle(b);return {background:s.backgroundColor,radius:s.borderTopLeftRadius,shadow:s.boxShadow}})()');
+      assert(rowStyle.background==="rgba(0, 0, 0, 0)"&&parseFloat(rowStyle.radius)<=7&&rowStyle.shadow==="none",JSON.stringify(rowStyle));
+      if(process.env.CW_CAPTURE&&profile.phone){
+        await ev('document.body.classList.add("theme-dark");document.body.classList.remove("theme-light")');
+        const shot=await send("Page.captureScreenshot",{format:"png"});await writeFile(process.env.CW_CAPTURE+"-"+profile.width+".png",Buffer.from(shot.data,"base64"));
+      }
       await changeSelect("Sort resources","manual");
       await changeSelect("Group resources","type");
       await changeSelect("Filter type","note");
@@ -638,8 +665,8 @@ try {
       await open(fixture.note);
       await waitFor(()=>ev(`document.querySelector(".workspace-leaf.mod-active .inline-title")?.textContent===${JSON.stringify("Flight manual "+i)}`),"UUID hidden in inline title");
       await clickElement(".workspace-leaf.mod-active .inline-title",profile);
-      await waitFor(()=>ev('!![...document.querySelectorAll(".modal input")].find(e=>e.getAttribute("aria-label")==="Resource name")'),"logical title edit dialog");
-      await ev(`(()=>{const e=document.querySelector(".modal input[aria-label='Resource name']");e.value=${JSON.stringify("Renamed manual "+i)};e.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".modal button")].find(b=>b.textContent==="Apply").click();})()`);
+      await waitFor(()=>ev('!![...document.querySelectorAll(".cw-action-page input")].find(e=>e.getAttribute("aria-label")==="Resource name")'),"logical title edit dialog");
+      await ev(`(()=>{const e=document.querySelector(".cw-action-page input[aria-label='Resource name']");e.value=${JSON.stringify("Renamed manual "+i)};e.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Apply").click();})()`);
       await waitFor(()=>ev(`app.workspace.getActiveFile()?.path===${JSON.stringify(fixture.note)}&&app.workspace.activeLeaf.view.getDisplayText()===${JSON.stringify("Renamed manual "+i)}`),"logical rename without physical move");
       await assertMode("preview",false,false);
       await waitFor(()=>ev(`app.workspace.activeLeaf.view.getDisplayText()===${JSON.stringify("Renamed manual "+i)}`),"reading mode display title");
@@ -689,8 +716,8 @@ try {
     await clickElement('.cw-list-heading button[aria-label="Add resource"]',profiles[3]);
     await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="New note")'),"new note menu");
     await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="New note").closest(".menu-item").click()');
-    await waitFor(()=>ev('!![...document.querySelectorAll(".modal input")].find(e=>e.getAttribute("aria-label")==="New note")'),"note name dialog");
-    await ev(`(()=>{const e=[...document.querySelectorAll(".modal input")].find(e=>e.getAttribute("aria-label")==="New note");e.value="UI note";e.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".modal button")].find(b=>b.textContent==="Apply").click();})()`);
+    await waitFor(()=>ev('!![...document.querySelectorAll(".cw-action-page input")].find(e=>e.getAttribute("aria-label")==="New note")'),"note name dialog");
+    await ev(`(()=>{const e=[...document.querySelectorAll(".cw-action-page input")].find(e=>e.getAttribute("aria-label")==="New note");e.value="UI note";e.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Apply").click();})()`);
     await waitFor(()=>ev('app.workspace.getActiveFile()?.path.startsWith("Compressed Workspace/notes/")&&app.workspace.activeLeaf?.view.getDisplayText()==="UI note"'),"note opened from UI");
     const id=await workspaceCall('return store.all.find(r=>r.title==="UI note").id;');
     const project=await workspaceCall('return store.listCollections().find(c=>c.title==="UI project");');
@@ -716,14 +743,18 @@ try {
     await workspaceCall(`store.captureSession("collection:"+${JSON.stringify(f.project)});await store.flush();return true;`);
     assert(await workspaceCall(`return !!store.view("collection:"+${JSON.stringify(f.project)}).sessionStates[${JSON.stringify(f.id)}];`));
   });
-  await step("Workspace logical title is used by exported files",async()=>{
+  await step("Workspace logical title and explicit derived resource export",async()=>{
     const f=fixtures[0];await open(f.note);
     await command("export-note");
-    await waitFor(()=>ev('!!document.querySelector(".modal") && document.querySelector(".modal").textContent.includes("Renamed manual 0")'),"export dialog logical title");
-    // The existing export regression validates content; here ensure no UUID in the output filename.
-    await ev(`(()=>{const m=document.querySelector(".modal");const select=m.querySelector("select");select.value="md";select.dispatchEvent(new Event("change",{bubbles:true}));const b=[...m.querySelectorAll("button")].find(e=>e.textContent==="Export");if(b)b.click();})()`);
-    await waitFor(async()=>{try{return (await readdir(join(vault,"Exports","Renamed manual 0"))).includes("Renamed manual 0.md");}catch{return false;}},"logical export filename");
-    await waitFor(()=>ev('!document.querySelector(".modal")'),"export dialog closed");
+    await waitFor(()=>ev('!!document.querySelector(".cw-export-panel") && document.querySelector(".cw-export-panel").textContent.includes("Renamed manual 0")'),"export page logical title");
+    await ev(`(()=>{const m=document.querySelector(".cw-export-panel");const select=m.querySelector("select");select.value="docx";select.dispatchEvent(new Event("change",{bubbles:true}));[...m.querySelectorAll("button")].find(b=>b.textContent==="Prepare export").click();})()`);
+    await waitFor(()=>ev('document.querySelector(".cw-export-files")?.textContent.includes("Renamed manual 0.docx")'),"logical export filename");
+    assert(!(await readdir(vault)).includes("Exports"));
+    await ev('[...document.querySelectorAll(".cw-export-panel button")].find(b=>b.textContent==="Save resources").click()');
+    const derived=await waitFor(()=>workspaceCall(`return store.all.find(r=>r.title==="Renamed manual 0.docx"&&r.derivedFrom?.includes(${JSON.stringify(f.id)}));`),"saved derived resource");
+    assert(derived.path.startsWith("Compressed Workspace/assets/"));
+    assert(await workspaceCall(`return store.children(${JSON.stringify(f.id)}).some(r=>r.id===${JSON.stringify(derived.id)});`));
+    await waitFor(()=>ev('!document.querySelector(".cw-export-panel")'),"export page closed");
   });
   await step("Workspace restart persistence, reference removal and stable legacy rename",async()=>{
     const f=fixtures.at(-1);
@@ -759,6 +790,108 @@ try {
     assert.equal(await readFile(join(vault,next.path),"utf8"),"workspace unique data 0");
   });
 
+  await step("Organization appearance, shortcuts and view preferences persist",async()=>{
+    const f=fixtures[0];await navTo(f.project);
+    await ev('[...document.querySelectorAll(".cw-list-heading button")].find(b=>b.getAttribute("aria-label")==="Folder options").click()');
+    await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Icon and color")'),"appearance menu");
+    await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Icon and color").closest(".menu-item").click()');
+    await waitFor(()=>ev('!!document.querySelector(".cw-icon-grid button[aria-label=plane]")'),"icon chooser");
+    await ev('document.querySelector(".cw-icon-grid button[aria-label=plane]").click();[...document.querySelectorAll(".cw-swatches button")].find(b=>b.getAttribute("aria-label")==="#3b82f6").click();[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Apply").click()');
+    await waitFor(()=>workspaceCall(`return store.collections.get(${JSON.stringify(f.project)}).icon==="plane"&&store.collections.get(${JSON.stringify(f.project)}).color==="#3b82f6";`),"appearance stored");
+    await workspaceCall(`store.toggleShortcut("collection:"+${JSON.stringify(f.project)});store.setView("collection:"+${JSON.stringify(f.project)},{previewLines:3,titleLines:2,descendants:true});await store.flush();return true;`);
+    const index=JSON.parse(await readFile(join(vault,"Compressed Workspace","index.json"),"utf8"));
+    assert(index.collections.find(c=>c.id===f.project).icon==="plane");
+    assert(index.scopes.find(c=>c.id==="all").view.shortcutIds.includes("collection:"+f.project));
+  });
+  await step("Existing vault migration rewrites links, deduplicates files and can restore backups",async()=>{
+    const folder=join(vault,"Legacy project");await mkdir(folder,{recursive:true});await mkdir(join(folder,"Nested"),{recursive:true});
+    const a='---\nrelated: "[[Legacy project/Nested/B]]"\n---\n# A\n\n[[Legacy project/Nested/B|B alias]]\n\n![[Legacy project/pic.png|100]]\n\n[Relative](Nested/B.md)\n\n![Image](pic-copy.png)\n\n`[[Keep code]]`\n';
+    const b='# B\n\n[[Legacy project/A]]\n';
+    const graph=JSON.stringify({nodes:[{id:"file",type:"file",file:"Legacy project/A.md",x:0,y:0,width:100,height:100}],edges:[]});
+    await writeFile(join(folder,"A.md"),a);await writeFile(join(folder,"Nested","B.md"),b);await writeFile(join(folder,"pic.png"),image);await writeFile(join(folder,"pic-copy.png"),image);await writeFile(join(folder,"Graph.canvas"),graph);
+    await waitFor(()=>ev('app.metadataCache.getFileCache(app.vault.getFileByPath("Legacy project/A.md"))?.links?.length>0'),"legacy references indexed");
+    const ids=await workspaceCall('return [store.resourceAt("Legacy project/A.md").id,store.resourceAt("Legacy project/Nested/B.md").id];');
+    await command("migrate-vault");
+    await waitFor(()=>ev('[...document.querySelectorAll(".cw-action-page button")].some(b=>b.textContent==="Scan and preview")'),"migration page");
+    await ev('[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Scan and preview").click()');
+    await waitFor(()=>ev('[...document.querySelectorAll(".cw-action-page button")].some(b=>b.textContent==="Start migration")'),"migration preview",30000);
+    assert(await ev('document.querySelector(".cw-action-page").textContent.includes("Duplicates:")'));
+    await ev('document.querySelector(".cw-action-page .checkbox-container").click()');
+    await ev('[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Start migration").click()');
+    await waitFor(()=>ev('!document.querySelector(".cw-action-page")'),"physical migration finished",60000).catch(async e=>{console.log("migration state",await ev('document.querySelector(".cw-action-page")?.textContent'),await ev('[...document.querySelectorAll(".notice")].map(n=>n.textContent)'));throw e;});
+    const moved=await workspaceCall(`return [store.resources.get(${JSON.stringify(ids[0])}),store.resources.get(${JSON.stringify(ids[1])})];`);
+    assert(moved.every(r=>r.path.startsWith("Compressed Workspace/notes/")));
+    const migrated=await readFile(join(vault,moved[0].path),"utf8");
+    assert(migrated.includes("B alias")&&migrated.includes(moved[1].path.replace(/\.md$/,""))&&migrated.includes("`[[Keep code]]`")&&migrated.includes("compressed-id:"));
+    assert(!(await readdir(folder)).includes("A.md"));
+    const migratedFolder=await workspaceCall('return store.listCollections().find(c=>c.originalFolder==="Legacy project");');
+    assert(migratedFolder.members.includes(ids[0]));
+    const source=await workspaceCall(`return store.children(${JSON.stringify(ids[0])}).filter(r=>r.extension==="png");`);
+    await waitFor(()=>workspaceCall(`return store.children(${JSON.stringify(ids[0])}).some(r=>r.extension==="png");`),"migrated image reference");
+    const backupDir=join(vault,".compressed-workspace-recovery");
+    const journals=await readdir(backupDir);const journal=JSON.parse(await readFile(join(backupDir,journals.at(-1),"journal.json"),"utf8"));
+    assert.equal(journal.stage,"complete");assert(journal.entries.some(e=>e.oldPath==="Legacy project/pic-copy.png"&&e.duplicateOf));
+    await command("migrate-vault");
+    await waitFor(()=>ev('[...document.querySelectorAll(".cw-action-page button")].some(b=>b.textContent==="Restore")'),"migration recovery entry");
+    await ev('[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Restore").click()');
+    await ev('[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Confirm rollback").click()');
+    await waitFor(()=>ev('!document.querySelector(".cw-action-page")'),"migration rolled back",60000).catch(async e=>{console.log("rollback state",await ev('document.querySelector(".cw-action-page")?.textContent'),await ev('[...document.querySelectorAll(".notice")].map(n=>n.textContent)'));throw e;});
+    assert.equal(await readFile(join(folder,"A.md"),"utf8"),a);assert.equal(await readFile(join(folder,"Nested","B.md"),"utf8"),b);assert.equal(await readFile(join(folder,"Graph.canvas"),"utf8"),graph);assert((await readFile(join(folder,"pic-copy.png"))).equals(image));
+  });
+  await step("Integrated document previews and format-preserving edits",async()=>{
+    await updateSettings({documentViewsEnabled:true});
+    console.log("Viewer registry",await ev('({registered:app.plugins.plugins["compressed-obsidian"].documentViews.registered,methods:Object.getOwnPropertyNames(Object.getPrototypeOf(app.viewRegistry))})'));
+    const fixturesDir=join(vault,"Document tests");await mkdir(fixturesDir,{recursive:true});
+    for(const [fmt,data] of exported)await writeFile(join(fixturesDir,"Example."+fmt),data);
+    await writeFile(join(fixturesDir,"Example.txt"),"Plain text original");
+    await writeFile(join(fixturesDir,"Example.html"),'<h1>HTML original</h1><script>parent.__unsafePreview=true</script>');
+    const archive=new JSZip();archive.file("entry.txt","ZIP original");await writeFile(join(fixturesDir,"Example.zip"),await archive.generateAsync({type:"nodebuffer"}));
+    const book=new JSZip();book.file("mimetype","application/epub+zip",{compression:"STORE"});book.file("META-INF/container.xml",'<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>');book.file("OEBPS/content.opf",'<package><manifest><item id="ch" href="chapter.xhtml"/></manifest><spine><itemref idref="ch"/></spine></package>');book.file("OEBPS/chapter.xhtml",'<html><body><h1>EPUB original</h1></body></html>');await writeFile(join(fixturesDir,"Example.epub"),await book.generateAsync({type:"nodebuffer"}));
+    await writeFile(join(fixturesDir,"Example.rtf"),'{\\rtf1\\ansi RTF original}');
+    const customPDF=new jsPDF();customPDF.text("PDF original",20,20);customPDF.addPage();customPDF.text("Second page",20,20);await writeFile(join(fixturesDir,"Example.pdf"),Buffer.from(customPDF.output("arraybuffer")));
+    await waitFor(()=>ev('!!app.vault.getFileByPath("Document tests/Example.pdf")'),"document files indexed");
+    const openDoc=async fmt=>{
+      const path="Document tests/Example."+fmt;
+      await ev(`(async()=>{const leaf=app.workspace.getLeaf(false);await leaf.setViewState({type:"compressed-document",active:true,state:{file:${JSON.stringify(path)}}});app.workspace.setActiveLeaf(leaf,{focus:false});})()`);
+      await waitFor(()=>ev('!!document.querySelector(".workspace-leaf.mod-active .cdv-surface")&&!document.querySelector(".workspace-leaf.mod-active .cdv-toolbar button[aria-label=Edit]")?.disabled'),"document view "+fmt);
+    };
+    const press=label=>ev(`[...document.querySelectorAll(".workspace-leaf.mod-active .cdv-host button")].find(b=>b.getAttribute("aria-label")===${JSON.stringify(label)}).click()`);
+    const edit=async(fmt,selector,replacement)=>{
+      await openDoc(fmt);
+      if(["docx","html","rtf","epub"].includes(fmt))await waitFor(()=>ev('!!document.querySelector(".workspace-leaf.mod-active .cdv-frame")'),"rendered preview "+fmt);
+      assert.equal(await ev("window.__unsafePreview||false"),false);
+      await press("Edit");
+      await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(selector)})`),"editing control "+fmt);
+      await ev(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(replacement)};e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+      await press("Save");
+      await waitFor(()=>ev('document.querySelector(".workspace-leaf.mod-active .cdv-toolbar button[aria-label=Save]")?.disabled===true&&document.querySelector(".workspace-leaf.mod-active .cdv-toolbar button[aria-label=Edit]")?.disabled===false'),"saved "+fmt);
+      await waitFor(()=>ev('!document.querySelector(".workspace-leaf.mod-active .cdv-status.cdv-error")'),"no save error "+fmt);
+    };
+    await edit("txt",".workspace-leaf.mod-active .cdv-source","Plain text changed");
+    assert.equal(await readFile(join(fixturesDir,"Example.txt"),"utf8"),"Plain text changed");
+    await edit("html",".workspace-leaf.mod-active .cdv-source","<h1>HTML changed</h1>");
+    assert.equal(await readFile(join(fixturesDir,"Example.html"),"utf8"),"<h1>HTML changed</h1>");
+    await edit("rtf",".workspace-leaf.mod-active .cdv-source",'{\\rtf1\\ansi RTF changed}');
+    assert((await readFile(join(fixturesDir,"Example.rtf"),"utf8")).includes("RTF changed"));
+    await edit("zip",".workspace-leaf.mod-active .cdv-source","ZIP changed");
+    assert.equal(await (await JSZip.loadAsync(await readFile(join(fixturesDir,"Example.zip")))).file("entry.txt").async("string"),"ZIP changed");
+    await edit("epub",".workspace-leaf.mod-active .cdv-source","<html><body><h1>EPUB changed</h1></body></html>");
+    assert((await (await JSZip.loadAsync(await readFile(join(fixturesDir,"Example.epub")))).file("OEBPS/chapter.xhtml").async("string")).includes("EPUB changed"));
+    if(exported.has("docx")){
+      await edit("docx",".workspace-leaf.mod-active .cdv-paragraph input","Changed Word title");
+      const docx=await JSZip.loadAsync(await readFile(join(fixturesDir,"Example.docx")));
+      assert((await docx.file("word/document.xml").async("string")).includes("Changed Word title"));
+      assert(docx.file("word/styles.xml")&&Object.keys(docx.files).some(n=>n.startsWith("word/media/")));
+    }
+    await openDoc("pdf");
+    await press("Edit");await waitFor(()=>ev('document.querySelectorAll(".workspace-leaf.mod-active .cdv-page-row").length===2'),"PDF page controls");
+    await press("Rotate");await press("Save");
+    await waitFor(()=>ev('document.querySelector(".workspace-leaf.mod-active .cdv-toolbar button[aria-label=Save]")?.disabled===true&&document.querySelector(".workspace-leaf.mod-active .cdv-toolbar button[aria-label=Edit]")?.disabled===false'),"PDF saved");
+    const {PDFDocument}=await import("pdf-lib");const doc=await PDFDocument.load(await readFile(join(fixturesDir,"Example.pdf")));assert.equal(doc.getPages()[0].getRotation().angle,90);
+    await updateSettings({documentViewsEnabled:false});
+    await waitFor(()=>ev('!app.workspace.getLeavesOfType("compressed-document").length'),"native handling restored");
+    await updateSettings({documentViewsEnabled:true});
+  });
   await step("Large vault list is virtualized and metadata recovery is non-destructive",async()=>{
     const folder=join(vault,"Perf");await mkdir(folder,{recursive:true});
     const t=performance.now();

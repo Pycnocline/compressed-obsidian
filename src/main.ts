@@ -3,6 +3,8 @@ import { editorExtension, type NoteEditor } from "./obsidian-editor";
 import { EditorSettingsTab, defaults, loadSettings, tr, type EditorSettings } from "./settings";
 import { formatMarkdownSpacing } from "./spacing";
 import { WorkspaceController } from "./workspace-controller";
+import { ROOT_SCOPE } from "./workspace-store";
+import { DocumentViews } from "./document-view";
 
 export default class CompressedObsidian extends Plugin {
   private editorSettings = { ...defaults };
@@ -10,9 +12,11 @@ export default class CompressedObsidian extends Plugin {
   private readonly editors = new Set<NoteEditor>();
   private settingsWrite = Promise.resolve();
   private workspaceController: WorkspaceController | undefined;
+  private documentViews: DocumentViews | undefined;
 
   async onload(): Promise<void> {
     this.editorSettings = this.savedSettings = loadSettings(await this.loadData());
+    this.documentViews=this.addChild(new DocumentViews(this,this.app,this.editorSettings.documentViewsEnabled));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors));
     this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings)));
@@ -21,18 +25,22 @@ export default class CompressedObsidian extends Plugin {
     this.registerEvent(this.app.workspace.on("active-leaf-change", this.refreshEditors));
     this.registerEvent(this.app.vault.on("rename", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
-      if (file instanceof TFile && file.extension === "md") {
-        menu.addItem(item => item.setTitle(tr("Export note", "导出笔记")).setIcon("download")
+      if (file instanceof TFile) {
+        menu.addItem(item => item.setTitle(tr("Export and share", "导出并共享")).setIcon("download")
           .onClick(() => this.openExport(file)));
       }
     }));
 
+    this.addCommand({id:"migrate-vault",name:tr("Migrate existing vault","迁移现有仓库"),callback:async()=>{
+      const controller=this.workspaceController;if(!controller)return;await controller.open();
+      const {MigrationPanel}=await import("./workspace-migration");new MigrationPanel(controller.store,()=>{}).open();
+    }});
     this.addCommand({
       id: "export-note",
       name: tr("Export current note", "导出当前笔记"),
       checkCallback: checking => {
         const file = this.app.workspace.getActiveFile();
-        if (file?.extension !== "md") return false;
+        if (!file) return false;
         if (!checking) void this.openExport(file);
         return true;
       },
@@ -75,15 +83,14 @@ export default class CompressedObsidian extends Plugin {
   };
 
   private async openExport(file: TFile): Promise<void> {
-    const { ExportNoteModal } = await import("./export-note");
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    const value = view?.file === file && view.getMode() === "source" ? view.editor.getValue() : undefined;
-    new ExportNoteModal(this.app, file, async () => value ?? await this.app.vault.cachedRead(file), this.editorSettings.exportFolder).open();
+    const { openResourceExport } = await import("./export-note");
+    openResourceExport(this.app,[file],this.workspaceController?.store.scope||ROOT_SCOPE,"editor");
   }
 
   private async updateSettings(settings: EditorSettings): Promise<void> {
     this.editorSettings = settings;
     this.workspaceController?.setEnabled(settings.workspaceEnabled);
+    this.documentViews?.setEnabled(settings.documentViewsEnabled);
     this.refreshEditors();
     const write = this.settingsWrite.then(async () => {
       await this.saveData(settings);
@@ -96,6 +103,7 @@ export default class CompressedObsidian extends Plugin {
       if (this.editorSettings === settings) {
         this.editorSettings = this.savedSettings;
         this.workspaceController?.setEnabled(this.savedSettings.workspaceEnabled);
+        this.documentViews?.setEnabled(this.savedSettings.documentViewsEnabled);
         this.refreshEditors();
       }
       throw error;

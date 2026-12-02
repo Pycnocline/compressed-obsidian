@@ -4,6 +4,7 @@ import { formatDefaults, loadFormatSettings, numberInRange, parseCustomOptions, 
 export interface EditorSettings {
   enabled: boolean;
   workspaceEnabled: boolean;
+  documentViewsEnabled: boolean;
   replaceSourceMode: boolean;
   toolbar: boolean;
   mobileToolbarPosition: "header" | "keyboard";
@@ -18,6 +19,7 @@ export interface EditorSettings {
 export const defaults: EditorSettings = {
   enabled: true,
   workspaceEnabled: true,
+  documentViewsEnabled: true,
   replaceSourceMode: false,
   toolbar: true,
   mobileToolbarPosition: "keyboard",
@@ -61,6 +63,7 @@ type Row = { name: string; desc: string; render: (setting: Setting) => void };
 type Group = { type: "group"; heading: string; items: Row[] };
 
 const options: [BooleanOption, Label, Label][] = [
+  ["documentViewsEnabled", ["Document preview and editing", "文档预览与编辑"], ["Open supported attachments in an integrated document view. Turning this off restores native file handling.", "在文档工作区内预览和编辑受支持的附件；关闭后恢复原生文件处理。"]],
   ["enabled", ["Replace the editor", "替换编辑器"],
     ["Replace Live Preview when editing a Markdown note. Reading view remains unchanged.", "替换 Markdown 笔记的实时预览编辑模式；阅读模式保持原样。"]],
   ["replaceSourceMode", ["Replace source mode too", "同时替换源码模式"],
@@ -186,7 +189,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         });
       });
     return [
-      group(["Editing", "编辑行为"], ["enabled", "replaceSourceMode", "spellcheck", "showFallbackNotice"]
+      group(["Editing", "编辑行为"], ["enabled", "replaceSourceMode", "spellcheck", "showFallbackNotice", "documentViewsEnabled"]
         .map(key => editorOptions.get(key as BooleanOption)!)),
       group(["Appearance", "界面与手机"], [
         editorOptions.get("toolbar")!,
@@ -243,20 +246,8 @@ export class EditorSettingsTab extends PluginSettingTab {
           });
         }),
       ]),
-      group(["Note exports", "笔记导出"], [
-        row(["Export folder", "导出目录"], ["Path relative to the vault.", "相对于笔记库根目录的路径。"], setting => {
-          setting.addText(control => {
-            control.setValue(this.readSettings().exportFolder);
-            control.inputEl.addEventListener("change", () => {
-              if (validExportFolder(control.getValue())) {
-                void this.persist({ ...this.readSettings(), exportFolder: control.getValue().trim() });
-              } else {
-                new Notice(tr("Enter a valid vault-relative folder.", "请输入有效的库内相对目录。"));
-                control.setValue(this.readSettings().exportFolder);
-              }
-            });
-          });
-        }),
+      group(["Note exports","笔记导出"],[
+        row(["Export and share","导出并共享"],["Exports are prepared outside the vault. Keep a result only by explicitly saving it to the workspace.","导出文件在库外生成，通过共享或下载交付；仅主动保存时进入工作台。"],setting=>{setting.addButton(b=>b.setButtonText(tr("Open export","打开导出")).onClick(async()=>{const file=this.app.workspace.getActiveFile();if(!file){new Notice(tr("Open a file first","请先打开文件"));return;}const {openResourceExport}=await import("./export-note");const {workspaceStore}=await import("./workspace-store");openResourceExport(this.app,[file],workspaceStore(this.app)?.scope||"all","editor");}));}),
       ]),
       group(["Reset", "恢复默认"], [
         row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {

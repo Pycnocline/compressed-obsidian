@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ASSET_ROOT, NOTE_ROOT, INDEX_PATH, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, groupKey, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, readIndex, readView, resourceKind, safeName, validPath, visibleResources, wouldCycle, type CollectionRecord, type Resource } from "../src/workspace-model.ts";
+import { ASSET_ROOT, NOTE_ROOT, INDEX_PATH, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, groupKey, legacyId, managedAssetHash, managedId, matchesRule, matchesSearch, hiddenMatch, readAppearance, mergeIndex, readIndex, readView, resourceKind, safeName, validPath, visibleResources, wouldCycle, type CollectionRecord, type Resource } from "../src/workspace-model.ts";
 
 function resource(id:string,title:string,properties:Record<string,unknown>={},tags:string[]=[]):Resource {
   return {id,title,path:title+".md",kind:"note",extension:"md",created:1,modified:2,size:10,tags,properties,available:true,updated:1};
@@ -86,4 +86,31 @@ test("concurrent collection membership changes merge independently",()=>{
   const merged=mergeIndex({...emptyIndex(),collections:[left]},{...emptyIndex(),collections:[right]}).collections[0]!;
   assert.deepEqual(new Set(merged.members),new Set(["b","c"]));
   assert.equal(merged.membership?.a?.present,false);
+});
+
+
+test("advanced filters combine phrases, tags, property values, alternatives and exclusions",()=>{
+  const a={...resource("a","Flight Manual",{status:"Ready",aliases:["SR20 handbook"]},["#flight/training"]),path:"Training/Manual.md",tasks:{done:1,total:2},modified:new Date(2026,11,2,12).getTime()};
+  assert(matchesSearch(a,'"Flight Manual" AND #flight .status=ready ext:md folder:training has:task'));
+  assert(matchesSearch(a,'unknown OR "SR20 handbook"'));
+  assert(matchesSearch(a,'@2026-12-02 -#exam'));
+  assert(!matchesSearch(a,'#flight -has:task'));
+  assert(!matchesSearch(a,'unknown OR'));
+  assert(!matchesSearch(a,'folder:/other'));
+});
+test("appearance and navigation preferences validate and survive serialization",()=>{
+  assert.deepEqual(readAppearance({icon:"folder-open",color:"#127acf",hidden:true}),{icon:"folder-open",color:"#127acf",hidden:true});
+  assert.deepEqual(readAppearance({icon:"<script>",color:"url(x)",hidden:1}),{icon:undefined,color:undefined,hidden:false});
+  const v=readView({icon:"book",color:"#abcdef",navWidth:900,previewLines:8,titleLines:0,shortcutIds:["a","a","b"],recentIds:["b","a"],group:"property",propertyKey:"status"});
+  assert.equal(v.navWidth,500);assert.equal(v.previewLines,5);assert.equal(v.titleLines,1);
+  assert.deepEqual(v.shortcutIds,["a","b"]);
+  assert.deepEqual(readView(JSON.parse(JSON.stringify(v))),v);
+});
+test("hidden patterns respect literal punctuation and explicit visibility",()=>{
+  const a=resource("a","Report (draft)"),b=resource("b","Report final");
+  assert(hiddenMatch(a,"Report (draft)*"));
+  assert(!hiddenMatch(b,"Report (draft)*"));
+  assert(hiddenMatch({...b,hidden:true},""));
+  assert.deepEqual(visibleResources([a,b],{...defaultView(),hiddenPattern:"*draft*"}).map(r=>r.id),["b"]);
+  assert.equal(visibleResources([a,b],{...defaultView(),hiddenPattern:"*draft*",showHidden:true}).length,2);
 });

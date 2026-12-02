@@ -5,11 +5,12 @@ import { workspaceStore } from "./workspace-store";
 import { ImageZoomModal } from "./image-zoom";
 import { EditorIcon } from "./editor-icons";
 import { tr } from "./settings";
+import { isDocumentFormat, documentViewsEnabled, openDocumentResource } from "./document-view";
 
 export const imagePath = /\.(?:png|jpe?g|gif|webp|svg|bmp|avif|heic|heif|tiff?|ico)(?:[?#].*)?$/i;
 export const audioPath = /\.(?:mp3|wav|m4a|3gp|flac|ogg|oga|opus|aac)(?:[?#].*)?$/i;
 export const videoPath = /\.(?:mp4|webm|ogv|mov|mkv|m4v)(?:[?#].*)?$/i;
-export const nonImageAttachment = /\.(?:pdf|md|canvas|base|txt|csv|json|zip|docx|xlsx|pptx|mp3|wav|m4a|3gp|flac|ogg|oga|opus|aac|mp4|webm|ogv|mov|mkv|m4v)(?:[?#].*)?$/i;
+export const nonImageAttachment = /\.(?:pdf|md|canvas|base|txt|csv|json|zip|docx|rtf|epub|html?|xml|xlsx|pptx|mp3|wav|m4a|3gp|flac|ogg|oga|opus|aac|mp4|webm|ogv|mov|mkv|m4v)(?:[?#].*)?$/i;
 const external = /^https?:\/\//i;
 
 type CanvasNode = {id:string;x:number;y:number;width:number;height:number;type:string;text?:string;file?:string;url?:string;label?:string};
@@ -63,6 +64,7 @@ export function AttachmentPreview({markdown,target,remark="",image=false}: {mark
     if(!note)return;
     if(external.test(target)) {element.current?.ownerDocument.defaultView?.open(target,"_blank","noopener,noreferrer");return;}
     note.app.workspace.setActiveLeaf(note.view.leaf,{focus:false});
+    if(file&&isDocumentFormat(file)&&documentViewsEnabled(note.app)){void openDocumentResource(note.app,file);return;}
     void note.app.workspace.openLinkText(target,note.path,false);
   };
   const isRemoteMedia=external.test(target)&&(videoPath.test(target)||audioPath.test(target));

@@ -72,6 +72,7 @@ export async function renderExport(app: App, document: Document, path: string, t
     article.className = "compressed-export-prose";
     const heading = document.createElement("h1");
     heading.textContent = title;
+    heading.dataset.documentTitle="true";
     article.append(heading);
 
     function copy(original: Node, parent: HTMLElement): void {
@@ -89,11 +90,14 @@ export async function renderExport(app: App, document: Document, path: string, t
           if (children.getAttribute("type") === "checkbox") parent.append(children.hasAttribute("checked") ? "☑ " : "☐ ");
           return;
         }
-        for (const attribute of ["id", "title", "alt", "colspan", "rowspan", "start"]) {
+        for (const attribute of ["id", "title", "alt", "colspan", "rowspan", "start", "width", "height"]) {
           const value = children.getAttribute(attribute);
           if (value !== null) element.setAttribute(attribute, value);
         }
         if (tag === "details") element.setAttribute("open", "");
+        if(tag==="p"||/^h[1-6]$/.test(tag)||tag==="td"||tag==="th"){
+          const align=(children as HTMLElement).style.textAlign;if(["left","right","center","justify"].includes(align))element.style.textAlign=align;
+        }
         if (tag === "a" || tag === "img") {
           const attr = tag === "a" ? "href" : "src";
           const uri = children.getAttribute(attr) ?? "";
@@ -102,6 +106,7 @@ export async function renderExport(app: App, document: Document, path: string, t
           if (item) {
             element.setAttribute(attr, assetHref(item));
             element.dataset.compressedAsset = item.url;
+            if(tag==="img"){const alt=element.getAttribute("alt")||"",size=/\|\|cw-size:(\d+)(?:x(\d+))?$/.exec(alt);if(size){element.setAttribute("alt",alt.slice(0,size.index));element.setAttribute("width",size[1]!);element.style.width=size[1]+"px";if(size[2]){element.setAttribute("height",size[2]);element.style.height=size[2]+"px";}}}
           } else if (tag === "a" && safeLink.test(uri)) {
             element.setAttribute("href", uri);
           } else if (tag === "img") {
@@ -114,6 +119,9 @@ export async function renderExport(app: App, document: Document, path: string, t
       for (const node of children.childNodes) copy(node, element);
     }
     for (const child of container.childNodes) copy(child, article);
+    // Suppress only a duplicated leading H1, not later section headings.
+    const first=heading.nextElementSibling;
+    if(first?.localName==="h1"&&first.textContent?.trim()===title.trim())first.remove();
     if (source.assets.some(asset => !asset.image)) {
       const appendix = document.createElement("section");
       const label = document.createElement("h2");
@@ -159,4 +167,16 @@ export function portableText(article: HTMLElement): string {
   }
   write(article);
   return lines.join("").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
+}
+
+/** Single portable HTML file: vault assets are embedded, external scripts are
+ * never copied, and the document does not depend on Obsidian URLs. */
+export async function standaloneHtml(article:HTMLElement,title:string,language:string,assets:ExportAsset[]){
+  const clone=article.cloneNode(true) as HTMLElement;
+  for(const element of clone.querySelectorAll<HTMLElement>("[data-compressed-asset]")){
+    const asset=assets.find(a=>a.url===element.dataset.compressedAsset);if(!asset)continue;
+    const uri=await assetDataUrl(asset,article.ownerDocument);
+    if(element.localName==="img")element.setAttribute("src",uri);else if(element.localName==="a"){element.setAttribute("href",uri);element.setAttribute("download",asset.name);}
+  }
+  return portableHtml(clone,title,language);
 }

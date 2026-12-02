@@ -85,7 +85,8 @@ export async function exportSource(app: App, sourceFile: TFile, source: string):
     const existing = assets.get(file.path);
     if (existing) return existing;
     const id = assets.size + 1;
-    const name = safeExportName(workspaceStore(app)?.titleFor(file) || file.name);
+    const logical=workspaceStore(app)?.titleFor(file)||file.name;
+    const name=safeExportName(logical.toLowerCase().endsWith("."+file.extension.toLowerCase())||!file.extension?logical:logical+"."+file.extension);
     const contentType = mime[file.extension.toLowerCase()] ?? "application/octet-stream";
     const entry = { name, path: `attachments/${id}-${name}`, url: `#compressed-asset-${id}`,
       contentType, bytes: await app.vault.readBinary(file), image: contentType.startsWith("image/") };
@@ -117,7 +118,9 @@ export async function exportSource(app: App, sourceFile: TFile, source: string):
     const portable: SourceEdit[] = [];
     const rendered: SourceEdit[] = [];
     for (const { from, to, target, label: alias, embed } of links) {
-      const label = markdownLabel(alias || target);
+      const dimensions=embed?/^(.*?)(?:\|)?(\d+)(?:x(\d+))?$/.exec(alias):null;
+      const imageSize=dimensions&&(/^\d+(?:x\d+)?$/.test(alias)||alias.includes("|"))?{width:Number(dimensions[2]),height:dimensions[3]?Number(dimensions[3]):undefined,remark:dimensions[1]||""}:undefined;
+      const label = markdownLabel(imageSize?.remark||alias||target);
       if (target.startsWith("#") && !embed) continue;
       if (absolute.test(target)) {
         if (embed || !safeExternal.test(target)) {
@@ -156,7 +159,8 @@ export async function exportSource(app: App, sourceFile: TFile, source: string):
         const href = entry.path.split("/").map(encodeURIComponent).join("/");
         const image = embed && entry.image && entry.bytes.byteLength <= 12 * 1024 * 1024;
         portable.push({ from, to, text: `${image ? "!" : ""}[${label}](<${href}>)` });
-        rendered.push({ from, to, text: image ? `![${label}](${placeholderImage}${entry.url})` : `[${label}](${entry.url})` });
+        const renderedLabel=image&&imageSize?`${label}||cw-size:${imageSize.width}${imageSize.height?"x"+imageSize.height:""}`:label;
+        rendered.push({ from, to, text: image ? `![${renderedLabel}](${placeholderImage}${entry.url})` : `[${label}](${entry.url})` });
       } catch {
         missing.add(target);
         portable.push({ from, to, text: label });

@@ -1,4 +1,5 @@
-import { Modal, Notice, Setting, type App } from "obsidian";
+import { InlinePanel } from "./inline-panel";
+import { Notice, Setting, type App } from "obsidian";
 import { useContext, useLayoutEffect, useRef } from "react";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import { $createImageNode, $isImageNode, addExportVisitor$, addImportVisitor$, realmPlugin, type LexicalExportVisitor, type MdastImportVisitor, type ImageNode } from "@mdxeditor/editor";
@@ -10,8 +11,8 @@ import { ImageZoomModal } from "./image-zoom";
 import { EditorIcon } from "./editor-icons";
 import { tr } from "./settings";
 
-export class ImagePropertiesModal extends Modal {
-  constructor(app: App, private attributes: ImageAttributes, private readonly save: (attrs: ImageAttributes) => void) {super(app);}
+export class ImagePropertiesModal extends InlinePanel {
+  constructor(app: App, private attributes: ImageAttributes, private readonly save: (attrs: ImageAttributes) => void) {super(app,"editor");}
   onOpen(): void {
     this.modalEl.classList.add("compressed-image-properties");
     this.setTitle(tr("Image properties", "图片属性"));

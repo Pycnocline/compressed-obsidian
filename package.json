@@ -1,6 +1,6 @@
 {
   "name": "compressed-obsidian",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -20,6 +20,8 @@
     "codemirror": "6.0.2",
     "diff": "^8.0.2",
     "docx": "9.16.2",
+    "docx-preview": "0.4.1",
+    "dompurify": "3.5.0",
     "html2canvas": "1.4.1",
     "jspdf": "4.2.1",
     "jszip": "3.10.2",
@@ -30,9 +32,11 @@
     "micromark-extension-frontmatter": "2.0.0",
     "micromark-extension-gfm": "3.0.0",
     "micromark-util-character": "^2.1.1",
+    "pdf-lib": "1.17.1",
     "prettier": "3.10.1",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "rtf.js": "3.0.9"
   },
   "devDependencies": {
     "@codemirror/state": "^6.5.2",

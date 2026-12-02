@@ -1,5 +1,5 @@
 import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView } from "obsidian";
-import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type CollectionKind, type CollectionRecord, type QueryRule, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
+import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type QueryRule, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
 import { tr } from "./settings";
 
 const stores = new WeakMap<App, WorkspaceStore>();
@@ -9,6 +9,8 @@ export const RESOURCE_DRAG_TYPE="application/x-compressed-resource";
 export const ROOT_SCOPE = "all";
 export const UNREFERENCED_SCOPE = "unreferenced";
 export const RECENT_SCOPE = "recent";
+export const SHORTCUT_SCOPE = "shortcuts";
+export const UNTAGGED_SCOPE = "untagged";
 export const ARCHIVED_SCOPE = "archived";
 export const PHYSICAL_SCOPE = "physical:";
 export const TAG_SCOPE = "tag:";
@@ -31,6 +33,7 @@ export class WorkspaceStore extends Component {
   private readonly pendingScopes = new Map<string,ScopeRecord>();
   private readonly imports = new Map<string,Promise<TFile>>();
   private readonly hashes = new Map<string,Set<string>>();
+  private readonly derivedChildren = new Map<string,Set<string>>();
   private readonly folders = new Map<string,Promise<void>>();
   private timer: ReturnType<typeof setTimeout>|undefined;
   private frame: number|undefined;
@@ -133,7 +136,8 @@ export class WorkspaceStore extends Component {
     this.registerEvent(workspace.on("file-open",file=>{
       if(!this.enabled||!file||isMetadata(file.path))return;
       const r=this.resourceFor(file);
-      this.recentIds=[r.id,...this.recentIds.filter(id=>id!==r.id)].slice(0,100);
+      this.recentIds=[r.id,...this.view(ROOT_SCOPE).recentIds.filter(id=>id!==r.id)].slice(0,100);
+      if(!this.blocked&&this.indexReady)this.setView(ROOT_SCOPE,{recentIds:this.recentIds});
       const id=collectionId(this.activeScope),c=id?this.collections.get(id):undefined;
       if(c&&!c.archived&&!c.deleted&&!this.blocked){
         const view=c.view;
@@ -191,7 +195,8 @@ export class WorkspaceStore extends Component {
     const cache=this.app.metadataCache.getFileCache(file);
     const properties:Record<string,unknown>={...cache?.frontmatter};delete properties.position;
     const storedId=this.paths.get(file.path);
-    const id=storedId||managedId(file.path)||legacyId(file.path);
+    const declaredId=isManagedNote(file.path)&&typeof properties["compressed-id"]==="string"?properties["compressed-id"]:undefined;
+    const id=storedId||declaredId||managedId(file.path)||legacyId(file.path);
     let record=this.records.get(id);
     // If a file arrives at a previously renamed path, give it its own identity.
     const key=record&&record.path!==file.path?newId():id;
@@ -200,13 +205,15 @@ export class WorkspaceStore extends Component {
     const title=record?.title||(file.extension==="md"?declared:undefined)||(file.extension==="md"?file.basename:file.name);
     const r:Resource={...record,id:key,path:file.path,title,updated:record?.updated??0,
       hash:record?.hash||managedAssetHash(file.path),kind:resourceKind(file.extension),extension:file.extension,
-      created:file.stat.ctime,modified:file.stat.mtime,size:file.stat.size,tags:getAllTags(cache??{})??[],properties,available:true};
+      created:file.stat.ctime,modified:file.stat.mtime,size:file.stat.size,tags:getAllTags(cache??{})??[],properties,available:true, tasks:{total:cache?.listItems?.filter(x=>x.task!==undefined).length||0,done:cache?.listItems?.filter(x=>x.task!==undefined&&x.task!==" ").length||0}};
     this.paths.set(file.path,key);this.setResource(r);
     return r;
   }
   private setResource(resource:Resource){
     const old=this.resources.get(resource.id);
     if(old?.hash&&old.hash!==resource.hash){const ids=this.hashes.get(old.hash);ids?.delete(old.id);if(!ids?.size)this.hashes.delete(old.hash);}
+    for(const parent of old?.derivedFrom||[]){const children=this.derivedChildren.get(parent);children?.delete(resource.id);if(children&&!children.size)this.derivedChildren.delete(parent);}
+    for(const parent of resource.derivedFrom||[]){let children=this.derivedChildren.get(parent);if(!children)this.derivedChildren.set(parent,children=new Set());children.add(resource.id);}
     this.resources.set(resource.id,resource);
     if(resource.hash){let ids=this.hashes.get(resource.hash);if(!ids)this.hashes.set(resource.hash,ids=new Set());ids.add(resource.id);}
   }
@@ -221,7 +228,7 @@ export class WorkspaceStore extends Component {
   titleFor(file:TFile):string{return this.resourceFor(file).title||file.basename;}
   fileFor(id:string):TFile|null{const r=this.resources.get(id);return r?.available?this.app.vault.getFileByPath(r.path):null;}
   private saveResource(r:ResourceRecord){
-    const record:ResourceRecord={id:r.id,path:r.path,title:r.title,names:r.names,hash:r.hash,updated:r.updated,deleted:r.deleted};
+    const record:ResourceRecord={id:r.id,path:r.path,title:r.title,names:r.names,derivedFrom:r.derivedFrom,hash:r.hash,icon:r.icon,color:r.color,hidden:r.hidden,updated:r.updated,deleted:r.deleted};
     this.records.set(record.id,record);this.pendingResources.set(record.id,record);this.queueWrite();
   }
   private renamePath(oldPath:string,file:TFile,knownId?:string){
@@ -268,7 +275,8 @@ export class WorkspaceStore extends Component {
     this.writes=task.catch(()=>undefined);
     return task;
   }
-  private ensureFolder(path:string):Promise<void>{
+  ensureFolder(path:string):Promise<void>{
+    if(!path)return Promise.resolve();
     const existing=this.app.vault.getAbstractFileByPath(path);
     if(existing instanceof TFolder)return Promise.resolve();
     if(existing)return Promise.reject(Error("Storage path is occupied by a file: "+path));
@@ -376,13 +384,18 @@ export class WorkspaceStore extends Component {
     const all=this.all;
     const c=this.collection(scope);
     if(c){
-      const direct=collectionResources(c,all);
+      const descendants=new Set([c.id]);
+      if(c.view.descendants){let changed=true;while(changed){changed=false;for(const item of this.listCollections())if(item.parent&&descendants.has(item.parent)&&!descendants.has(item.id)){descendants.add(item.id);changed=true;}}}
+      const directIds=new Set<string>();for(const id of descendants){const folder=this.collections.get(id);if(folder)for(const r of collectionResources(folder,all))directIds.add(r.id);}
+      const direct=all.filter(r=>directIds.has(r.id));
       const ids=new Set(direct.map(r=>r.id));
       for(const resource of direct)if(resource.kind==="note")for(const child of this.children(resource.id))ids.add(child.id);
       return all.filter(r=>ids.has(r.id));
     }
-    if(scope===UNREFERENCED_SCOPE)return this.refReady?all.filter(r=>r.kind!=="note"&&!this.parents.get(r.id)?.size):[];
-    if(scope===RECENT_SCOPE){const ids=new Set(this.recentIds);return all.filter(r=>ids.has(r.id));}
+    if(scope===UNREFERENCED_SCOPE)return this.refReady?all.filter(r=>r.kind!=="note"&&!this.parents.get(r.id)?.size&&!r.derivedFrom?.length):[];
+    if(scope===RECENT_SCOPE){const ids=new Set(this.view(ROOT_SCOPE).recentIds);return all.filter(r=>ids.has(r.id));}
+    if(scope===SHORTCUT_SCOPE){const ids=new Set(this.view(ROOT_SCOPE).shortcutIds.filter(x=>x.startsWith("resource:")).map(x=>x.slice(9)));return all.filter(r=>ids.has(r.id));}
+    if(scope===UNTAGGED_SCOPE)return all.filter(r=>r.kind==="note"&&!r.tags.length);
     if(scope===ARCHIVED_SCOPE)return [];
     if(scope.startsWith(PHYSICAL_SCOPE)){const path=scope.slice(PHYSICAL_SCOPE.length);return all.filter(r=>!path||r.path.startsWith(path+"/"));}
     if(scope.startsWith(TAG_SCOPE))return all.filter(r=>matchesRule(r,{...defaultQuery(),tag:scope.slice(TAG_SCOPE.length)}));
@@ -403,7 +416,41 @@ export class WorkspaceStore extends Component {
     }
     return visibleResources(candidates,view);
   }
-  tags():string[]{return unique(this.all.flatMap(r=>r.tags)).sort((a,b)=>a.localeCompare(b));}
+  tags():string[]{return unique(this.all.flatMap(r=>r.tags.flatMap(t=>{const parts=t.split("/");return parts.map((_,i)=>parts.slice(0,i+1).join("/"));}))).sort((a,b)=>a.localeCompare(b));}
+  propertyValues(key:string):string[]{return unique(this.all.flatMap(r=>{const value=r.properties[key];return value===undefined||value===null?[]:(Array.isArray(value)?value:[value]).filter(x=>typeof x==="string"||typeof x==="number"||typeof x==="boolean").map(String);})).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));}
+  async resourceAppearance(id:string,patch:Appearance){
+    this.requireWritable();const r=this.resources.get(id);if(!r)return;
+    const next={...r,...patch,updated:this.tick()};this.setResource(next);this.saveResource(next);await this.flush();this.changed();
+  }
+  toggleShortcut(id:string){const list=this.view(ROOT_SCOPE).shortcutIds;this.setView(ROOT_SCOPE,{shortcutIds:list.includes(id)?list.filter(x=>x!==id):[...list,id]});}
+  async addTag(id:string,tag:string){
+    const file=this.fileFor(id);if(!file||file.extension!=="md")return;
+    const normalized=tag.replace(/^#/,"").trim();if(!normalized||/\s/.test(normalized))throw Error("Invalid tag");
+    for(const leaf of this.app.workspace.getLeavesOfType("markdown")){const v=leaf.view as MarkdownView;if(v.file===file)await v.save();}
+    await this.app.fileManager.processFrontMatter(file,frontmatter=>{
+      const current=Array.isArray(frontmatter.tags)?frontmatter.tags:typeof frontmatter.tags==="string"?[frontmatter.tags]:[];
+      frontmatter.tags=unique([...current.filter((v:unknown):v is string=>typeof v==="string").map((x:string)=>x.replace(/^#/,"")),normalized]);
+    });
+  }
+  async removeTag(id:string,tag:string){
+    const file=this.fileFor(id);if(!file||file.extension!=="md")return;
+    for(const leaf of this.app.workspace.getLeavesOfType("markdown")){const v=leaf.view as MarkdownView;if(v.file===file)await v.save();}
+    await this.app.fileManager.processFrontMatter(file,frontmatter=>{
+      const current=Array.isArray(frontmatter.tags)?frontmatter.tags:typeof frontmatter.tags==="string"?[frontmatter.tags]:[];
+      const remaining=current.filter((x:unknown)=>typeof x==="string"&&x.replace(/^#/,"")!==tag.replace(/^#/,""));
+      if(remaining.length)frontmatter.tags=remaining;else delete frontmatter.tags;
+    });
+  }
+  async duplicateResource(id:string,scope=this.activeScope):Promise<TFile>{
+    const file=this.fileFor(id);if(!file)throw Error("Missing resource");
+    if(file.extension==="md"){
+      const original=await this.app.vault.cachedRead(file);
+      const copy=await this.createNote(this.titleFor(file)+" "+tr("copy","副本"),scope,original.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/,""));
+      await this.app.fileManager.processFrontMatter(copy,fm=>{const properties=this.resourceFor(file).properties;for(const [key,value] of Object.entries(properties))if(!["title","compressed-id","aliases"].includes(key))fm[key]=value;});
+      return copy;
+    }
+    const c=this.collection(scope);if(c)this.addMembers(c.id,[id]);return file;
+  }
   propertyKeys():string[]{return unique(this.all.flatMap(r=>Object.keys(r.properties))).filter(k=>!["compressed-id","title","aliases","tags"].includes(k)).sort();}
   physicalFolders():string[]{return this.app.vault.getAllLoadedFiles().filter((f):f is TFolder=>f instanceof TFolder&&!f.isRoot()&&f.path!==WORKSPACE_ROOT&&!f.path.startsWith(WORKSPACE_ROOT+"/")).map(f=>f.path).sort();}
   private clearReferences(id:string){
@@ -437,8 +484,14 @@ export class WorkspaceStore extends Component {
     }
     if(!this.disposed&&serial===this.refScan){this.refReady=files.every(f=>this.app.metadataCache.getFileCache(f)!==null);this.changed();}
   }
-  children(id:string):Resource[]{return [...(this.refs.get(id)||[])].map(x=>this.resources.get(x)).filter((r):r is Resource=>!!r?.available&&r.kind!=="note");}
-  references(id:string):Resource[]{return [...(this.parents.get(id)||[])].map(x=>this.resources.get(x)).filter((r):r is Resource=>!!r?.available);}
+  children(id:string):Resource[]{return [...new Set([...(this.refs.get(id)||[]),...(this.derivedChildren.get(id)||[])])].map(x=>this.resources.get(x)).filter((r):r is Resource=>!!r?.available&&r.kind!=="note");}
+  async addDerived(file:TFile,sources:string[],scope?:string){
+    const r=this.resourceFor(file),next={...r,derivedFrom:unique([...(r.derivedFrom||[]),...sources]),updated:this.tick()};
+    this.setResource(next);this.saveResource(next);
+    const c=scope?this.collection(scope):undefined;if(c)this.addMembers(c.id,[r.id]);
+    await this.flush();this.changed();
+  }
+  references(id:string):Resource[]{return [...new Set([...(this.parents.get(id)||[]),...(this.resources.get(id)?.derivedFrom||[])])].map(x=>this.resources.get(x)).filter((r):r is Resource=>!!r?.available);}
   async summary(r:Resource):Promise<string>{
     if(r.kind!=="note"||r.size>512*1024)return "";
     const cached=this.summaries.get(r.id);if(cached?.modified===r.modified)return cached.text;
@@ -451,12 +504,49 @@ export class WorkspaceStore extends Component {
   async createNote(title:string,scope=this.activeScope,body=""):Promise<TFile>{
     await this.ready;this.requireWritable();if(!validTitle(title))throw Error("Invalid title");
     const id=newId();await this.ensureFolder(NOTE_ROOT);
+    const c=this.collection(scope);
+    if(!body&&c){let folder:CollectionRecord|undefined=c;const seen=new Set<string>();while(folder&&!seen.has(folder.id)){seen.add(folder.id);if(folder.template){const file=this.fileFor(folder.template);if(file){body=(await this.app.vault.cachedRead(file)).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/,"").replace(/\{\{title\}\}/g,title.trim()).replace(/\{\{date\}\}/g,new Date().toLocaleDateString("en-CA")).replace(/\{\{cursor\}\}/g,"");}break;}folder=folder.parent?this.collections.get(folder.parent):undefined;}}
     const content="---\ncompressed-id: "+JSON.stringify(id)+"\ntitle: "+JSON.stringify(title.trim())+"\naliases:\n  - "+JSON.stringify(title.trim())+"\n---\n\n"+body;
     const file=await this.app.vault.create(NOTE_ROOT+"/"+id+".md",content);
     const r=this.indexFile(file);const record={...r,title:title.trim(),updated:this.tick()};
     this.setResource(record);this.saveResource(record);
-    const c=this.collection(scope);if(c)this.addMembers(c.id,[r.id]);
+    if(c)this.addMembers(c.id,[r.id]);
+    if(scope.startsWith(TAG_SCOPE))await this.addTag(r.id,scope.slice(TAG_SCOPE.length));
     await this.flush();return file;
+  }
+  async adoptMigrated(file:TFile,id:string,title:string,hash?:string){
+    this.requireWritable();const previous=this.resources.get(id),current=this.resourceFor(file);
+    if(current.id!==id){this.resources.delete(current.id);this.paths.set(file.path,id);}
+    const next={...current,...previous,id,path:file.path,title,hash:hash||previous?.hash,available:true,updated:this.tick()};
+    this.setResource(next);this.saveResource(next);this.paths.set(file.path,id);this.changed();
+  }
+  async mergeMigratedResource(from:string,to:string){
+    if(from===to)return;
+    const old=this.resources.get(from),target=this.resources.get(to);
+    if(!old||!target)throw Error("Unknown resource in migration merge");
+    const replace=(ids:string[])=>unique(ids.map(x=>x===from?to:x));
+    const next={...target,names:unique([...(target.names||[]),...(old.names||[]),old.title||old.path]),derivedFrom:replace([...(target.derivedFrom||[]),...(old.derivedFrom||[])]),updated:this.tick()};
+    this.setResource(next);this.saveResource(next);
+    const view=(v:ViewConfig):ViewConfig=>{
+      const positions={...v.positions};if(positions[from]&&!positions[to])positions[to]=positions[from]!;delete positions[from];
+      const sessionStates={...v.sessionStates};if(sessionStates[from]&&!sessionStates[to])sessionStates[to]=sessionStates[from]!;delete sessionStates[from];
+      return {...v,pinned:replace(v.pinned),order:replace(v.order),session:replace(v.session),selected:v.selected===from?to:v.selected,positions,sessionStates,recentIds:replace(v.recentIds),shortcutIds:unique(v.shortcutIds.map(x=>x==="resource:"+from?"resource:"+to:x))};
+    };
+    for(const c of this.listCollections(true)){
+      if(c.members.includes(from)){this.addMembers(c.id,[to]);this.removeMember(c.id,from);}
+      this.updateCollection(c.id,{view:view(this.view(COLLECTION_SCOPE+c.id)),home:c.home===from?to:c.home,template:c.template===from?to:c.template});
+    }
+    for(const scope of this.scopes.keys())this.setView(scope,view(this.view(scope)));
+    for(const r of this.resources.values())if(r.derivedFrom?.includes(from)){const next={...r,derivedFrom:replace(r.derivedFrom),updated:this.tick()};this.setResource(next);this.saveResource(next);}
+  }
+  async restoreMigrationIndex(raw:string){
+    const index=readIndex(raw);
+    await this.writes;clearTimeout(this.timer);
+    this.pendingResources.clear();this.pendingCollections.clear();this.pendingScopes.clear();this.records.clear();this.collections.clear();this.scopes.clear();this.resources.clear();this.paths.clear();this.hashes.clear();this.derivedChildren.clear();this.refs.clear();this.parents.clear();
+    this.applyIndex(index);this.reindex();this.blocked=false;this.indexReady=true;await this.ensureFolder(WORKSPACE_ROOT);
+    const file=this.app.vault.getFileByPath(INDEX_PATH);
+    if(file)await this.app.vault.modify(file,raw);else await this.app.vault.create(INDEX_PATH,raw);
+    this.changed();void this.scanReferences();
   }
   async setProperty(file:TFile,key:string,value:string){
     this.requireWritable();

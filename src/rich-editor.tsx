@@ -1,3 +1,4 @@
+import { InlinePanel, InlinePicker } from "./inline-panel";
 import {
   BoldItalicUnderlineToggles, ButtonWithTooltip, CodeToggle,
   HighlightToggle, InsertFrontmatter,
@@ -8,7 +9,7 @@ import {
   createRootEditorSubscription$, currentSelection$, activeEditor$, rootEditor$, realmPlugin, useCellValue, currentBlockType$, editorInTable$, editorInFocus$, readOnly$, $createTableNode, $createCodeBlockNode, type Translation,
 } from "@mdxeditor/editor";
 import { Root as ToolbarRoot } from "@radix-ui/react-toolbar";
-import { FuzzySuggestModal, Modal, Notice, Setting, type App, type MarkdownView, type TFile } from "obsidian";
+import { Notice, Setting, type App, type MarkdownView, type TFile } from "obsidian";
 import { Component, useContext, useMemo, type ErrorInfo, type ReactNode, type FC } from "react";
 import { createPortal } from "react-dom";
 import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, $createParagraphNode, HISTORY_PUSH_TAG, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
@@ -100,9 +101,9 @@ async function saveAttachment(app: App, path: string, file: File): Promise<TFile
   return app.vault.createBinary(destination, await file.arrayBuffer());
 }
 
-class VaultPicker extends FuzzySuggestModal<TFile> {
+class VaultPicker extends InlinePicker<TFile> {
   constructor(app: App, private readonly kind: PickerKind, private readonly choose: (file: TFile) => void) {
-    super(app);
+    super(app,"editor");
     this.setPlaceholder(kind === "note" ? tr("Choose a note to link", "选择要链接的笔记") :
       kind === "image" ? tr("Choose a vault image", "选择库内图片") : tr("Choose a vault file", "选择库内文件"));
   }
@@ -116,20 +117,26 @@ class VaultPicker extends FuzzySuggestModal<TFile> {
   onChooseItem(file: TFile): void { this.choose(file); }
 }
 
-class AttachmentModal extends Modal {
+class AttachmentModal extends InlinePanel {
   constructor(app: App, private readonly kind: "image" | "attachment", private readonly path: string,
-    private readonly valid: () => boolean, private readonly insert: (markdown: string) => void) { super(app); }
+    private readonly valid: () => boolean, private readonly insert: (markdown: string) => void) { super(app,"editor"); }
 
   onOpen(): void {
     this.setTitle(this.kind === "image" ? tr("Insert image", "插入图片") : tr("Insert attachment", "插入附件"));
-    const pick = new Setting(this.contentEl).setName(tr("From vault", "从笔记库选择"));
-    pick.addButton(button => button.setButtonText(tr("Choose", "选择")).onClick(() => {
-      this.close();
-      new VaultPicker(this.app, this.kind, file => {
-        if (this.valid()) this.insert(wikiMarkup(this.app, file, this.path, true));
-      }).open();
-    }));
-
+    const results=this.contentEl.createDiv({cls:"cw-attachment-results"});
+    const search=results.createEl("input",{cls:"cw-picker-search",attr:{type:"search",placeholder:tr("Search vault resources","搜索库内资源")}});
+    const list=results.createDiv({cls:"cw-picker-results"});
+    let limit=60;
+    const render=()=>{
+      list.empty();const store=workspaceStore(this.app),query=search.value.toLocaleLowerCase().trim();
+      const files=this.app.vault.getFiles().filter(f=>!isMetadata(f.path)&&validWikiPath(f)&&(this.kind!=="image"||imageExtensions.has(f.extension.toLowerCase()))).filter(f=>(store?.titleFor(f)||f.name).toLocaleLowerCase().includes(query)||f.path.toLocaleLowerCase().includes(query));
+      for(const file of files.slice(0,limit)){
+        const button=list.createEl("button",{cls:"cw-picker-item",text:store?.titleFor(file)||file.name});
+        button.onclick=()=>{if(this.valid()){this.close();this.insert(wikiMarkup(this.app,file,this.path,true));}};
+      }
+      if(files.length>limit){const more=list.createEl("button",{cls:"cw-picker-more",text:tr("Show more","显示更多")});more.onclick=()=>{limit+=60;render();};}
+    };
+    search.addEventListener("input",()=>{limit=60;render();});render();
     const input = this.contentEl.createEl("input", { attr: { type: "file", multiple: "" } });
     input.hidden = true;
     if (this.kind === "image") input.accept = "image/*";
@@ -166,8 +173,8 @@ class AttachmentModal extends Modal {
   onClose(): void { this.contentEl.empty(); }
 }
 
-class UrlModal extends Modal {
-  constructor(app: App, private readonly image: boolean, private text: string, private readonly insert: (markdown: string) => void) { super(app); }
+class UrlModal extends InlinePanel {
+  constructor(app: App, private readonly image: boolean, private text: string, private readonly insert: (markdown: string) => void) { super(app,"editor"); }
   onOpen(): void {
     this.setTitle(this.image ? tr("Image URL", "网络图片") : tr("Insert link", "插入链接"));
     let url = "";
