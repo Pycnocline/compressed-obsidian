@@ -1,11 +1,11 @@
 import { Component, FileView, Notice, type App, type Plugin, type View, type WorkspaceLeaf, type ViewState } from "obsidian";
 import { WorkspaceStore } from "./workspace-store";
 import { ResourceWorkspaceView, WORKSPACE_VIEW } from "./workspace-view";
-import { TextPrompt, runWorkspace } from "./workspace-dialogs";
-import { isManagedNote, managedAssetHash, isMetadata } from "./workspace-model";
+import { runWorkspace, reportWorkspaceError } from "./workspace-dialogs";
+import { isManagedNote, managedAssetHash, isMetadata, validTitle } from "./workspace-model";
 import { tr } from "./settings";
 
-type TitleBinding={element:HTMLElement;view:FileView;originalEditable:string|null;originalRole:string|null;originalTab:string|null;observer:MutationObserver;dispose:()=>void};
+type TitleBinding={element:HTMLElement;view:FileView;file:import("obsidian").TFile|null;originalEditable:string|null;originalRole:string|null;originalTab:string|null;observer:MutationObserver;apply:()=>void;dispose:()=>void};
 type HostView=FileView & {leaf:WorkspaceLeaf};
 type HostLeaf=WorkspaceLeaf & {tabHeaderEl?:HTMLElement;updateHeader?:()=>void};
 /** Swap only the file-explorer view; core file operations and other views stay
@@ -116,10 +116,9 @@ export class WorkspaceController extends Component {
       for(const element of view.containerEl.querySelectorAll<HTMLElement>(".inline-title,.view-header-title")){
         seen.add(element);
         const existing=this.titles.get(element);
-        if(existing&&existing.view!==view){existing.dispose();this.titles.delete(element);}
+        if(existing&&(existing.view!==view||existing.file!==view.file)){existing.dispose();this.titles.delete(element);}
         if(!this.titles.has(element))this.bindTitle(element,view);
-        if(element.textContent!==title)element.textContent=title;
-        if(element.getAttribute("contenteditable")!=="false")element.setAttribute("contenteditable","false");
+        this.titles.get(element)?.apply();
       }
       const tab=(leaf as HostLeaf).tabHeaderEl?.querySelector<HTMLElement>(".workspace-tab-header-inner-title");
       if(tab){tabs.add(tab);this.tabTitles.set(tab,view);if(tab.textContent!==title)tab.textContent=title;}
@@ -130,26 +129,71 @@ export class WorkspaceController extends Component {
   }
   private bindTitle(element:HTMLElement,view:FileView){
     const originalEditable=element.getAttribute("contenteditable"),originalRole=element.getAttribute("role"),originalTab=element.getAttribute("tabindex");
-    const apply=()=>{const text=this.desired(view);if(text&&element.textContent!==text)element.textContent=text;};
-    const rename=()=>{
-      if(!view.file)return;const resource=this.store.resourceFor(view.file);
-      new TextPrompt(this.app,tr("Resource name","资源名称"),resource.title||view.file.basename,name=>this.store.renameResource(resource.id,name),false,"editor").open();
+    let input:HTMLInputElement|undefined,saving=false,disposed=false;
+    const apply=()=>{
+      if(disposed||input||saving)return;
+      const title=this.desired(view);
+      if(title&&element.textContent!==title)element.textContent=title;
     };
-    const down=(event:Event)=>{event.preventDefault();event.stopImmediatePropagation();};
-    const click=(event:MouseEvent)=>{down(event);rename();};
-    const key=(event:KeyboardEvent)=>{if(event.key==="Enter"||event.key===" "){down(event);rename();}};
+    const rename=()=>{
+      if(input||saving||!view.file||this.store.storageBlocked)return;
+      const file=view.file,resource=this.store.resourceFor(file),initial=resource.title||file.basename;
+      const field=element.ownerDocument.createElement("input");
+      field.className="cw-title-input";field.type="text";field.value=initial;field.maxLength=240;
+      field.setAttribute("aria-label",tr("Resource name","资源名称"));field.autocomplete="off";
+      field.setAttribute("enterkeyhint","done");
+      input=field;element.classList.add("cw-title-editing");element.replaceChildren(field);
+      let ended=false;
+      const finish=(commit:boolean)=>{
+        if(ended)return;ended=true;
+        const value=field.value.trim();input=undefined;element.classList.remove("cw-title-editing");
+        if(disposed||!element.isConnected||view.file!==file){apply();return;}
+        if(!commit||value===initial||!validTitle(value)){
+          if(commit&&value!==initial&&!validTitle(value))new Notice(tr("Enter a valid name.","请输入有效名称。"));
+          apply();return;
+        }
+        saving=true;element.textContent=value;
+        void this.store.renameResource(resource.id,value).catch(reportWorkspaceError).finally(()=>{
+          saving=false;apply();this.schedule();
+        });
+      };
+      field.addEventListener("blur",()=>finish(true),{once:true});
+      field.addEventListener("keydown",event=>{
+        event.stopPropagation();
+        if(event.isComposing||event.keyCode===229)return;
+        if(event.key==="Enter"||event.key==="Escape"){
+          event.preventDefault();
+          finish(event.key==="Enter");
+        }
+      });
+      for(const name of ["beforeinput","input","change","paste","cut","compositionstart","compositionupdate","compositionend","mousedown","pointerdown","click","focusin","focusout"]){
+        field.addEventListener(name,event=>event.stopPropagation());
+      }
+      // Focus synchronously in the original tap handler for iOS keyboards.
+      field.focus({preventScroll:true});field.setSelectionRange(initial.length,initial.length);
+    };
+    const down=(event:Event)=>{if(event.target===input)return;event.preventDefault();event.stopImmediatePropagation();};
+    const click=(event:MouseEvent)=>{if(event.target===input)return;down(event);rename();};
+    const key=(event:KeyboardEvent)=>{if(event.target===input)return;if(event.key==="Enter"||event.key===" "){down(event);rename();}};
     element.setAttribute("contenteditable","false");element.setAttribute("role","button");element.setAttribute("tabindex","0");element.classList.add("cw-logical-title");
     element.addEventListener("mousedown",down,true);
     element.addEventListener("click",click,true);element.addEventListener("keydown",key,true);
-    const observer=new MutationObserver(apply);observer.observe(element,{childList:true,characterData:true,subtree:true});
+    const observer=new MutationObserver(()=>{
+      if(input&&!element.contains(input)){
+        // Obsidian may refresh its title while metadata changes. Keep the
+        // active field and draft instead of replacing it with the file UUID.
+        element.replaceChildren(input);input.focus({preventScroll:true});
+      }else apply();
+    });observer.observe(element,{childList:true,characterData:true,subtree:true});
     const restore=(name:string,value:string|null)=>{if(value===null)element.removeAttribute(name);else element.setAttribute(name,value);};
     const dispose=()=>{
-      observer.disconnect();element.removeEventListener("mousedown",down,true);element.removeEventListener("click",click,true);element.removeEventListener("keydown",key,true);
-      element.classList.remove("cw-logical-title");restore("contenteditable",originalEditable);restore("role",originalRole);restore("tabindex",originalTab);
+      disposed=true;input=undefined;observer.disconnect();element.removeEventListener("mousedown",down,true);element.removeEventListener("click",click,true);element.removeEventListener("keydown",key,true);
+      element.classList.remove("cw-logical-title","cw-title-editing");restore("contenteditable",originalEditable);restore("role",originalRole);restore("tabindex",originalTab);
       if(element.isConnected&&view.file)element.textContent=view.file.basename;
     };
-    this.titles.set(element,{element,view,originalEditable,originalRole,originalTab,observer,dispose});apply();
+    this.titles.set(element,{element,view,file:view.file,originalEditable,originalRole,originalTab,observer,apply,dispose});apply();
   }
+
   private restoreTitles(){
     for(const b of this.titles.values())b.dispose();this.titles.clear();
     for(const [view,method] of this.displayMethods)view.getDisplayText=method;this.displayMethods.clear();

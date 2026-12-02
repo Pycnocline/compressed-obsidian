@@ -790,3 +790,9 @@
 .is-phone .cdv-host button.cdv-button{min-height:36px;padding:7px;font-size:var(--font-ui-smaller)}
 .is-phone .cdv-page-row button.cdv-button>span:last-child{display:none}
 .is-phone .cdv-frame{min-height:420px}
+
+/* Logical title editing uses an ordinary input in the original title slot,
+   not the host's physical-path rename handler. */
+body .cw-logical-title.cw-title-editing{overflow:visible;cursor:text;}
+body .cw-logical-title>.cw-title-input{appearance:none;-webkit-appearance:none;display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;height:auto;min-height:0;padding:0!important;margin:0!important;border:0!important;border-radius:0!important;outline:0!important;background:transparent!important;box-shadow:none!important;color:inherit;font:inherit;line-height:inherit;letter-spacing:inherit;text-align:inherit;}
+body .view-header-title.cw-title-editing{flex:1;min-width:0;}

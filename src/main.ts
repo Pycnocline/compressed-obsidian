@@ -5,6 +5,7 @@ import { formatMarkdownSpacing } from "./spacing";
 import { WorkspaceController } from "./workspace-controller";
 import { ROOT_SCOPE } from "./workspace-store";
 import { DocumentViews } from "./document-view";
+import { registerInlinePanels } from "./inline-panel";
 
 export default class CompressedObsidian extends Plugin {
   private editorSettings = { ...defaults };
@@ -16,6 +17,7 @@ export default class CompressedObsidian extends Plugin {
 
   async onload(): Promise<void> {
     this.editorSettings = this.savedSettings = loadSettings(await this.loadData());
+    registerInlinePanels(this);
     this.documentViews=this.addChild(new DocumentViews(this,this.app,this.editorSettings.documentViewsEnabled));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors));

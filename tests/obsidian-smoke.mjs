@@ -135,9 +135,12 @@ try {
     await waitFor(() => ev('!document.querySelector(".notice")'), "dismiss previous notices");
   };
   const tapToolbar = async (name, p) => {
-    const point = await ev(`(()=>{const b=[...document.querySelectorAll(".compressed-toolbar button")].find(el=>el.getAttribute("aria-label")===${JSON.stringify(name)});if(!b)throw new Error("Missing toolbar button");const t=b.closest(".compressed-toolbar");t.scrollLeft+=b.getBoundingClientRect().left-t.getBoundingClientRect().left-(t.clientWidth-b.getBoundingClientRect().width)/2;const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
-    const hit = await ev(`(()=>{const b=document.elementFromPoint(${point.x},${point.y});const t=document.querySelector(".compressed-toolbar");const target=[...t.querySelectorAll("button")].find(e=>e.getAttribute("aria-label")===${JSON.stringify(name)});return {matches:b?.closest("button")===target,hit:b?.outerHTML.slice(0,300),target:target.getBoundingClientRect().toJSON(),toolbar:t.getBoundingClientRect().toJSON(),scroll:t.scrollLeft,header:document.querySelector(".compressed-view-header")?.getBoundingClientRect().toJSON()}})()`);
-    assert(hit.matches, "toolbar target is visible: " + JSON.stringify(hit));
+    let previous=null;
+    const point=await waitFor(async()=>{
+      const result=await ev(`(()=>{const t=document.querySelector(".compressed-toolbar"),b=[...t?.querySelectorAll("button")||[]].find(el=>el.getAttribute("aria-label")===${JSON.stringify(name)});if(!b)return null;const a=t.getBoundingClientRect(),r0=b.getBoundingClientRect();t.scrollLeft+=r0.left-a.left-(t.clientWidth-r0.width)/2;const r=b.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {x,y,matches:document.elementFromPoint(x,y)?.closest("button")===b};})()`);
+      const stable=result?.matches&&previous?.matches&&Math.abs(result.x-previous.x)<1&&Math.abs(result.y-previous.y)<1;
+      previous=result;return stable?{x:result.x,y:result.y}:false;
+    },"stable toolbar target: "+name);
     if (p.mobile) {
       await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
       await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -166,6 +169,31 @@ try {
     },"stable click target "+selector);
     await clickPoint(point,p);
   };
+  const actionGeometry=async(profile,where)=>{
+    const m=await waitFor(()=>ev(`(()=>{const p=document.querySelector(".cw-action-page");if(!p||!p.isConnected)return false;const h=p.querySelector(".cw-action-header"),c=p.querySelector(".cw-action-content"),drawer=p.closest(".workspace-drawer"),host=p.parentElement,rect=e=>e.getBoundingClientRect().toJSON();if(!h||!c||p.getBoundingClientRect().width<100)return false;return {page:rect(p),header:rect(h),content:rect(c),host:rect(host),drawer:drawer?.className||"",background:getComputedStyle(p).backgroundColor,scrollWidth:c.scrollWidth,clientWidth:c.clientWidth,rows:[...c.querySelectorAll(".setting-item")].filter(e=>e.getBoundingClientRect().height>0).map(e=>({r:rect(e),bg:getComputedStyle(e).backgroundColor,radius:getComputedStyle(e).borderTopLeftRadius,children:[...e.querySelectorAll(".setting-item-name,.setting-item-description,.setting-item-control,input:not([type=file]),select,button,.checkbox-container")].filter(x=>x.getBoundingClientRect().width>0&&x.getBoundingClientRect().height>0).map(x=>({class:x.className,text:x.textContent.slice(0,45),r:rect(x)}))})),hit:h.querySelector("button").contains(document.elementFromPoint(rect(h.querySelector("button")).x+18,rect(h.querySelector("button")).y+18))};})()`),"action geometry");
+    assert(m.page.left>=m.host.left-2&&m.page.right<=m.host.right+2&&m.page.top>=m.host.top-2&&m.page.bottom<=m.host.bottom+2,JSON.stringify(m));
+    assert(m.page.top>=0&&m.page.bottom<=profile.height+2,JSON.stringify(m));
+    assert(m.header.bottom<=m.content.top+1&&m.scrollWidth<=m.clientWidth+1,JSON.stringify(m));
+    if(profile.mobile){
+      assert(m.drawer.includes(where==="editor"?"mod-right":"mod-left"),JSON.stringify(m));
+      assert(m.page.top>=40,"native safe area: "+JSON.stringify(m));
+      assert.equal(m.background,"rgba(0, 0, 0, 0)");
+    }
+    for(const row of m.rows){
+      assert.equal(row.bg,"rgba(0, 0, 0, 0)","no host pill background");
+      assert(parseFloat(row.radius)<=8,"no rounded row pill");
+      for(const child of row.children){
+        assert(child.r.left>=row.r.left-1&&child.r.right<=row.r.right+1&&child.r.top>=row.r.top-2&&child.r.bottom<=row.r.bottom+2,"form child overflow "+JSON.stringify({row,child}));
+      }
+    }
+    await waitFor(()=>ev('(()=>{const b=document.querySelector(".cw-action-back"),r=b?.getBoundingClientRect();return r&&b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()'),"drawer back button reachable");
+  };
+  const swipe=async(start,end)=>{
+    await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{...start,id:1}]});
+    for(let i=1;i<=8;i++){await send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:start.x+(end.x-start.x)*i/8,y:start.y+(end.y-start.y)*i/8,id:1}]});await delay(15);}
+    await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  };
+  const actionClosed=async()=>waitFor(()=>ev('!document.querySelector(".cw-action-page")&&!app.workspace.getLeavesOfType("compressed-action-drawer").length'),"action closes without orphan leaves");
   const focusText=async text=>{
     assert(await select(text,true));
     await ev(`(()=>{const s=getSelection();const e=s.anchorNode.parentElement;const scroll=e.closest(".compressed-note-scroll");const a=e.getBoundingClientRect(),b=scroll.getBoundingClientRect();scroll.scrollTop+=a.top-b.top-b.height/3;})()`);
@@ -443,10 +471,21 @@ try {
       await tapToolbar("Insert image",profile);
       await waitFor(()=>ev('!!document.querySelector(".cw-action-page .cw-picker-search")'),"native image modal");
       assert(await ev('document.querySelector(".cw-action-page input[type=file]").accept==="image/*"'));
+      await delay(250);await actionGeometry(profile,"editor");
+      assert.equal(await ev('app.workspace.activeLeaf.view.getViewType()'),"markdown");
+      if(profile.mobile){
+        assert(await ev('!!document.querySelector(".workspace-drawer.mod-right .cw-action-page")'));
+        if(process.env.CW_CAPTURE&&profile.phone){
+          await ev('document.body.classList.add("theme-dark");document.body.classList.remove("theme-light")');await delay(200);
+          const shot=await send("Page.captureScreenshot",{format:"png"});await writeFile(process.env.CW_CAPTURE+"-image-"+profile.width+".png",Buffer.from(shot.data,"base64"));
+        }
+      }
       await waitFor(()=>ev('!!document.querySelector(".cw-action-page .cw-picker-search")'),"vault image picker");
       await ev(`(()=>{const i=document.querySelector(".cw-action-page .cw-picker-search");i.value="image.png";i.dispatchEvent(new Event("input",{bubbles:true}))})()`);
       await waitFor(()=>ev('!![...document.querySelectorAll(".cw-action-page .cw-picker-item")].find(e=>e.textContent.includes("image.png"))'),"image suggestion");
-      await ev(`[...document.querySelectorAll(".cw-action-page .cw-picker-item")].find(e=>e.textContent.includes("image.png")).click()`);
+      const imageIndex=await ev('[...document.querySelectorAll(".cw-action-page .cw-picker-item")].findIndex(e=>e.textContent.includes("image.png"))');
+      assert(imageIndex>=0);await clickElement(".cw-action-page .cw-picker-item",profile,imageIndex);
+      await actionClosed();
       await waitFor(async()=> (await value()).includes("Cursor![[image.png]] before text"),"vault image inserted at original cursor");
       assert(await select("End marker",true));await delay(100);
       await tapToolbar("Insert attachment",profile);
@@ -470,6 +509,23 @@ try {
       await waitFor(()=>ev('!!document.querySelector(".cw-action-page input[type=url]")'),"native link modal");
       await ev(`(()=>{const i=document.querySelector(".cw-action-page input[type=url]");i.value="https://example.com";i.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Insert").click()})()`);
       await waitFor(async()=> (await value()).includes("[before text](https://example.com)"),"native link replaces selection");
+      assert(await select("End marker",true));await delay(100);
+      await tapToolbar("Insert image",profile);
+      await waitFor(()=>ev('[...document.querySelectorAll(".cw-action-page button")].some(b=>b.textContent==="Enter URL")'),"network image action");
+      const beforeUrl=await ev('(()=>{window.__cwOriginalAction=document.querySelector(".cw-action-page");return app.workspace.getLeavesOfType("compressed-action-drawer").length})()');
+      const urlIndex=await ev('[...document.querySelectorAll(".cw-action-page button")].findIndex(b=>b.textContent==="Enter URL")');
+      await clickElement(".cw-action-page button",profile,urlIndex);
+      await waitFor(()=>ev('document.querySelector(".cw-url-fields input[type=url]")?.getBoundingClientRect().height>0'),"inline image URL");
+      assert(await ev('window.__cwOriginalAction===document.querySelector(".cw-action-page")'));
+      assert.equal(await ev('app.workspace.getLeavesOfType("compressed-action-drawer").length'),beforeUrl);
+      await actionGeometry(profile,"editor");
+      await clickElement(".cw-action-back",profile);
+      await actionClosed();
+      if(profile.mobile){
+        assert(await select("End marker",true));await delay(100);await tapToolbar("Insert image",profile);
+        await waitFor(()=>ev('!!document.querySelector(".workspace-drawer.mod-right .cw-action-page")'),"drawer reopen");
+        await ev('app.workspace.rightSplit.collapse()');await actionClosed();
+      }
       await updateSettings({mobileToolbarPosition:"header"});
       await open(name+".md");
     });
@@ -661,13 +717,78 @@ try {
       await waitFor(()=>workspaceCall(`return store.view("collection:"+${JSON.stringify(fixture.project)}).filter==="Flight manual";`),"saved search filter");
       await workspaceCall(`store.setView("collection:"+${JSON.stringify(fixture.project)},{filter:"",kind:"all",group:"none",sort:"name"});await store.flush();return true;`);
     });
+    if(profile.mobile)await step(profile.name+" drawer forms, nested indent, transition and swipe navigation",async()=>{
+      await navTo(fixture.project);await delay(250);
+      await ev('document.body.classList.add("theme-dark");document.body.classList.remove("theme-light")');
+      const rootBg=await ev(`(()=>{const root=document.querySelector(".cw-workspace"),drawer=root.closest(".workspace-drawer");return {root:getComputedStyle(root).backgroundColor,drawer:getComputedStyle(drawer).backgroundColor,heading:getComputedStyle(root.querySelector(".cw-pane-heading")).backgroundColor};})()`);
+      assert.equal(rootBg.root,"rgba(0, 0, 0, 0)");assert.equal(rootBg.heading,"rgba(0, 0, 0, 0)");assert.notEqual(rootBg.drawer,"rgba(0, 0, 0, 0)");
+      await clickElement('.cw-list-heading button[aria-label="View preferences"]',profile);
+      await waitFor(()=>ev('!!document.querySelector(".cw-stepper")'),"view preferences stepper");
+      await delay(250);await actionGeometry(profile,"workspace");
+      assert(await ev('!document.querySelector(".cw-action-page input[type=range]")'));
+      let initial=await ev('Number(document.querySelector(".cw-stepper output").textContent)');
+      await clickElement(initial===5?'.cw-stepper button[aria-label="Decrease preview lines"]':'.cw-stepper button[aria-label="Increase preview lines"]',profile);
+      const expected=initial===5?4:initial+1;
+      await waitFor(()=>workspaceCall(`return store.view("collection:"+${JSON.stringify(fixture.project)}).previewLines===${expected};`),"stepper persists");
+      if(process.env.CW_CAPTURE&&profile.phone){const shot=await send("Page.captureScreenshot",{format:"png"});await writeFile(process.env.CW_CAPTURE+"-prefs-"+profile.width+".png",Buffer.from(shot.data,"base64"));}
+      await clickElement(".cw-action-back",profile);await actionClosed();
+      await waitFor(()=>ev('!document.querySelector(".cw-workspace").classList.contains("cw-swiping")'),"gesture reset");
+      const wide=await ev('document.querySelector(".cw-workspace").classList.contains("cw-wide")');
+      if(!wide){
+        // Real touch, not synthetic click or touchend-only dispatch.
+        const r=await ev('document.querySelector(".cw-count").getBoundingClientRect().toJSON()');
+        const y=r.top+r.height/2;
+        await swipe({x:r.right-35,y},{x:r.left+35,y});
+        await waitFor(()=>ev('document.querySelector(".cw-workspace").classList.contains("cw-show-nav")'),"left swipe returns to navigation");
+        assert(await ev('!app.workspace.leftSplit.collapsed'),"drawer remains open after back");
+      }
+      await delay(250);
+      const rowSelector=id=>'.cw-collection-row[data-collection-id="'+id+'"]';
+      const parent=rowSelector(fixture.project),child=rowSelector(fixture.sub);
+      await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(child)})`),"nested row visible");
+      const nesting=await ev(`(()=>{const a=document.querySelector(${JSON.stringify(parent)}),b=document.querySelector(${JSON.stringify(child)}),r=e=>e.getBoundingClientRect(),icon=e=>r(e.querySelector(".cw-custom-icon")).left;return {depth:[a.dataset.depth,b.dataset.depth],delta:icon(b)-icon(a),parentIcon:r(a.querySelector(".cw-custom-icon")).width,childIcon:r(b.querySelector(".cw-custom-icon")).width,labels:[a,b].map(e=>r(e.querySelector(".cw-nav-label")).width)};})()`);
+      assert.deepEqual(nesting.depth,["0","1"]);assert(Math.abs(nesting.delta-16)<=1&&nesting.parentIcon===nesting.childIcon&&nesting.labels.every(n=>n>20),JSON.stringify(nesting));
+      await clickElement(parent+" .cw-tree-chevron",profile);await waitFor(()=>ev(`!document.querySelector(${JSON.stringify(child)})`),"collapse subtree");
+      await clickElement(parent+" .cw-tree-chevron",profile);await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(child)})`),"expand subtree");
+      await clickElement(child+" .cw-collection-open",profile);
+      await waitFor(()=>ev(`document.querySelector(".cw-list-heading").textContent.includes("Exam "+${i})`),"nested navigation");
+      if(!wide){
+        const r=await ev('document.querySelector(".cw-count").getBoundingClientRect().toJSON()'),y=r.top+r.height/2;
+        await swipe({x:r.left+35,y},{x:r.right-35,y});
+        await waitFor(()=>ev('document.querySelector(".cw-workspace").classList.contains("cw-show-nav")'),"right swipe returns to navigation");
+        await navTo(fixture.sub);await delay(250);
+        const r2=await ev('document.querySelector(".cw-view-body").getBoundingClientRect().toJSON()');
+        const x=r2.left+r2.width/2,y2=r2.top+Math.min(100,r2.height/2);
+        await swipe({x,y:y2},{x,y:y2+Math.min(80,r2.bottom-y2-5)});
+        assert(await ev('document.querySelector(".cw-workspace").classList.contains("cw-show-list")'),"vertical swipe does not navigate");
+      }
+      await workspaceCall(`store.setView("collection:"+${JSON.stringify(fixture.project)},{previewLines:${initial}});return true;`);
+      await navTo(fixture.project);
+    });
     await step(profile.name+" logical note title and native editor compatibility",async()=>{
       await open(fixture.note);
       await waitFor(()=>ev(`document.querySelector(".workspace-leaf.mod-active .inline-title")?.textContent===${JSON.stringify("Flight manual "+i)}`),"UUID hidden in inline title");
-      await clickElement(".workspace-leaf.mod-active .inline-title",profile);
-      await waitFor(()=>ev('!![...document.querySelectorAll(".cw-action-page input")].find(e=>e.getAttribute("aria-label")==="Resource name")'),"logical title edit dialog");
-      await ev(`(()=>{const e=document.querySelector(".cw-action-page input[aria-label='Resource name']");e.value=${JSON.stringify("Renamed manual "+i)};e.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Apply").click();})()`);
+      const titleSelector=".workspace-leaf.mod-active .inline-title";
+      const inputSelector=titleSelector+" .cw-title-input";
+      const beginTitle=async()=>{
+        await clickElement(titleSelector,profile);
+        await waitFor(()=>ev(`document.activeElement===document.querySelector(${JSON.stringify(inputSelector)})&&!!document.querySelector(${JSON.stringify(inputSelector)})`),"inline title input focused");
+        assert(await ev('!document.querySelector(".cw-action-page")&&!app.workspace.getLeavesOfType("compressed-action-drawer").length'));
+        const g=await ev(`(()=>{const input=document.querySelector(${JSON.stringify(inputSelector)}),a=input.getBoundingClientRect(),b=input.parentElement.getBoundingClientRect();return {a:a.toJSON(),b:b.toJSON(),font:getComputedStyle(input).fontSize,parentFont:getComputedStyle(input.parentElement).fontSize};})()`);
+        assert(g.a.width>20&&g.a.left>=g.b.left-1&&g.a.right<=g.b.right+1&&g.font===g.parentFont,JSON.stringify(g));
+      };
+      await beginTitle();
+      await ev(`(()=>{const e=document.querySelector(${JSON.stringify(inputSelector)});e.value="Cancel this draft";e.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));})()`);
+      await waitFor(()=>ev(`document.querySelector(${JSON.stringify(titleSelector)})?.textContent===${JSON.stringify("Flight manual "+i)}&&!document.querySelector(${JSON.stringify(inputSelector)})`),"escape cancels title");
+      await beginTitle();
+      await ev(`(()=>{const e=document.querySelector(${JSON.stringify(inputSelector)});e.value="   ";e.blur();})()`);
+      await waitFor(()=>ev(`document.querySelector(${JSON.stringify(titleSelector)})?.textContent===${JSON.stringify("Flight manual "+i)}`),"blank title rejected");
+      await beginTitle();
+      await ev(`(()=>{const e=document.querySelector(${JSON.stringify(inputSelector)});e.value="中文组合";e.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));e.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true,cancelable:true}));e.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true}));})()`);
+      assert(await ev(`!!document.querySelector(${JSON.stringify(inputSelector)})`),"IME enter keeps editing");
+      await ev(`(()=>{const e=document.querySelector(${JSON.stringify(inputSelector)});e.value=${JSON.stringify("Renamed manual "+i)};e.dispatchEvent(new Event("input",{bubbles:true}));if(${i}%2===0)e.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));else e.blur();})()`);
       await waitFor(()=>ev(`app.workspace.getActiveFile()?.path===${JSON.stringify(fixture.note)}&&app.workspace.activeLeaf.view.getDisplayText()===${JSON.stringify("Renamed manual "+i)}`),"logical rename without physical move");
+      assert(await ev('!document.querySelector(".cw-action-page")'));
       await assertMode("preview",false,false);
       await waitFor(()=>ev(`app.workspace.activeLeaf.view.getDisplayText()===${JSON.stringify("Renamed manual "+i)}`),"reading mode display title");
       await assertMode("source",false,true);
@@ -716,13 +837,35 @@ try {
     await clickElement('.cw-list-heading button[aria-label="Add resource"]',profiles[3]);
     await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="New note")'),"new note menu");
     await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="New note").closest(".menu-item").click()');
-    await waitFor(()=>ev('!![...document.querySelectorAll(".cw-action-page input")].find(e=>e.getAttribute("aria-label")==="New note")'),"note name dialog");
-    await ev(`(()=>{const e=[...document.querySelectorAll(".cw-action-page input")].find(e=>e.getAttribute("aria-label")==="New note");e.value="UI note";e.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Apply").click();})()`);
+    await waitFor(()=>ev('[...document.querySelectorAll(".cw-inline-field input")].some(e=>e.getAttribute("aria-label")==="New note")'),"inline new note name");
+    assert(await ev('!document.querySelector(".cw-action-page")'));
+    await ev(`(()=>{const e=document.querySelector(".cw-inline-field input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"UI note");e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+    await clickElement('.cw-inline-field button[aria-label="Apply"]',profiles[3]);
     await waitFor(()=>ev('app.workspace.getActiveFile()?.path.startsWith("Compressed Workspace/notes/")&&app.workspace.activeLeaf?.view.getDisplayText()==="UI note"'),"note opened from UI");
     const id=await workspaceCall('return store.all.find(r=>r.title==="UI note").id;');
     const project=await workspaceCall('return store.listCollections().find(c=>c.title==="UI project");');
     assert(project.members.includes(id));
     assert(await workspaceCall(`const f=store.fileFor(${JSON.stringify(id)});return store.link(f,"Target.md",false).endsWith("|UI note]]");`));
+  });
+  await step("Workspace renames resources and organizations in place",async()=>{
+    const f=fixtures[3];await navTo(f.project);await changeSelect("Display mode","list");await delay(250);
+    const tile='.cw-resource[data-resource-id="'+f.otherId+'"]';
+    await clickElement(tile+" .cw-item-menu",profiles[3]);
+    await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Rename display name")'),"rename menu");
+    await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Rename display name").closest(".menu-item").click()');
+    await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(tile+" .cw-inline-field input")})`),"resource row editing");
+    assert(await ev('!document.querySelector(".cw-action-page")'));
+    await ev(`(()=>{const e=document.querySelector(${JSON.stringify(tile+" .cw-inline-field input")});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"Temporary renamed planning");e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));})()`);
+    await waitFor(()=>workspaceCall(`return store.resources.get(${JSON.stringify(f.otherId)}).title==="Temporary renamed planning";`),"row rename saved");
+    await workspaceCall(`await store.renameResource(${JSON.stringify(f.otherId)},"Planning 3");return true;`);
+    await clickElement('.cw-list-heading button[aria-label="Folder options"]',profiles[3]);
+    await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Rename organization")'),"organization rename menu");
+    await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Rename organization").closest(".menu-item").click()');
+    await waitFor(()=>ev('!!document.querySelector(".cw-list-heading .cw-inline-field input")'),"heading editing");
+    assert(await ev('!document.querySelector(".cw-action-page")'));
+    await ev(`(()=>{const e=document.querySelector(".cw-list-heading .cw-inline-field input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"Training renamed");e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));})()`);
+    await waitFor(()=>workspaceCall(`return store.collections.get(${JSON.stringify(f.project)}).title==="Training renamed";`),"organization rename saved");
+    await workspaceCall(`store.updateCollection(${JSON.stringify(f.project)},{title:"Training 3"});store.setView("collection:"+${JSON.stringify(f.project)},{mode:"canvas"});await store.flush();return true;`);
   });
   await step("Managed image paste, internal resource drag and native editor import",async()=>{
     const f=fixtures[0];

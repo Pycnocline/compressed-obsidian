@@ -16,22 +16,6 @@ export const kinds: [ResourceKind|"all",string,string][]=[
 ];
 export const kindLabel=(kind:string)=>{const v=kinds.find(k=>k[0]===kind);return v?tr(v[1],v[2]):kind;};
 
-export class TextPrompt extends InlinePanel {
-  constructor(app:App,private readonly heading:string,private readonly initial:string,private readonly apply:(value:string)=>unknown|Promise<unknown>,private readonly allowEmpty=false,surface:"workspace"|"editor"="workspace"){super(app,surface);}
-  onOpen(){
-    this.setTitle(this.heading);let value=this.initial;
-    const submit=()=>{
-      if(!this.allowEmpty&&!validTitle(value)){new Notice(tr("Enter a valid name.","请输入有效名称。"));return;}
-      this.close();runWorkspace(()=>this.apply(value.trim()));
-    };
-    const input=this.contentEl.createEl("input",{attr:{type:"text",placeholder:tr("Name","名称"),"aria-label":this.heading}});
-    input.value=value;input.addEventListener("input",()=>value=input.value);
-    input.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();submit();}});
-    new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Apply","应用")).setCta().onClick(submit));
-    input.focus();input.select();
-  }
-  onClose(){this.contentEl.empty();}
-}
 export class ConfirmPrompt extends InlinePanel {
   constructor(app:App,private readonly heading:string,private readonly message:string,private readonly apply:()=>unknown|Promise<unknown>){super(app);}
   onOpen(){
@@ -117,7 +101,15 @@ export class ViewOptionsPanel extends InlinePanel {
     const update=(patch:Partial<import("./workspace-model").ViewConfig>)=>this.store.setView(this.scope,patch);
     const v=this.store.view(this.scope);
     for(const [key,label] of [["showDate",tr("Dates","日期")],["showTags",tr("Tags","标签")],["showImages",tr("Feature images","特色图片")],["descendants",tr("Include subfolders","包含子组织")],["showHidden",tr("Show hidden resources","显示隐藏资源")]] as const)new Setting(this.contentEl).setName(label).addToggle(t=>t.setValue(v[key]).onChange(value=>update({[key]:value})));
-    new Setting(this.contentEl).setName(tr("Preview lines","摘要行数")).addSlider(s=>s.setLimits(0,5,1).setValue(v.previewLines).setDynamicTooltip().onChange(value=>update({previewLines:value})));
+    const lines=new Setting(this.contentEl).setName(tr("Preview lines","摘要行数"));
+    const stepper=lines.controlEl.createDiv({cls:"cw-stepper",attr:{role:"group","aria-label":tr("Preview lines","摘要行数")}});
+    let count=v.previewLines;
+    const decrease=stepper.createEl("button",{attr:{type:"button","aria-label":tr("Decrease preview lines","减少摘要行数")}});setIcon(decrease,"minus");
+    const value=stepper.createEl("output",{text:String(count),attr:{"aria-live":"polite"}});
+    const increase=stepper.createEl("button",{attr:{type:"button","aria-label":tr("Increase preview lines","增加摘要行数")}});setIcon(increase,"plus");
+    const refresh=()=>{value.textContent=String(count);decrease.disabled=count<=0;increase.disabled=count>=5;};
+    const step=(direction:number)=>{const next=Math.max(0,Math.min(5,count+direction));if(next===count)return;count=next;update({previewLines:count});refresh();};
+    decrease.onclick=()=>step(-1);increase.onclick=()=>step(1);refresh();
     new Setting(this.contentEl).setName(tr("Title lines","标题行数")).addDropdown(d=>d.addOption("1","1").addOption("2","2").setValue(String(v.titleLines)).onChange(x=>update({titleLines:Number(x)})));
     new Setting(this.contentEl).setName(tr("Hidden file patterns","隐藏文件规则")).setDesc(tr("Comma-separated names or paths, * wildcard.","逗号分隔名称或路径，支持 * 通配符。")).addText(t=>t.setValue(v.hiddenPattern).onChange(hiddenPattern=>update({hiddenPattern})));
     new Setting(this.contentEl).setName(tr("Group by property","按属性分组")).addDropdown(d=>{d.addOption("","—");for(const key of this.store.propertyKeys())d.addOption(key,key);d.setValue(v.propertyKey).onChange(propertyKey=>update({propertyKey,group:propertyKey?"property":"none"}));});

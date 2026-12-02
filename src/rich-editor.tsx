@@ -123,20 +123,6 @@ class AttachmentModal extends InlinePanel {
 
   onOpen(): void {
     this.setTitle(this.kind === "image" ? tr("Insert image", "插入图片") : tr("Insert attachment", "插入附件"));
-    const results=this.contentEl.createDiv({cls:"cw-attachment-results"});
-    const search=results.createEl("input",{cls:"cw-picker-search",attr:{type:"search",placeholder:tr("Search vault resources","搜索库内资源")}});
-    const list=results.createDiv({cls:"cw-picker-results"});
-    let limit=60;
-    const render=()=>{
-      list.empty();const store=workspaceStore(this.app),query=search.value.toLocaleLowerCase().trim();
-      const files=this.app.vault.getFiles().filter(f=>!isMetadata(f.path)&&validWikiPath(f)&&(this.kind!=="image"||imageExtensions.has(f.extension.toLowerCase()))).filter(f=>(store?.titleFor(f)||f.name).toLocaleLowerCase().includes(query)||f.path.toLocaleLowerCase().includes(query));
-      for(const file of files.slice(0,limit)){
-        const button=list.createEl("button",{cls:"cw-picker-item",text:store?.titleFor(file)||file.name});
-        button.onclick=()=>{if(this.valid()){this.close();this.insert(wikiMarkup(this.app,file,this.path,true));}};
-      }
-      if(files.length>limit){const more=list.createEl("button",{cls:"cw-picker-more",text:tr("Show more","显示更多")});more.onclick=()=>{limit+=60;render();};}
-    };
-    search.addEventListener("input",()=>{limit=60;render();});render();
     const input = this.contentEl.createEl("input", { attr: { type: "file", multiple: "" } });
     input.hidden = true;
     if (this.kind === "image") input.accept = "image/*";
@@ -164,39 +150,59 @@ class AttachmentModal extends InlinePanel {
       if (links.length && this.valid()) this.insert(links.join("\n\n"));
       else if (links.length) new Notice(tr("Files were saved in the vault; the original note is no longer active.", "文件已保存到笔记库，但原笔记已不再处于编辑状态。"));
     });
-    if (this.kind === "image") new Setting(this.contentEl).setName(tr("Image URL", "网络图片"))
-      .addButton(button => button.setButtonText(tr("Enter URL", "输入链接")).onClick(() => {
-        this.close();
-        new UrlModal(this.app, true, "", this.insert).open();
+    if (this.kind === "image"){
+      const row=new Setting(this.contentEl).setName(tr("Image URL","网络图片"));
+      const fields=this.contentEl.createDiv({cls:"cw-url-fields"});fields.hidden=true;
+      let initialized=false;
+      row.addButton(button=>button.setButtonText(tr("Enter URL","输入链接")).onClick(()=>{
+        fields.hidden=!fields.hidden;button.setButtonText(fields.hidden?tr("Enter URL","输入链接"):tr("Cancel","取消"));
+        if(!fields.hidden&&!initialized){
+          initialized=true;renderUrlFields(fields,true,"",markdown=>{if(this.valid()){this.close();this.insert(markdown);}});
+        }
       }));
+    }
+    this.contentEl.createEl("h4",{cls:"cw-action-section-title",text:tr("From vault","来自笔记库")});
+    const results=this.contentEl.createDiv({cls:"cw-attachment-results"});
+    const search=results.createEl("input",{cls:"cw-picker-search",attr:{type:"search",placeholder:tr("Search vault resources","搜索库内资源")}});
+    const list=results.createDiv({cls:"cw-picker-results"});
+    let limit=60;
+    const render=()=>{
+      list.empty();const store=workspaceStore(this.app),query=search.value.toLocaleLowerCase().trim();
+      const files=this.app.vault.getFiles().filter(f=>!isMetadata(f.path)&&validWikiPath(f)&&(this.kind!=="image"||imageExtensions.has(f.extension.toLowerCase()))).filter(f=>(store?.titleFor(f)||f.name).toLocaleLowerCase().includes(query)||f.path.toLocaleLowerCase().includes(query));
+      for(const file of files.slice(0,limit)){
+        const button=list.createEl("button",{cls:"cw-picker-item",text:store?.titleFor(file)||file.name});
+        button.onclick=()=>{if(this.valid()){this.close();this.insert(wikiMarkup(this.app,file,this.path,true));}};
+      }
+      if(!files.length)list.createEl("p",{cls:"cw-empty-text",text:tr("No matching resources","暂无匹配资源")});
+      if(files.length>limit){const more=list.createEl("button",{cls:"cw-picker-more",text:tr("Show more","显示更多")});more.onclick=()=>{limit+=60;render();};}
+    };
+    search.addEventListener("input",()=>{limit=60;render();});render();
+
   }
   onClose(): void { this.contentEl.empty(); }
 }
 
+function renderUrlFields(host:HTMLElement,image:boolean,initial:string,insert:(markdown:string)=>void){
+  let url="",text=initial;
+  new Setting(host).setName(tr("URL","链接地址")).addText(control=>{
+    control.inputEl.type="url";control.inputEl.autocapitalize="none";control.inputEl.spellcheck=false;
+    control.setPlaceholder("https://").onChange(value=>url=value.trim());
+  });
+  new Setting(host).setName(image?tr("Alt text","替代文本"):tr("Display text","显示文字")).addText(control=>control.setValue(text).onChange(value=>text=value));
+  new Setting(host).addButton(button=>button.setButtonText(tr("Insert","插入")).setCta().onClick(()=>{
+    const allowed=image?/^https?:\/\//i:/^(?:https?:\/\/|mailto:|tel:|obsidian:)/i;
+    if(!allowed.test(url)||/[\s<>]/.test(url)){new Notice(tr("Enter a valid URL.","请输入有效链接。"));return;}
+    const label=(text||(image?"":url)).replace(/[\\\[\]]/g,"\\$&").replace(/[\r\n]+/g," ");
+    insert(`${image?"!":""}[${label}](<${url}>)`);
+  }));
+}
 class UrlModal extends InlinePanel {
-  constructor(app: App, private readonly image: boolean, private text: string, private readonly insert: (markdown: string) => void) { super(app,"editor"); }
-  onOpen(): void {
-    this.setTitle(this.image ? tr("Image URL", "网络图片") : tr("Insert link", "插入链接"));
-    let url = "";
-    new Setting(this.contentEl).setName(tr("URL", "链接地址")).addText(control => {
-      control.inputEl.type = "url";
-      control.inputEl.autocapitalize = "none";
-      control.inputEl.spellcheck = false;
-      control.setPlaceholder("https://").onChange(value => url = value.trim());
-    });
-    new Setting(this.contentEl).setName(this.image ? tr("Alt text", "替代文本") : tr("Display text", "显示文字"))
-      .addText(control => control.setValue(this.text).onChange(value => this.text = value));
-    new Setting(this.contentEl).addButton(button => button.setButtonText(tr("Insert", "插入")).setCta().onClick(() => {
-      const allowed = this.image ? /^https?:\/\//i : /^(?:https?:\/\/|mailto:|tel:|obsidian:)/i;
-      if (!allowed.test(url) || /[\s<>]/.test(url)) {
-        new Notice(tr("Enter a valid URL.", "请输入有效链接。")); return;
-      }
-      const label = (this.text || (this.image ? "" : url)).replace(/[\\\[\]]/g, "\\$&").replace(/[\r\n]+/g, " ");
-      this.close();
-      this.insert(`${this.image ? "!" : ""}[${label}](<${url}>)`);
-    }));
+  constructor(app:App,private readonly image:boolean,private text:string,private readonly insert:(markdown:string)=>void){super(app,"editor");}
+  onOpen(){
+    this.setTitle(this.image?tr("Image URL","网络图片"):tr("Insert link","插入链接"));
+    renderUrlFields(this.contentEl,this.image,this.text,markdown=>{this.close();this.insert(markdown);});
   }
-  onClose(): void { this.contentEl.empty(); }
+  onClose(){this.contentEl.empty();}
 }
 
 function focusInsertedBlock(editor: LexicalEditor, key: string) {
