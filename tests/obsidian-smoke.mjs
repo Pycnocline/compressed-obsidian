@@ -1551,8 +1551,8 @@ try {
       await ev(`(()=>{const input=document.querySelector(${field});input.focus({preventScroll:true});input.select();})()`);
       await send("Input.insertText",{text:title});
       await waitFor(()=>ev(`document.activeElement===document.querySelector(${field})&&document.activeElement?.value===${JSON.stringify(title)}`),"focused inline editor received title");
-      await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
-      await send("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+      // Mobile inline edits also commit when the field loses focus.
+      await ev(`document.querySelector(${field}).blur()`);
     };
     const tile='.cw-resource[data-resource-id="'+f.otherId+'"]';
     await clickElement(tile+" .cw-item-menu",profiles[3]);
