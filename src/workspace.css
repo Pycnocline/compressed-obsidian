@@ -404,3 +404,5 @@ body .cw-action-page:not(.cw-desktop-panel) .cw-action-content select{max-width:
 .cw-nav-row > .cw-shortcut-thumbnail{width:var(--cw-nav-icon);height:var(--cw-nav-icon);flex:0 0 var(--cw-nav-icon);}
 
 .cw-picker-path{color:var(--text-muted);font-size:var(--font-ui-smaller);overflow-wrap:anywhere;}
+
+body .cw-workspace .cw-list-tools > .cw-icon{align-self:stretch;height:auto;}
