@@ -92,7 +92,7 @@ body .cw-workspace .cw-pane-heading{padding:8px 12px;gap:6px;min-height:42px;bor
 body .cw-workspace .cw-pane-heading strong{font-size:var(--font-ui-medium);font-weight:650;letter-spacing:-.02em;}
 body .cw-workspace .cw-nav-scroll{padding:6px 8px;}
 body .cw-workspace .cw-nav-row,body .cw-workspace .cw-collection-open{gap:8px;min-height:var(--cw-row);padding-block:5px;}
-body .cw-workspace .cw-icon,body .cw-workspace .cw-item-menu{width:28px;height:28px;min-width:28px;padding:4px;color:var(--text-muted);border-radius:6px!important;}
+body .cw-workspace .cw-icon,body .cw-workspace .cw-item-menu{width:28px;height:28px;min-width:28px;padding:4px;color:var(--text-muted);border-radius:var(--clickable-icon-radius,var(--radius-s))!important;}
 body .cw-workspace .cw-resource{gap:4px;padding-block:0;padding-inline-end:4px;}
 body .cw-workspace .cw-resource-open{border-radius:0!important;padding:6px 5px;gap:8px;}
 body .cw-workspace .cw-resource-title{font-size:var(--font-ui-small);font-weight:500;line-height:1.3;}
@@ -230,7 +230,7 @@ body .cw-action-page *{box-sizing:border-box;}
 body .cw-action-page [hidden]{display:none!important;}
 body .cw-action-header{display:flex;align-items:center;gap:8px;padding:7px 12px;min-height:46px;flex:none;border-bottom:1px solid var(--background-modifier-border);min-width:0;background:transparent;}
 body .cw-action-header h3{font-size:var(--font-ui-medium);font-weight:650;line-height:1.35;margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-body .cw-action-page button.cw-action-back{flex:0 0 36px;display:flex;align-items:center;justify-content:center;width:36px;height:36px;min-width:36px;padding:5px;margin:0;border:0!important;border-radius:6px!important;background:transparent!important;box-shadow:none!important;color:var(--text-muted);}
+body .cw-action-page button.cw-action-back{flex:0 0 36px;display:flex;align-items:center;justify-content:center;width:36px;height:36px;min-width:36px;padding:5px;margin:0;border:0!important;border-radius:var(--clickable-icon-radius,var(--radius-s))!important;background:transparent!important;box-shadow:none!important;color:var(--text-muted);}
 body .cw-action-content{flex:1 1 0;min-height:0;min-width:0;max-width:100%;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;padding:6px 14px 16px;touch-action:pan-y pinch-zoom;}
 body .cw-action-page:not(.cw-desktop-panel) .cw-action-content>p{margin:10px 0;line-height:1.5;overflow-wrap:anywhere;}
 body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .setting-item{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,auto);align-items:center;gap:6px 12px;min-width:0;width:100%;max-width:100%;padding:10px 0!important;margin:0!important;background:transparent!important;border:0!important;border-bottom:1px solid var(--background-modifier-border)!important;border-radius:0!important;box-shadow:none!important;}
@@ -245,15 +245,11 @@ body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .setting-item:has
 body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .setting-item:not(:has(.setting-item-name:not(:empty),.setting-item-description:not(:empty))) .setting-item-info{display:none;}
 body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .setting-item-heading{display:block!important;padding:16px 0 5px!important;border-bottom:0!important;}
 body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .setting-item-heading .setting-item-name,body .cw-action-section-title{font-weight:650;font-size:var(--font-ui-small);color:var(--text-muted);margin:14px 0 8px;line-height:1.4;}
-body .cw-action-page:not(.cw-desktop-panel) .cw-action-content :is(input[type=text],input[type=search],input[type=url],input[type=number],input:not([type]),textarea){appearance:none;box-shadow:none!important;border:1px solid var(--background-modifier-border)!important;border-radius:var(--cw-action-radius)!important;background:var(--background-modifier-form-field,var(--background-primary-alt))!important;color:var(--text-normal);font:inherit;line-height:1.4;min-height:36px;height:auto;min-width:0!important;max-width:100%!important;margin:0!important;padding:8px 10px!important;}
+body .cw-action-page:not(.cw-desktop-panel) .cw-action-content :is(input[type=text],input[type=search],input[type=url],input[type=number],input:not([type]),textarea){min-width:0!important;max-width:100%!important;margin:0!important;box-sizing:border-box;}
 body .cw-action-page:not(.cw-desktop-panel) .cw-action-content :is(input[type=text],input[type=search],input[type=url],input[type=number],input:not([type]),textarea){width:100%!important;flex:1 1 0;}
-body .cw-action-page:not(.cw-desktop-panel) .cw-action-content :is(input,select,textarea):focus-visible{outline:2px solid var(--interactive-accent);outline-offset:-1px;}
-body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .setting-item-control button,body .cw-action-page:not(.cw-desktop-panel) .cw-action-content button.cw-picker-more{font:inherit;line-height:1.35;white-space:normal;min-height:36px;height:auto;max-width:100%;min-width:0;padding:7px 11px!important;margin:0!important;border-radius:7px!important;box-shadow:none!important;border:1px solid var(--background-modifier-border)!important;background:var(--background-modifier-hover)!important;color:var(--text-normal);}
-body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .setting-item-control button.mod-cta{background:var(--interactive-accent)!important;color:var(--text-on-accent)!important;border-color:transparent!important;}
-body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .setting-item-control button.mod-warning{color:var(--text-error);}
-body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .setting-item-control button:disabled{opacity:.45;}
+body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .setting-item-control button,body .cw-action-page:not(.cw-desktop-panel) .cw-action-content button.cw-picker-more{white-space:normal;height:auto;max-width:100%;min-width:0;margin:0!important;}
 body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .checkbox-container{flex:0 0 auto;min-width:0;max-width:100%;margin:0!important;align-self:center;}
-body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .cw-stepper{display:grid;grid-template-columns:32px 30px 32px;align-items:center;overflow:hidden;border:1px solid var(--background-modifier-border);border-radius:7px;background:var(--background-modifier-form-field,var(--background-primary-alt));}
+body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .cw-stepper{display:grid;grid-template-columns:32px 30px 32px;align-items:center;overflow:hidden;border:1px solid var(--background-modifier-border);border-radius:var(--input-radius,var(--radius-m));background:var(--background-modifier-form-field,var(--background-primary-alt));}
 body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .cw-stepper button{width:32px;height:32px;min-height:32px;padding:5px!important;display:flex;align-items:center;justify-content:center;border:0!important;border-radius:0!important;background:transparent!important;}
 body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .cw-stepper button:not(:disabled):hover{background:var(--background-modifier-hover)!important;}
 body .cw-action-page:not(.cw-desktop-panel) .cw-action-content .cw-stepper output{min-width:0;text-align:center;font-variant-numeric:tabular-nums;font-weight:600;color:var(--text-normal);}
@@ -281,9 +277,9 @@ body .cw-action-page .cw-action-content .cw-swatches button{min-height:30px;}
 body .cw-workspace .cw-inline-field{display:flex;flex-direction:column;gap:5px;min-width:0;max-width:100%;flex:none;padding:8px 12px;border-bottom:1px solid var(--background-modifier-border);background:var(--background-modifier-hover);}
 body .cw-workspace .cw-inline-field label{font-size:var(--font-ui-smaller);color:var(--text-muted);font-weight:600;}
 body .cw-workspace .cw-inline-controls{display:flex;align-items:center;gap:4px;min-width:0;}
-body .cw-workspace .cw-inline-field input{flex:1;min-width:0;width:100%;height:34px;min-height:0;box-sizing:border-box;padding:4px 7px;margin:0;border:1px solid var(--interactive-accent);border-radius:6px;background:var(--background-modifier-form-field,var(--background-primary-alt));box-shadow:none;font:inherit;color:var(--text-normal);}
+body .cw-workspace .cw-inline-field input{flex:1;min-width:0;width:100%;box-sizing:border-box;margin:0;}
 body .cw-workspace .cw-inline-field.cw-inline-compact{flex:1 1 0;padding:0;border:0;background:transparent;}
-body .cw-workspace .cw-inline-compact input{height:30px;padding:2px 5px;}
+body .cw-workspace .cw-inline-compact input{max-width:100%;}
 body .cw-workspace .cw-resource-editing{cursor:text;}
 
 
@@ -467,10 +463,8 @@ body .cw-workspace .cw-project-status-choice{display:flex;align-items:center;jus
 body .cw-workspace .cw-project-status-choice>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 
 @container (max-width:265px){
-  body .cw-workspace .cw-nav-pane :is(.cw-nav-calendar-action,.cw-nav-new-action){display:none!important;}
-  body .cw-workspace .cw-list-pane :is(.cw-history-action,.cw-select-action){display:none!important;}
   body .cw-workspace .cw-pane-heading{gap:2px;padding-inline:4px;}
-  body .cw-workspace .cw-pane-heading .cw-icon{width:28px;min-width:28px;}
+  body .cw-workspace .cw-pane-heading .cw-icon,body.is-mobile .cw-workspace .cw-pane-heading .cw-icon{width:28px;min-width:28px;}
   body .cw-workspace .cw-list-title{gap:3px;}
   body .cw-workspace .cw-list-context{padding-inline:6px;}
 }
@@ -478,3 +472,9 @@ body .cw-workspace .cw-project-status-choice>span:first-child{min-width:0;overfl
 /* Keep the host's menu items, checkmarks and spacing. Only bound the
    long combined menu on small displays, preserving native sheet scrolling. */
 body .menu:has(.cw-view-menu-marker){max-height:min(720px,calc(100dvh - 96px));overflow-y:auto;overscroll-behavior:contain;}
+
+/* Header overflow is calculated in one place; CSS must not silently hide
+   an independently rendered command or reintroduce menu duplicates. */
+body .cw-workspace .cw-pane-heading>.cw-header-action{flex:0 0 auto;}
+body .cw-workspace .cw-pane-heading>.cw-header-action.is-active{color:var(--text-accent);background:var(--background-modifier-active-hover)!important;}
+body .menu.cw-workspace-menu{max-height:min(720px,calc(100dvh - 96px));overflow-y:auto;overscroll-behavior:contain;}

@@ -53,12 +53,13 @@ export class WorkspaceStore extends Component {
   private activeScope = ROOT_SCOPE;
   enabled = true;
   layoutWidth=defaults.workspaceTwoColumnWidth;
+  toolbarPreferences=defaults.workspaceToolbar;
   calendarPosition:EditorSettings["workspaceCalendarPosition"]=defaults.workspaceCalendarPosition;
   tagDragEnabled=defaults.workspaceTagDragEnabled;
   hideLinkExtension=defaults.hideLinkExtension;
   setLayoutSettings(settings:EditorSettings){
-    if(this.layoutWidth!==settings.workspaceTwoColumnWidth||this.calendarPosition!==settings.workspaceCalendarPosition||this.tagDragEnabled!==settings.workspaceTagDragEnabled||this.hideLinkExtension!==settings.hideLinkExtension){
-      this.layoutWidth=settings.workspaceTwoColumnWidth;this.calendarPosition=settings.workspaceCalendarPosition;this.tagDragEnabled=settings.workspaceTagDragEnabled;this.hideLinkExtension=settings.hideLinkExtension;this.changed();
+    if(JSON.stringify(this.toolbarPreferences)!==JSON.stringify(settings.workspaceToolbar)||this.layoutWidth!==settings.workspaceTwoColumnWidth||this.calendarPosition!==settings.workspaceCalendarPosition||this.tagDragEnabled!==settings.workspaceTagDragEnabled||this.hideLinkExtension!==settings.hideLinkExtension){
+      this.toolbarPreferences=settings.workspaceToolbar;this.layoutWidth=settings.workspaceTwoColumnWidth;this.calendarPosition=settings.workspaceCalendarPosition;this.tagDragEnabled=settings.workspaceTagDragEnabled;this.hideLinkExtension=settings.hideLinkExtension;this.changed();
     }
   }
   readonly ready:Promise<void>;

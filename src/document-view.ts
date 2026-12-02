@@ -277,7 +277,7 @@ class DocumentView extends FileView {
     const entries=ext==="epub"?await epubChapters(zip):Object.values(zip.files).filter(e=>!e.dir).map(e=>e.name).sort();
     if(!entries.length){host.createEl("p",{text:tr("Empty archive","空压缩包")});return;}
     if(!entries.includes(this.entry))this.entry=entries[0]!;
-    const selector=host.createEl("select",{cls:"cdv-entry-select",attr:{"aria-label":tr("Archive entry","文件条目")}});
+    const selector=host.createEl("select",{cls:"dropdown cdv-entry-select",attr:{"aria-label":tr("Archive entry","文件条目")}});
     for(const entry of entries)selector.createEl("option",{text:entry,value:entry});selector.value=this.entry;
     const region=host.createDiv({cls:"cdv-entry"});let selected=this.entry,serial=0;
     const renderEntry=async()=>{

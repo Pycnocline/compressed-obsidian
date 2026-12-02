@@ -1,3 +1,4 @@
+import { NAV_ACTIONS, LIST_ACTIONS, actionLabels, defaultToolbar, readToolbar, type ToolbarPreferences } from "./workspace-toolbar";
 import { App, Notice, PluginSettingTab, Setting, getLanguage, type Plugin, type SettingDefinitionItem } from "obsidian";
 import { formatDefaults, loadFormatSettings, numberInRange, parseCustomOptions, type FormatSettings } from "./format-settings";
 
@@ -5,6 +6,7 @@ export interface EditorSettings {
   enabled: boolean;
   workspaceEnabled: boolean;
   workspaceTwoColumnWidth: number;
+  workspaceToolbar:ToolbarPreferences;
   workspaceCalendarPosition: "top" | "bottom";
   workspaceTagDragEnabled: boolean;
   autoImageNameFromRemark: boolean;
@@ -25,6 +27,7 @@ export const defaults: EditorSettings = {
   enabled: true,
   workspaceEnabled: true,
   workspaceTwoColumnWidth: 570,
+  workspaceToolbar:readToolbar(defaultToolbar),
   workspaceCalendarPosition: "bottom",
   workspaceTagDragEnabled: true,
   autoImageNameFromRemark: true,
@@ -56,6 +59,7 @@ export function loadSettings(data: unknown): EditorSettings {
     }
     if (values.mobileToolbarPosition === "header" || values.mobileToolbarPosition === "keyboard") settings.mobileToolbarPosition = values.mobileToolbarPosition;
     if (typeof values.workspaceEnabled === "boolean") settings.workspaceEnabled = values.workspaceEnabled;
+    settings.workspaceToolbar=readToolbar(values.workspaceToolbar);
     if(typeof values.workspaceTwoColumnWidth==="number"&&numberInRange(values.workspaceTwoColumnWidth,360,2000)&&Number.isInteger(values.workspaceTwoColumnWidth))settings.workspaceTwoColumnWidth=values.workspaceTwoColumnWidth;
     if(typeof values.hideLinkExtension==="boolean")settings.hideLinkExtension=values.hideLinkExtension;
     if(typeof values.autoImageNameFromRemark==="boolean")settings.autoImageNameFromRemark=values.autoImageNameFromRemark;
@@ -114,7 +118,7 @@ export class EditorSettingsTab extends PluginSettingTab {
     if (this.legacyWorkspace) {
       new Setting(this.containerEl).setName(tr("Resource workspace", "资源工作台")).setHeading()
         .addButton(b=>b.setButtonText(tr("Back","返回")).onClick(()=>{this.legacyWorkspace=false;this.display();}));
-      for(const group of this.workspaceGroups())for(const row of group.items)row.render(new Setting(this.containerEl).setName(row.name).setDesc(row.desc));
+      for(const group of this.workspaceGroups()){new Setting(this.containerEl).setName(group.heading).setHeading();for(const row of group.items)row.render(new Setting(this.containerEl).setName(row.name).setDesc(row.desc));}
       return;
     }
     if (!this.legacyEditor) {
@@ -181,6 +185,20 @@ export class EditorSettingsTab extends PluginSettingTab {
       name:tr("Calendar position","日历位置"),
       desc:tr("Place the expandable calendar at the top or bottom of workspace navigation.","选择可展开日历在工作台导航的顶部或底部。"),
       render:setting=>setting.addDropdown(d=>d.addOption("top",tr("Top","顶部")).addOption("bottom",tr("Bottom","底部")).setValue(this.readSettings().workspaceCalendarPosition).onChange(value=>this.persist({...this.readSettings(),workspaceCalendarPosition:value==="top"?"top":"bottom"}))),
+    }]},...(["nav","list"] as const).map(pane=>({
+      type:"group" as const,heading:pane==="nav"?tr("Navigation toolbar","导航栏工具栏"):tr("Resource list toolbar","资源列表工具栏"),
+      items:(pane==="nav"?NAV_ACTIONS:LIST_ACTIONS).map(id=>({
+        name:tr(...actionLabels[id]),
+        desc:tr("On: show in the header when space permits. Off: keep only in More.","开启：空间允许时显示于顶部。关闭：仅放入更多菜单。"),
+        render:(setting:Setting)=>setting.addToggle(t=>t.setValue((this.readSettings().workspaceToolbar[pane] as string[]).includes(id)).onChange(on=>{
+          const current=this.readSettings(),old=current.workspaceToolbar,ids=new Set<string>(old[pane]);
+          if(on)ids.add(id);else ids.delete(id);
+          return this.persist({...current,workspaceToolbar:readToolbar({...old,[pane]:[...ids]})});
+        }))
+      }))
+    })),{type:"group",heading:tr("Toolbar defaults","工具栏默认值"),items:[{
+      name:tr("Reset workspace toolbars","重置工作台工具栏"),desc:tr("Restore only the toolbar placement preferences.","仅恢复按钮位置偏好。"),
+      render:setting=>setting.addButton(b=>b.setButtonText(tr("Restore defaults","恢复默认值")).onClick(async()=>{await this.persist({...this.readSettings(),workspaceToolbar:readToolbar(defaultToolbar)});this.refreshSettings();}))
     }]}];
   }
 
@@ -293,7 +311,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {
           setting.addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
             .onClick(async () => {
-              await this.persist({ ...defaults, workspaceEnabled: this.readSettings().workspaceEnabled, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, hideLinkExtension:this.readSettings().hideLinkExtension, format: { ...formatDefaults } });
+              await this.persist({ ...defaults, workspaceEnabled: this.readSettings().workspaceEnabled, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceToolbar:this.readSettings().workspaceToolbar, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, hideLinkExtension:this.readSettings().hideLinkExtension, format: { ...formatDefaults } });
               this.refreshSettings();
             }));
         }),

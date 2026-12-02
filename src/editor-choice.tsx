@@ -13,6 +13,35 @@ export function EditorChoice({ label, value, items, onChange, disabled = false, 
 }) {
   const anchor = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
+  const glyph = useRef<HTMLSpanElement>(null), baseline = useRef<HTMLSpanElement>(null);
+  const currentLabel=items.find(item=>item.value===value)?.label??label;
+  // Center the ink, rather than the line box. The baseline probe shares the
+  // exact font and text shaping of the visible label (including CJK fallback).
+  useLayoutEffect(()=>{
+    const button=anchor.current,text=glyph.current,probe=baseline.current;
+    if(!button||!text||!probe)return;
+    const doc=button.ownerDocument,canvas=doc.createElement("canvas"),ctx=canvas.getContext("2d");
+    if(!ctx)return;
+    let alive=true;
+    const align=()=>{
+      if(!alive||!button.isConnected||!button.getBoundingClientRect().height)return;
+      const cs=doc.defaultView!.getComputedStyle(text);
+      ctx.font=cs.font||cs.fontWeight+" "+cs.fontSize+" "+cs.fontFamily;
+      const m=ctx.measureText(currentLabel);
+      if(!Number.isFinite(m.actualBoundingBoxAscent)||!Number.isFinite(m.actualBoundingBoxDescent))return;
+      // Subtract the existing translation before measuring the next offset.
+      const old=Number(text.dataset.glyphOffset)||0;
+      const y=probe.getBoundingClientRect().top-old-(m.actualBoundingBoxAscent-m.actualBoundingBoxDescent)/2;
+      const icon=button.querySelector("svg")?.getBoundingClientRect()??button.getBoundingClientRect();
+      const offset=Math.round(((icon.top+icon.bottom)/2-y)*100)/100;
+      if(Math.abs(offset-old)<.05)return;
+      text.dataset.glyphOffset=String(offset);text.style.transform="translateY("+offset+"px)";
+    };
+    const ro=new ResizeObserver(align);ro.observe(button);ro.observe(text);align();
+    void doc.fonts?.ready.then(align);doc.fonts?.addEventListener("loadingdone",align);
+    const mutation=new MutationObserver(align);mutation.observe(doc.body,{attributes:true,attributeFilter:["class","style"]});
+    return()=>{alive=false;ro.disconnect();mutation.disconnect();doc.fonts?.removeEventListener("loadingdone",align);};
+  },[currentLabel]);
   const [open, setOpen] = useState(false);
   const [style, setStyle] = useState<CSSProperties>({});
   const [index, setIndex] = useState(0);
@@ -83,7 +112,7 @@ export function EditorChoice({ label, value, items, onChange, disabled = false, 
     <button ref={anchor} type="button" className={"compressed-choice " + className} data-toolbar-item
       role="combobox" aria-label={label} aria-expanded={open} aria-haspopup="listbox" disabled={disabled}
       onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={toggle} onKeyDown={keyDown}>
-      <span className="compressed-choice-label">{items.find(item => item.value === value)?.label ?? label}</span>
+      <span className="compressed-choice-label"><span className="compressed-choice-glyph" ref={glyph}>{currentLabel}<span ref={baseline} className="compressed-choice-baseline" aria-hidden="true"/></span></span>
       <EditorIcon name="chevron-down" />
     </button>
     {open && doc && createPortal(

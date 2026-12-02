@@ -1,3 +1,4 @@
+import { defaultToolbar, readToolbar, partitionToolbar, NAV_ACTIONS, LIST_ACTIONS } from "../src/workspace-toolbar.ts";
 import { resourceRowHeight } from "../src/workspace-row-height.ts";
 import { orderedIds,replaceOrderSubset,treeOrder } from "../src/manual-order.ts";
 import { test } from "node:test";
@@ -178,4 +179,26 @@ test("logical resource archive roundtrip preserves identity and membership indep
   assert.equal(restored.resources[0]?.archived,false);
   assert.deepEqual(restored.collections[0]?.members,["note-id"]);
   assert.equal(readIndex(JSON.stringify({...emptyIndex(),resources:[resource("old","Old")]})).resources[0]?.archived,false);
+});
+
+test("toolbar preferences validate IDs, preserve explicit empty lists and default older settings",()=>{
+  assert.deepEqual(readToolbar(undefined),defaultToolbar);
+  assert.deepEqual(readToolbar({nav:[],list:["view","view","unknown",23,"add"]}),{nav:[],list:["view","add"]});
+  assert.deepEqual(readToolbar({nav:["calendar"],list:null}),{nav:["calendar"],list:defaultToolbar.list});
+  const x=readToolbar(undefined);x.nav.length=0;assert(defaultToolbar.nav.length>0);
+});
+test("toolbar partition is exhaustive, never repeats a command and reserves overflow",()=>{
+  for(const available of [NAV_ACTIONS,LIST_ACTIONS]){
+    for(let mask=0;mask<1<<available.length;mask++){
+      const pinned=available.filter((_,i)=>mask>>i&1);
+      for(let cap=1;cap<10;cap++){
+        const {external,overflow}=partitionToolbar(available,pinned,cap);
+        assert.equal(new Set([...external,...overflow]).size,available.length);
+        assert.equal(external.length+overflow.length,available.length);
+        assert(external.every(id=>pinned.includes(id)));
+        assert(external.length+(overflow.length?1:0)<=cap);
+        assert.deepEqual(overflow,available.filter(id=>!external.includes(id)));
+      }
+    }
+  }
 });

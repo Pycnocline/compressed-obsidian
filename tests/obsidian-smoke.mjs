@@ -192,7 +192,7 @@ try {
       const stable=hit?.visible&&previous&&Math.abs(previous.x-hit.x)<1&&Math.abs(previous.y-hit.y)<1;
       previous=hit;
       return stable?{x:hit.x,y:hit.y}:false;
-    },"stable click target "+selector);
+    },"stable click target "+selector).catch(async err=>{console.log("Click diagnostics",selector,await ev(`(()=>{const e=document.querySelectorAll(${JSON.stringify(selector)})[${index}];if(!e)return null;const r=e.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {r:r.toJSON(),hit:hit?.outerHTML.slice(0,500),root:document.querySelector(".cw-workspace")?.className,menus:[...document.querySelectorAll(".menu")].map(e=>({class:e.className,rect:e.getBoundingClientRect().toJSON()}))};})()`));throw err;});
     await clickPoint(point,p);
   };
   const actionGeometry=async(profile,where)=>{
@@ -252,8 +252,8 @@ try {
     for(const {rect} of metrics.buttons)assert(Math.abs((rect.top+rect.bottom-metrics.r.top-metrics.r.bottom)/2)<=2&&rect.top>=metrics.r.top-1&&rect.bottom<=metrics.r.bottom+1,JSON.stringify(metrics));
     const icons=await ev(`(()=>{const t=document.querySelector(".compressed-toolbar"),r=t.getBoundingClientRect(),slot=t.parentElement;const center=e=>{const b=e.getBoundingClientRect();return(b.top+b.bottom)/2;};const svg=[...t.querySelectorAll("svg")].filter(e=>{const b=e.getBoundingClientRect();return b.width>0&&b.left>=r.left-1&&b.right<=r.right+1;});const h=slot.closest(".view-header");const side=[...h?.querySelectorAll(".view-header-left svg,.view-actions svg")||[]].filter(e=>e.getBoundingClientRect().width>0);const choice=t.querySelector(".compressed-choice-label");return {center:(r.top+r.bottom)/2,icons:svg.map(e=>({y:center(e),w:e.getBoundingClientRect().width})),side:side.map(center),choice:choice?center(choice):null,strip:r.toJSON(),dismiss:slot.querySelector(".compressed-dismiss-keyboard")?.getBoundingClientRect().toJSON(),app:document.querySelector(".app-container").getBoundingClientRect().toJSON()};})()`);
     assert(icons.icons.length>0&&icons.icons.every(x=>Math.abs(x.y-icons.center)<=1.1),"actual SVG centers "+JSON.stringify(icons));
-    const labelGeometry=await ev(`(()=>{const t=document.querySelector(".compressed-toolbar"),el=t.querySelector(".compressed-choice-label"),r=el.getBoundingClientRect(),b=t.getBoundingClientRect(),cs=getComputedStyle(el),ctx=document.createElement("canvas").getContext("2d");ctx.font=cs.font;const m=ctx.measureText(el.textContent);return {offset:((r.top+r.bottom)-(b.top+b.bottom))/2,paddingTop:parseFloat(cs.paddingTop),paddingBottom:parseFloat(cs.paddingBottom),font:cs.font,ascent:m.actualBoundingBoxAscent,descent:m.actualBoundingBoxDescent};})()`);
-    assert(Math.abs(labelGeometry.offset)<=1.1&&labelGeometry.paddingTop===2&&labelGeometry.paddingBottom===0,JSON.stringify(labelGeometry));
+    const labelGeometry=await ev(`(()=>{const t=document.querySelector(".compressed-toolbar"),el=t.querySelector(".compressed-choice-glyph"),probe=el.querySelector(".compressed-choice-baseline"),icon=el.closest("button").querySelector("svg").getBoundingClientRect(),r=el.getBoundingClientRect(),b=t.getBoundingClientRect(),cs=getComputedStyle(el),ctx=document.createElement("canvas").getContext("2d");ctx.font=cs.font;const m=ctx.measureText(el.textContent);const ink=probe.getBoundingClientRect().top-(m.actualBoundingBoxAscent-m.actualBoundingBoxDescent)/2;return {ink,iconCenter:(icon.top+icon.bottom)/2,offset:ink-(b.top+b.bottom)/2,font:cs.font,ascent:m.actualBoundingBoxAscent,descent:m.actualBoundingBoxDescent,label:el.textContent,shift:el.dataset.glyphOffset};})()`);
+    assert(Math.abs(labelGeometry.ink-labelGeometry.iconCenter)<=1&&Math.abs(labelGeometry.offset)<=1.5,"actual glyph center "+JSON.stringify(labelGeometry));
     if(profile.phone&&!keyboard)assert(icons.side.every(y=>Math.abs(y-icons.center)<=1.1),"native and custom glyph centers "+JSON.stringify(icons));
     if(keyboard){
       assert(icons.icons.every(i=>i.w<=21),"compact keyboard icons");
@@ -401,6 +401,20 @@ try {
     await waitFor(()=>ev('!app.workspace.getLeavesOfType("compressed-workspace").length'),"disable auto-created workspace");
     // Restore the original host fixture for the rest of the editor tests.
     await ev('(async()=>{const l=app.workspace.getLeftLeaf(false);await l.setViewState({type:"file-explorer",active:false});})()');
+  });
+  if(!process.env.WORKSPACE_ONLY)await step("Chinese paragraph label ink aligns with adjacent icons",async()=>{
+    const previous=await ev('localStorage.getItem("language")');
+    try{
+      await ev('localStorage.setItem("language","zh-cn")');
+      await updateSettings({workspaceEnabled:false,mobileToolbarPosition:"header"});
+      await size(profiles[0]);await open("Short.md");
+      await waitFor(()=>ev('document.querySelector(".compressed-choice-glyph")?.textContent==="正文"'),"actual Chinese paragraph label");
+      await checkToolbarAlignment(profiles[0],false);
+      console.log("CJK glyph geometry",await ev(`(()=>{const el=document.querySelector(".compressed-choice-glyph"),probe=el.querySelector(".compressed-choice-baseline"),icon=el.closest("button").querySelector("svg").getBoundingClientRect(),cs=getComputedStyle(el),ctx=document.createElement("canvas").getContext("2d");ctx.font=cs.font;const m=ctx.measureText(el.textContent);return {label:el.textContent,ink:probe.getBoundingClientRect().top-(m.actualBoundingBoxAscent-m.actualBoundingBoxDescent)/2,icon:(icon.top+icon.bottom)/2,shift:el.dataset.glyphOffset,font:cs.font};})()`));
+    }finally{
+      await ev(`(()=>{const previous=${JSON.stringify(previous)};if(previous===null)localStorage.removeItem("language");else localStorage.setItem("language",previous);})()`);
+      await open("Note-0.md");
+    }
   });
   if(!process.env.WORKSPACE_ONLY)await step("Desktop hover uses unclipped tooltips and undo/redo match native navigation",async()=>{
     await updateSettings({workspaceEnabled:false,mobileToolbarPosition:"header"});
@@ -830,17 +844,29 @@ try {
       await clickElement('[data-cw-test-menu-choice="true"]',profile);
     }else await ev(`[...document.querySelectorAll(".menu-item-title")].reverse().find(e=>e.textContent===${JSON.stringify(label)}&&!e.closest(".menu-item").classList.contains("is-label")).closest(".menu-item").click()`);
   };
+  const headerAction=async(id,pane="list",profile=workspaceProfile,real=true)=>{
+    const selector=`.cw-${pane}-pane .cw-pane-heading button[data-cw-action-id="${id}"]`;
+    const external=await ev(`!!document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().width`);
+    const press=async sel=>real?clickElement(sel,profile):ev(`document.querySelector(${JSON.stringify(sel)}).click()`);
+    if(external){await press(selector);return;}
+    await press(`.cw-pane-heading [data-cw-header-more="${pane}"]`);
+    const item=`.menu .menu-item-title [data-cw-action-id="${id}"]`;
+    await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(item)})`),"overflow action "+id);
+    if(real){
+      await ev(`(()=>{document.querySelectorAll("[data-cw-overflow-test]").forEach(e=>e.removeAttribute("data-cw-overflow-test"));document.querySelector(${JSON.stringify(item)}).closest(".menu-item").setAttribute("data-cw-overflow-test","true")})()`);
+      await clickElement('[data-cw-overflow-test="true"]',profile);
+    }else await ev(`document.querySelector(${JSON.stringify(item)}).closest(".menu-item").click()`);
+  };
   const openViewMenu=async(real=false)=>{
     await waitFor(()=>ev('!document.querySelector(".cw-view-menu-marker")'),"previous view menu dismissed");
-    if(real)await clickElement(".cw-view-menu-button",workspaceProfile);
-    else await ev('document.querySelector(".cw-view-menu-button").click()');
+    await headerAction("view","list",workspaceProfile,real);
     await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Display mode")'),"native view menu");
   };
   const changeSelect=async(label,value)=>{
     const names={"Display mode":{tree:"Tree",list:"Compact list",summary:"Summary list",cards:"Cards",gallery:"Gallery",table:"Table",board:"Board",timeline:"Timeline",canvas:"Canvas"},"Sort resources":{name:"Name",manual:"Manual ordering",modified:"Modified",created:"Created",type:"Resource type"},"Group resources":{none:"No grouping",type:"Type",date:"Date",status:"Status",tag:"Tag",folder:"Folder",property:"Property"},"Filter type":{all:"All types",note:"Notes",image:"Images",video:"Videos",audio:"Audio",pdf:"PDF",other:"Other files"}};
     const attr={"Display mode":"mode","Sort resources":"sort","Group resources":"group","Filter type":"kind"}[label];
     await openViewMenu();await pickMenu(names[label][value]);
-    await waitFor(()=>ev(`document.querySelector(".cw-view-menu-button").dataset[${JSON.stringify(attr)}]===${JSON.stringify(value)}`),"menu "+label);
+    await waitFor(()=>ev(`document.querySelector(".cw-list-pane").dataset[${JSON.stringify(attr)}]===${JSON.stringify(value)}`),"menu "+label);
   };
   await updateSettings({workspaceEnabled:true});
   await waitFor(()=>ev('app.workspace.getLeavesOfType("compressed-workspace").length>0'),"workspace restored");
@@ -864,6 +890,13 @@ try {
     await setCal("top");await waitFor(()=>ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceCalendarPosition==="top"'),"calendar saved");
     await waitFor(async()=>{const raw=JSON.parse(await readFile(join(pluginDir,"data.json"),"utf8"));return raw.workspaceTwoColumnWidth===690&&raw.workspaceCalendarPosition==="top";},"settings saved to disk");
     await setWidth(570);await setCal("bottom");await waitFor(()=>ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceTwoColumnWidth===570&&app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceCalendarPosition==="bottom"'),"default preferences restored");
+    assert(await ev('app.setting.tabContentContainer.textContent.includes("Navigation toolbar")&&app.setting.tabContentContainer.textContent.includes("Resource list toolbar")'),"toolbar settings groups");
+    const calendarToggle='[...app.setting.tabContentContainer.querySelectorAll(".setting-item")].find(e=>e.querySelector(".setting-item-name")?.textContent==="Calendar").querySelector(".checkbox-container")';
+    await ev(calendarToggle+'.click()');
+    await waitFor(()=>ev('!app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceToolbar.nav.includes("calendar")'),"calendar unpinned in settings");
+    await waitFor(async()=>!(JSON.parse(await readFile(join(pluginDir,"data.json"),"utf8"))).workspaceToolbar.nav.includes("calendar"),"toolbar settings persisted");
+    await ev(calendarToggle+'.click()');
+    await waitFor(()=>ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceToolbar.nav.includes("calendar")'),"calendar pin restored");
     await ev('app.setting.close()');
   });
   const fixtures=[];
@@ -893,6 +926,64 @@ try {
       return {library:library.id,project:project.id,sub:sub.id,dynamic:dynamic.id,note:note.path,other:other.path,id,otherId};
     `);
     fixtures.push(fixture);
+    await step(profile.name+" configurable toolbar, exclusive overflow and native input styles",async()=>{
+      const preferences=await ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceToolbar');
+      const ids=async(pane)=>ev(`[...document.querySelectorAll(".cw-${pane}-pane .cw-pane-heading>[data-cw-action-id]")].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.dataset.cwActionId)`);
+      const checkPartition=async(pane,expected)=>{
+        const external=await ids(pane);
+        const selector=`.cw-pane-heading [data-cw-header-more="${pane}"]`;
+        const more=await ev(`!!document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().width`);
+        let overflow=[];
+        if(more){
+          await clickElement(selector,profile);await delay(profile.phone?850:200);
+          overflow=await ev('[...document.querySelectorAll(".menu .menu-item-title [data-cw-action-id]")].map(e=>e.dataset.cwActionId)');
+          assert.equal(new Set(overflow).size,overflow.length);
+          await send("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+          await send("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+          await waitFor(()=>ev('!document.querySelector(".menu .menu-item-title [data-cw-action-id]")'),"overflow closed");
+          await showWorkspace();
+        }
+        assert.equal(new Set([...external,...overflow]).size,external.length+overflow.length,"no duplicated commands");
+        assert.deepEqual([...external,...overflow].sort(),[...expected].sort(),"every available command is reachable");
+      };
+      await navTo(fixture.project);
+      await clickElement(".cw-project-heading",profile);
+      const styles=await ev(`(()=>{const e=document.querySelector(".cw-project-add input"),b=document.querySelector(".cw-project-add button"),p=e.parentElement;const control=document.createElement("input"),button=document.createElement("button");control.type="text";button.className="mod-cta cw-native-action";button.disabled=true;button.textContent="Add";p.append(control,button);const keys=["fontFamily","fontSize","borderTopStyle","borderTopWidth","borderTopColor","borderTopLeftRadius","backgroundColor","boxShadow","color"];const read=e=>Object.fromEntries(keys.map(k=>[k,getComputedStyle(e)[k]]));const result={input:read(e),nativeInput:read(control),button:read(b),nativeButton:read(button)};control.remove();button.remove();return result;})()`);
+      assert.deepEqual(styles.input,styles.nativeInput,"project text input uses host style");
+      assert.deepEqual(styles.button,styles.nativeButton,"project action uses host style");
+      await clickElement(".cw-project-heading",profile);
+      await updateSettings({workspaceToolbar:{nav:[],list:[]}});
+      await waitFor(async()=>!(await ids("list")).length,"all list commands moved into overflow");
+      const wide=await ev('document.querySelector(".cw-workspace").classList.contains("cw-wide")');
+      const expected=wide?["view","select","add","organization","previous","next"]:["layout","view","select","add","organization"];
+      await checkPartition("list",expected);
+      await headerAction("view","list",profile);
+      await waitFor(()=>ev('!!document.querySelector(".cw-view-menu-marker")&&!document.querySelector(".menu .menu-item-title [data-cw-action-id]")'),"overflow opens view menu after parent closes");
+      const duplicates=await ev('[...document.querySelectorAll(".menu-item-title")].filter(e=>["Select resources","Previous location","Next location"].includes(e.textContent)).length');
+      assert.equal(duplicates,0,"filter menu no longer duplicates toolbar commands");
+      await pickMenu("Summary list",profile,true);
+      await waitFor(()=>ev('document.querySelector(".cw-list-pane").dataset.mode==="summary"'),"view action in overflow works");
+      await waitFor(()=>ev('!document.querySelector(".cw-view-menu-marker")'),"view menu dismissed");
+      await headerAction("select","list",profile);
+      await waitFor(()=>ev('!!document.querySelector(".cw-batch-bar")&&!document.querySelector(".menu .menu-item-title [data-cw-action-id]")'),"selection in overflow works");
+      await headerAction("select","list",profile);
+      await waitFor(()=>ev('!document.querySelector(".cw-batch-bar")&&!document.querySelector(".menu .menu-item-title [data-cw-action-id]")'),"selection toggles off");
+      await headerAction("organization","list",profile);
+      await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Icon and color")'),"organization in overflow works");
+      assert.equal(await ev('[...document.querySelectorAll(".menu-item-title")].filter(e=>e.textContent==="View preferences"||e.textContent==="New subfolder or subproject").length'),0,"no duplicate folder header actions");
+      await send("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});await send("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+      await waitFor(()=>ev('![...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Icon and color")'),"organization menu closed");
+      await showWorkspace();
+      if(!wide)await ev('document.querySelector(".cw-list-heading .cw-icon").click()');
+      await delay(300);
+      await checkPartition("nav",["layout","reorder","calendar","newOrganization","collapse","hidden","migration"]);
+      await headerAction("calendar","nav",profile);await waitFor(()=>ev('!!document.querySelector(".cw-calendar-wrap.is-open")&&!document.querySelector(".menu .menu-item-title [data-cw-action-id]")'),"calendar in overflow");
+      await headerAction("calendar","nav",profile);await waitFor(()=>ev('!document.querySelector(".cw-calendar-wrap.is-open")&&!document.querySelector(".menu .menu-item-title [data-cw-action-id]")'),"calendar closed");
+      await updateSettings({workspaceToolbar:preferences});
+      await delay(300);await checkPartition("nav",["layout","reorder","calendar","newOrganization","collapse","hidden","migration"]);
+      await navTo(fixture.project);await delay(220);await checkPartition("list",expected);
+      await workspaceCall(`store.setView("collection:"+${JSON.stringify(fixture.project)},{mode:"list"});return true;`);
+    });
     await step(profile.name+" compact native menus, measured summaries, title icons, layout and archive",async()=>{
       const f=await workspaceCall(`
         const project=store.createCollection("Layout probe "+${i},"project");
@@ -918,9 +1009,12 @@ try {
       await pickMenu("Summary list",profile,true);
       const geometry=async()=>ev(`(()=>{const e=document.querySelector('.cw-resource[data-resource-id="${f.id}"]'),p=e.closest(".cw-virtual-unit"),b=e.querySelector(".cw-resource-open"),text=e.querySelector(".cw-resource-text"),r=p.getBoundingClientRect(),br=b.getBoundingClientRect(),tr=text.getBoundingClientRect();const parts=[...text.children].map(x=>({className:x.className,r:x.getBoundingClientRect().toJSON(),line:parseFloat(getComputedStyle(x).lineHeight),text:x.textContent}));return {row:r.toJSON(),button:br.toJSON(),text:tr.toJSON(),parts};})()`);
       const checkRows=async(lines)=>{
-        await waitFor(async()=>{const g=await geometry();const s=g.parts.find(x=>x.className==="cw-summary");return s&&s.text.includes("Summary text")&&s.r.height>=s.line*lines-1;},"summary has all configured lines");
+        const fits=g=>g.parts.every(x=>x.r.top>=g.button.top-1&&x.r.bottom<=g.button.bottom+1&&x.r.bottom<=g.text.bottom+1)&&g.button.top>=g.row.top-1&&g.button.bottom<=g.row.bottom+1;
+        // Wait for both the font reflow and its ResizeObserver row allocation.
+        // The line box can grow a frame before the virtual row is resized.
+        await waitFor(async()=>{const g=await geometry();const s=g.parts.find(x=>x.className==="cw-summary");return s&&s.text.includes("Summary text")&&s.r.height>=s.line*lines-1&&fits(g);},"summary fits all configured lines").catch(async err=>{console.log("Summary geometry",await geometry());throw err;});
         const g=await geometry();
-        assert(g.parts.every(x=>x.r.top>=g.button.top-1&&x.r.bottom<=g.button.bottom+1&&x.r.bottom<=g.text.bottom+1)&&g.button.top>=g.row.top-1&&g.button.bottom<=g.row.bottom+1,"no vertical clipping "+JSON.stringify(g));
+        assert(fits(g),"no vertical clipping "+JSON.stringify(g));
         return g;
       };
       await checkRows(2);
@@ -941,7 +1035,7 @@ try {
       await changeSelect("Display mode","list");
       const chooseLayout=async(mode,title)=>{
         const selector=await ev('document.querySelector(".cw-workspace").classList.contains("cw-wide")?".cw-nav-pane .cw-layout-toggle":document.querySelector(".cw-workspace").classList.contains("cw-show-list")?".cw-list-pane .cw-layout-toggle":".cw-nav-pane .cw-layout-toggle"');
-        await clickElement(selector,profile);await pickMenu(title,profile,true);
+        await headerAction("layout",selector.includes("cw-nav-pane")?"nav":"list",profile,true);await pickMenu(title,profile,true);
         await waitFor(()=>ev(`document.querySelector(".cw-workspace").dataset.layoutMode===${JSON.stringify(mode)}&&app.workspace.getLeavesOfType("compressed-workspace")[0].view.getState().layout===${JSON.stringify(mode)}`),"layout persisted "+mode);
       };
       await chooseLayout("double","Two columns");
@@ -1040,7 +1134,7 @@ try {
       assert.deepEqual(await contentRows(),[testData.ids[2],testData.ids[0],testData.ids[1]],"manual file order");
       await changeSelect("Sort resources","name");await changeSelect("Sort resources","manual");
       assert.deepEqual(await contentRows(),[testData.ids[2],testData.ids[0],testData.ids[1]],"manual order retained");
-      await showNav();await clickElement('button[aria-label="Reorder navigation"]',profile);
+      await showNav();await headerAction("reorder","nav",profile);
       await waitFor(()=>ev('!!document.querySelector(".cw-nav-reorder-toggle[aria-pressed=true]")'),"navigation reorder mode");
       await ev(`document.querySelector(${JSON.stringify(row(testData.folders[2]))}).scrollIntoView({block:"center"})`);await delay(250);
       await drag(row(testData.folders[2])+" .cw-reorder-handle",row(testData.folders[0]));
@@ -1077,7 +1171,7 @@ try {
       await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(tag)})&&!!document.querySelector(${JSON.stringify(target)})`),"tag and target visible");
       await delay(230);
       assert.equal(await ev('document.querySelectorAll(".cw-resource .cw-item-menu").length'),0,"desktop resource rows have no ellipsis");
-      assert(await ev('!document.querySelector(".cw-list-tools")&&!!document.querySelector(".cw-view-menu-button")'),"one compact menu button");
+      assert(await ev('!document.querySelector(".cw-list-tools")&&!!document.querySelector(".cw-view-menu-button,.cw-list-pane .cw-header-more")'),"one compact menu button");
       const r=await ev(`document.querySelector(${JSON.stringify(target)}).getBoundingClientRect().toJSON()`);
       await send("Input.dispatchMouseEvent",{type:"mousePressed",button:"right",buttons:2,x:r.x+r.width/2,y:r.y+r.height/2,clickCount:1});
       await send("Input.dispatchMouseEvent",{type:"mouseReleased",button:"right",buttons:0,x:r.x+r.width/2,y:r.y+r.height/2,clickCount:1});
@@ -1149,7 +1243,7 @@ try {
       const plugin='app.plugins.plugins["compressed-obsidian"]',service=plugin+'.linkService';
       const reg=await ev('app.viewRegistry.getTypeByExtension("link")');
       assert.equal(reg,"obsidian-link-shortcut");
-      await clickElement('.cw-list-heading button[aria-label="Add resource"]',profile);
+      await headerAction("add","list",profile);
       await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="New interface shortcut")'),"integrated creation menu");
       await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="New interface shortcut").closest(".menu-item").click()');
       await waitFor(()=>ev('!!document.querySelector(".cw-action-page .cw-picker-search")'),"shortcut target picker");
@@ -1174,7 +1268,7 @@ try {
       assert(await ev(`document.querySelector(${JSON.stringify(tile+" .cw-resource-title")}).textContent===${JSON.stringify(name)}`));
       await waitFor(()=>workspaceCall(`return store.references(store.resourceAt("image.png").id).some(r=>r.id===${JSON.stringify(rid)});`),"cover indexed as a reference");
       assert.equal(await ev(`!!document.querySelector(${JSON.stringify(tile+" .cw-item-menu")})`),profile.mobile);
-      assert(await ev('!document.querySelector(".cw-list-tools")&&!!document.querySelector(".cw-view-menu-button")'),"compact native menu replaces selects");
+      assert(await ev('!document.querySelector(".cw-list-tools")&&!!document.querySelector(".cw-view-menu-button,.cw-list-pane .cw-header-more")'),"compact native menu replaces selects");
       await updateSettings({hideLinkExtension:false});
       await waitFor(()=>ev(`document.querySelector(${JSON.stringify(tile+" .cw-resource-title")})?.textContent===${JSON.stringify(name+".link")}`),"show extension setting");
       await updateSettings({hideLinkExtension:true});
@@ -1208,7 +1302,7 @@ try {
     if(i===0)await step("Desktop native collection modal follows theme and uses wide selects",async()=>{
       await showWorkspace();
       await ev('document.querySelector(".cw-workspace").classList.contains("cw-show-list")&&document.querySelector(".cw-list-heading .cw-icon")?.click()');
-      await clickElement('.cw-nav-pane button[aria-label="New folder or project"]',profile);
+      await headerAction("newOrganization","nav",profile);
       await waitFor(()=>ev('!!document.querySelector(".cw-desktop-action-modal .compressed-collection-dialog")'),"native collection editor");
       await actionGeometry(profile,"workspace");
       const native=await ev(`(()=>{const modal=document.querySelector(".cw-desktop-action-modal"),c=modal.querySelector(".cw-action-content"),row=c.querySelector(".setting-item:has(select)"),select=row.querySelector("select"),name=c.querySelector("input[type=text],input:not([type])");const sample=document.createElement("select");sample.className=select.className;sample.innerHTML="<option>Native</option>";modal.append(sample);const style=e=>({bg:getComputedStyle(e).backgroundColor,border:getComputedStyle(e).borderRadius,font:getComputedStyle(e).fontFamily,shadow:getComputedStyle(e).boxShadow});const result={native:style(sample),select:style(select),width:select.clientWidth,row:row.clientWidth,name:style(name)};sample.remove();return result;})()`);
@@ -1243,7 +1337,7 @@ try {
         await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(selector)})`),"render "+mode);
       }
       await changeSelect("Display mode","list");
-      const geometry=await ev(`(()=>{const root=document.querySelector(".cw-workspace"),ctx=root.querySelector(".cw-list-context"),count=root.querySelector(".cw-count"),rows=[...ctx.children].map(e=>e.getBoundingClientRect().toJSON()),gap=parseFloat(getComputedStyle(ctx).gap);return {rows,gap,count:count.getBoundingClientRect().toJSON(),context:ctx.getBoundingClientRect().toJSON(),filters:root.querySelectorAll(".cw-view-menu-button").length};})()`);
+      const geometry=await ev(`(()=>{const root=document.querySelector(".cw-workspace"),ctx=root.querySelector(".cw-list-context"),count=root.querySelector(".cw-count"),rows=[...ctx.children].map(e=>e.getBoundingClientRect().toJSON()),gap=parseFloat(getComputedStyle(ctx).gap);return {rows,gap,count:count.getBoundingClientRect().toJSON(),context:ctx.getBoundingClientRect().toJSON(),filters:root.querySelectorAll(".cw-view-menu-button").length||Number(!!root.querySelector(".cw-list-pane .cw-header-more"))};})()`);
       assert(geometry.filters===1&&geometry.rows.length>=3&&geometry.rows.slice(1).every((r,i)=>Math.abs(r.top-geometry.rows[i].bottom-geometry.gap)<=1),"context gaps "+JSON.stringify(geometry));
       assert(geometry.context.bottom<=geometry.count.top+1,"context above count");
       const rowStyle=await ev('(()=>{const b=document.querySelector(".cw-resource-open"),s=getComputedStyle(b);return {background:s.backgroundColor,radius:s.borderTopLeftRadius,shadow:s.boxShadow}})()');
@@ -1384,11 +1478,11 @@ try {
   await step("Workspace UI creates a project, note and logical link",async()=>{
     await showWorkspace();
     await ev(`(()=>{const root=document.querySelector(".cw-workspace");if(!root.classList.contains("cw-wide")&&root.classList.contains("cw-show-list"))root.querySelector(".cw-list-heading .cw-icon")?.click();})()`);
-    await clickElement('.cw-nav-pane button[aria-label="New folder or project"]',profiles[3]);
+    await headerAction("newOrganization","nav",profiles[3]);
     await waitFor(()=>ev('!!document.querySelector(".compressed-collection-dialog")'),"collection creation dialog");
     await ev(`(()=>{const m=document.querySelector(".compressed-collection-dialog"),i=m.querySelector("input");i.value="UI project";i.dispatchEvent(new Event("input",{bubbles:true}));const s=m.querySelector("select");s.value="project";s.dispatchEvent(new Event("change",{bubbles:true}));[...m.querySelectorAll("button")].find(b=>b.textContent==="Save").click();})()`);
     await waitFor(()=>ev('document.querySelector(".cw-list-heading")?.textContent.includes("UI project")'),"project created through dialog");
-    await clickElement('.cw-list-heading button[aria-label="Add resource"]',profiles[3]);
+    await headerAction("add","list",profiles[3]);
     await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="New note")'),"new note menu");
     await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="New note").closest(".menu-item").click()');
     await waitFor(()=>ev('[...document.querySelectorAll(".cw-inline-field input")].some(e=>e.getAttribute("aria-label")==="New note")'),"inline new note name");
@@ -1431,7 +1525,7 @@ try {
     const f=fixtures[3],profile=profiles[3];
     const ids=await workspaceCall(`const parent=store.createCollection("Removal parent","folder"),child=store.createCollection("Removal child","folder",parent.id),grand=store.createCollection("Removal grandchild","folder",child.id),other=store.createCollection("Unrelated removal","folder");store.addMembers(child.id,[${JSON.stringify(f.id)}]);store.addMembers(grand.id,[${JSON.stringify(f.id)}]);store.toggleShortcut("collection:"+child.id);await store.flush();return {parent:parent.id,child:child.id,grand:grand.id,other:other.id};`);
     await navTo(ids.child);
-    await clickElement('.cw-list-heading button[aria-label="Folder options"]',profile);
+    await headerAction("organization","list",profile);
     await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Remove virtual folder")'),"remove menu");
     await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Remove virtual folder").closest(".menu-item").click()');
     await waitFor(()=>ev('[...document.querySelectorAll(".cw-action-page button")].some(e=>e.textContent==="Confirm")'),"remove confirm");
@@ -1454,7 +1548,7 @@ try {
     await ev(`(()=>{const e=document.querySelector(${JSON.stringify(tile+" .cw-inline-field input")});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"Temporary renamed planning");e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));})()`);
     await waitFor(()=>workspaceCall(`return store.resources.get(${JSON.stringify(f.otherId)}).title==="Temporary renamed planning";`),"row rename saved");
     await workspaceCall(`await store.renameResource(${JSON.stringify(f.otherId)},"Planning 3");return true;`);
-    await clickElement('.cw-list-heading button[aria-label="Folder options"]',profiles[3]);
+    await headerAction("organization","list",profiles[3]);
     await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Rename organization")'),"organization rename menu");
     await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Rename organization").closest(".menu-item").click()');
     await waitFor(()=>ev('!!document.querySelector(".cw-list-heading .cw-inline-field input")'),"heading editing");
@@ -1538,7 +1632,7 @@ try {
     await waitFor(()=>ev(`document.querySelector(".cw-workspace").classList.contains("cw-wide")===${rootWidth>=360}`),"two-column threshold applied");
     await updateSettings({workspaceTwoColumnWidth:2000});await waitFor(()=>ev('!document.querySelector(".cw-workspace").classList.contains("cw-wide")'),"narrow override");
     await navTo(f.project);await ev('document.querySelector(".cw-list-heading .cw-icon").click()');await delay(250);
-    await clickElement('.cw-pane-heading button[aria-label="Calendar"]',profile);
+    await headerAction("calendar","nav",profile);
     const calendarPosition=()=>ev(`(()=>{const cal=document.querySelector(".cw-calendar"),nav=document.querySelector(".cw-nav-scroll");return {position:cal.className,above:cal.getBoundingClientRect().bottom<=nav.getBoundingClientRect().top+1,below:cal.getBoundingClientRect().top>=nav.getBoundingClientRect().bottom-1,month:cal.querySelector(".cw-calendar-heading strong").textContent};})()`);
     await waitFor(()=>ev('!!document.querySelector(".cw-calendar-wrap.is-open .cw-calendar-bottom")'),"calendar shown");
     await delay(230);const bottom=await calendarPosition();assert(bottom.below,JSON.stringify(bottom));
@@ -1555,7 +1649,7 @@ try {
     await delay(230);const top=await calendarPosition();assert(top.above&&top.month===next.month,JSON.stringify(top));
     await updateSettings({workspaceCalendarPosition:"bottom",workspaceTwoColumnWidth:570});
     await waitFor(()=>ev('!!document.querySelector(".cw-calendar-wrap.is-open .cw-calendar-bottom")&&!document.querySelector(".cw-workspace").classList.contains("cw-wide")'),"bottom calendar restored");
-    await clickElement('.cw-pane-heading button[aria-label="Calendar"]',profile);
+    await headerAction("calendar","nav",profile);
     await workspaceCall(`const id=${JSON.stringify(f.id)},cid="collection:"+${JSON.stringify(f.project)};for(const key of ["resource:"+id,cid])if(!store.view("all").shortcutIds.includes(key))store.toggleShortcut(key);await store.addTag(id,"cwverify/child/deep");await store.setProperty(store.fileFor(id),"cwverifyProperty","child value");await store.flush();return true;`);
     await waitFor(()=>ev('document.querySelectorAll(".cw-shortcut-children .cw-shortcut-row").length>=2'),"shortcut children");
     const geom=await ev(`(()=>{const head=document.querySelector(".cw-shortcuts-heading .cw-custom-icon").getBoundingClientRect(),children=[...document.querySelectorAll(".cw-shortcut-children .cw-custom-icon")].map(e=>e.getBoundingClientRect().left-head.left);return {children,heads:document.querySelectorAll('.cw-shortcuts-heading').length}})()`);
@@ -1595,7 +1689,7 @@ try {
   });
   await step("Organization appearance, shortcuts and view preferences persist",async()=>{
     const f=fixtures[0];await navTo(f.project);
-    await ev('[...document.querySelectorAll(".cw-list-heading button")].find(b=>b.getAttribute("aria-label")==="Folder options").click()');
+    await headerAction("organization","list",profiles[3],false);
     await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Icon and color")'),"appearance menu");
     await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Icon and color").closest(".menu-item").click()');
     await waitFor(()=>ev('!!document.querySelector(".cw-icon-grid button[aria-label=plane]")'),"icon chooser");
