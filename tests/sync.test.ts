@@ -6,7 +6,7 @@ import {tmpdir} from "node:os";
 import {SyncEngine,type Source,type Scope,type Mutation} from "../src/sync-engine.ts";
 import {SnapshotRepository,type LocalStorageAdapter} from "../src/sync-storage.ts";
 import {WebDavRepository,RemoteChanged,type Transport} from "../src/sync-remote.ts";
-import {validateEntries,planMoves,reconcile,readSyncConfig,sha256,textBytes,decodeText,INDEX_KEY,type Entry} from "../src/sync-model.ts";
+import {validateEntries,planMoves,reconcile,readSyncConfig,limitBytes,zipInputLimit,sha256,textBytes,decodeText,INDEX_KEY,type Entry} from "../src/sync-model.ts";
 import {mergeNoteText} from "../src/sync-text.ts";
 import {findPluginRepo,pluginKey,profileIds,readPluginProfile,releaseManifest} from "../src/sync-plugin-model.ts";
 import {mergeWorkspaceIndex} from "../src/sync-index.ts";
@@ -351,4 +351,93 @@ test("an untracked Markdown file keeps its identity through edit and rename and 
   assert.equal((await engine.restore(snapshot.id,"vault/Old.md")).restored,1);
   assert.equal(source.text("vault/New.md"),"original");
   assert.equal(source.text("vault/Old.md"),"a different note at the old path");
+});
+
+
+test("capacity limits migrate, validate and guard reads, ZIP and restore",async t=>{
+  assert.equal(readSyncConfig({url:"https://test/"}).syncBackend,"webdav");
+  assert.equal(readSyncConfig({syncBackend:"s3",maxFileMiB:192,maxZipMiB:256}).maxFileMiB,192);
+  assert.equal(readSyncConfig({maxFileMiB:0,maxZipMiB:513}).maxFileMiB,128);
+  assert.equal(readSyncConfig({maxFileMiB:0,maxZipMiB:513}).maxZipMiB,128);
+  assert.equal(readSyncConfig({backupKeep:10000}).backupKeep,10000);
+  assert.equal(zipInputLimit(1),65*1024*1024);
+  const dir=await mkdtemp(join(tmpdir(),"compressed-limit-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const source=new MemorySource(),repository=new SnapshotRepository(new FileAdapter(dir),"store");
+  const limits={maxFileMiB:1,maxZipMiB:1};
+  const engine=new SyncEngine(source,repository,()=>{},()=>{},()=>limits);
+  source.set("vault/large.txt","x".repeat(limitBytes(1)+1));
+  await assert.rejects(engine.backup(scope),/configured limit/);
+  assert.equal(source.reads,0,"reject before reading oversized content");
+  limits.maxFileMiB=2;
+  const snapshot=await engine.backup(scope);
+  await assert.rejects(engine.exportData(snapshot.id),/configured uncompressed/);
+  limits.maxZipMiB=2;
+  const zip=await engine.exportData(snapshot.id);
+  limits.maxZipMiB=1;
+  await assert.rejects(engine.importData(zip),/configured import limit/);
+  limits.maxZipMiB=2;limits.maxFileMiB=1;
+  await assert.rejects(engine.importData(zip),/configured limit/);
+  await assert.rejects(engine.restore(snapshot.id),/configured limit/);
+  assert.equal((await engine.snapshotInfo(snapshot.id)).entries.length,1,"lowering a limit does not invalidate historic metadata");
+  limits.maxFileMiB=2;const imported=await engine.importData(zip);await engine.verify(imported.id);
+});
+
+test("remote GC compacts retained history, preserves live blobs and fences stale writers",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"compressed-gc-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const root=join(dir,"remote");
+  const server=createSyncServer({root,enableGc:true,gcGraceMs:0,accounts:[
+    {username:"owner",password:"fixture-owner",vaults:["shared"],gc:true},
+    {username:"member",password:"fixture-member",vaults:["shared"]}
+  ]});
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+  t.after(()=>new Promise<void>(r=>server.close(()=>r())));
+  const url="http://127.0.0.1:"+(server.address() as {port:number}).port+"/vault/shared/";
+  const creds={password:"fixture-owner",passphrase:"synthetic garbage collection passphrase"};
+  const owner=new WebDavRepository(url,true,"owner",creds,transport);
+  const member=new WebDavRepository(url,true,"member",{...creds,password:"fixture-member"},transport);
+  await assert.rejects(member.checkGc(),/403/);
+  const write=async(value:string,extra=false)=>{
+    const head=await owner.head(),data=textBytes(value),e=await entry("vault/Note.md",value);
+    await owner.putBlob(e,data,head.salt);
+    const entries=[e];
+    if(extra){const attachment=await entry("vault/attachment.bin","old attachment");await owner.putBlob(attachment,textBytes("old attachment"),head.salt);entries.push(attachment);}
+    await owner.commit(head,validateEntries(entries));
+  };
+  await write("first",true);await write("second");await write("third");
+  const old=await member.head();
+  const future=await entry("vault/Note.md","concurrent future");
+  // The other writer stages a blob before GC but has not committed the head.
+  await member.putBlob(future,textBytes("concurrent future"),old.salt);
+  const before=await readdir(join(root,"shared"));
+  await new Promise(r=>setTimeout(r,15));
+  const result=await owner.garbageCollect(2);
+  assert.equal(result.retained,2);assert(result.deleted>=3);
+  const after=await readdir(join(root,"shared"));assert(after.length<before.length);
+  const current=await owner.head();assert.notEqual(current.etag,old.etag);
+  assert.equal(decodeText(await owner.getBlob(current.entries[0],current.salt)),"third");
+  assert(current.history);const retained=await owner.history(current.history,current.salt);
+  assert.equal(decodeText(await owner.getBlob(retained.entries[0],retained.salt)),"second");
+  assert.equal(retained.history,undefined);
+  await assert.rejects(member.commit(old,[future]),RemoteChanged);
+  // A fresh job reuploads any collected staging object and commits safely.
+  const fresh=await member.head();await member.putBlob(future,textBytes("concurrent future"),fresh.salt);await member.commit(fresh,[future]);
+  const final=await owner.head();assert.equal(decodeText(await owner.getBlob(final.entries[0],final.salt)),"concurrent future");
+  // Missing live objects must reject the plan before replacing the head.
+  const auth="Basic "+Buffer.from("owner:fixture-owner").toString("base64");
+  const invalid=await fetch(url+"gc",{method:"POST",headers:{Authorization:auth,"If-Match":final.etag!},
+    body:JSON.stringify({version:1,head:Buffer.from(final.raw!).toString("base64"),keep:["b-"+"a".repeat(64)]})});
+  assert([400,409].includes(invalid.status));
+  assert.equal((await owner.head()).etag,final.etag);
+});
+
+test("remote GC keeps recent orphan objects during its grace period",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"compressed-gc-grace-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const server=createSyncServer({root:dir,username:"owner",password:"fixture-owner",enableGc:true});
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));t.after(()=>new Promise<void>(r=>server.close(()=>r())));
+  const repo=new WebDavRepository("http://127.0.0.1:"+(server.address() as {port:number}).port+"/vault/shared/",true,"owner",{password:"fixture-owner",passphrase:"synthetic garbage collection passphrase"},transport);
+  const h=await repo.head();const a=await entry("vault/Note.md","first");await repo.putBlob(a,textBytes("first"),h.salt);await repo.commit(h,[a]);
+  const h2=await repo.head(),b=await entry("vault/Note.md","second");await repo.putBlob(b,textBytes("second"),h2.salt);await repo.commit(h2,[b]);
+  const result=await repo.garbageCollect(1);
+  assert.equal(result.deleted,0);assert.equal(result.retained,1);assert.equal((await repo.head()).history,undefined);
+  assert.equal(decodeText(await repo.getBlob(a,h.salt)),"first");
 });

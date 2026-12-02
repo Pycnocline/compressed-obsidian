@@ -478,3 +478,20 @@ body .menu:has(.cw-view-menu-marker){max-height:min(720px,calc(100dvh - 96px));o
 body .cw-workspace .cw-pane-heading>.cw-header-action{flex:0 0 auto;}
 body .cw-workspace .cw-pane-heading>.cw-header-action.is-active{color:var(--text-accent);background:var(--background-modifier-active-hover)!important;}
 body .menu.cw-workspace-menu{max-height:min(720px,calc(100dvh - 96px));overflow-y:auto;overscroll-behavior:contain;}
+
+/* Match the editor toolbar row beneath the native view header. Keep mobile
+   touch targets unchanged. Use border-box so padding does not add height. */
+body:not(.is-mobile) .cw-workspace .cw-pane-heading{
+  box-sizing:border-box;height:var(--header-height,40px);min-height:var(--header-height,40px);
+  padding-block:0;padding-inline:8px;gap:4px;
+}
+body:not(.is-mobile) .cw-workspace .cw-pane-heading .cw-icon{
+  --icon-size:var(--icon-s,16px);
+  width:calc(var(--icon-size) + 2 * var(--size-2-2,4px));min-width:calc(var(--icon-size) + 2 * var(--size-2-2,4px));
+  height:calc(var(--icon-size) + 2 * var(--size-2-2,4px));
+}
+body:not(.is-mobile) .cw-workspace .cw-pane-heading strong{font-size:var(--font-ui-small);font-weight:600;letter-spacing:normal;}
+body:not(.is-mobile) .cw-workspace .cw-list-title-icon{--icon-size:var(--icon-s,16px);}
+body:not(.is-mobile) .cw-workspace{--cw-row:32px;}
+body:not(.is-mobile) .cw-workspace .cw-list-context>.cw-search{min-height:32px;height:32px;}
+@container (max-width:265px){body:not(.is-mobile) .cw-workspace .cw-pane-heading{padding-inline:4px;gap:2px;}}

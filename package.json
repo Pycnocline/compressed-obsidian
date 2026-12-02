@@ -1,6 +1,6 @@
 {
   "name": "compressed-obsidian",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,8 @@
     "test": "node --experimental-transform-types --disable-warning=ExperimentalWarning --test tests/*.test.ts",
     "test:host": "node --experimental-transform-types --disable-warning=ExperimentalWarning tests/obsidian-smoke.mjs",
     "sync:server": "node sync-server/server.mjs",
-    "test:sync-host": "node tests/sync-host.mjs"
+    "test:sync-host": "node tests/sync-host.mjs",
+    "test:s3": "node --experimental-transform-types --disable-warning=ExperimentalWarning tests/s3-integration.mjs"
   },
   "dependencies": {
     "@codemirror/language-data": "6.5.2",
@@ -19,6 +20,7 @@
     "@lexical/utils": "0.48.0",
     "@mdxeditor/editor": "4.5.0",
     "@radix-ui/react-toolbar": "1.2.1",
+    "aws4fetch": "1.0.20",
     "codemirror": "6.0.2",
     "diff": "^8.0.2",
     "docx": "9.16.2",

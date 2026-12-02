@@ -59,7 +59,7 @@ const disk=(host,path)=>readFile(join(host.vault,path),"utf8");
 const close=(host,path)=>host.ev("app.workspace.iterateAllLeaves(l=>{if(l.getViewState()?.state?.file==="+JSON.stringify(path)+")l.detach()})");
 const assertClean=r=>{assert.deepEqual(r.conflicts,[],JSON.stringify(r));assert.deepEqual(r.deferred,[],JSON.stringify(r));};
 try{
-  server=createSyncServer({root:join(root,"remote"),accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared"]},{username:"phone",password:"phone-fixture",vaults:["shared"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
+  server=createSyncServer({root:join(root,"remote"),enableGc:true,accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared"],gc:true},{username:"phone",password:"phone-fixture",vaults:["shared"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   const url="http://127.0.0.1:"+server.address().port+"/vault/shared/",phrase="synthetic shared sync passphrase";
   const a=await launch("desktop",false),b=await launch("phone",true);
@@ -231,8 +231,19 @@ try{
       }
       await wait(()=>host.ev("!!("+page+")&&!("+page+").closest('.cw-action-page')&&!"+controller+".busy"),"native sync settings mounted");
       assert.equal(await host.ev(controller+".listeners.size"),before+1);
+      const row=(name)=>'[...('+page+').querySelectorAll(".setting-item")].find(row=>row.querySelector(".setting-item-name")?.textContent==='+JSON.stringify(name)+')';
+      const change=(name,value)=>host.ev(expression("const input=("+row(name)+").querySelector('select');input.value="+JSON.stringify(value)+";input.dispatchEvent(new Event('change',{bubbles:true}))"));
+      const visible=async name=>host.ev("!!("+row(name)+")?.getClientRects().length");
       assert.equal(await host.ev("("+page+").querySelectorAll('input[type=password]').length"),4);
-      await host.ev(expression("const input=[...("+page+").querySelectorAll('.setting-item')].find(row=>row.querySelector('.setting-item-name')?.textContent==='Backup interval (minutes)').querySelector('input');input.value='73';input.dispatchEvent(new Event('input',{bubbles:true}));("+button("Save")+").click()"));
+      await change("Synchronization method","off");
+      assert(!await visible("When to sync"),"disabled sync hides connection and scheduling");
+      await change("Synchronization method","s3");
+      assert(await visible("When to sync"),"S3 shows connection and scheduling");
+      assert(await host.ev("Array.from(("+page+").querySelectorAll('.setting-item')).some(row=>row.querySelector('.setting-item-name')?.textContent==='S3 region'&&row.getClientRects().length)"));
+      await change("Synchronization method","webdav");
+      await change("When to back up","scheduled");
+      assert(await visible("Backup interval (minutes)"),"scheduled mode reveals interval");
+      await host.ev(expression("const input=("+row("Backup interval (minutes)") +").querySelector('input');input.value='73';input.dispatchEvent(new Event('input',{bubbles:true}));("+button("Save")+").click()"));
       await wait(()=>host.ev(controller+".settings.backupMinutes===73"),"saved the backup interval in settings");
       const restoreButtons='[...('+page+').querySelectorAll("button")].filter(button=>button.textContent==="Browse / restore").length';
       const backups=await host.ev(restoreButtons);
@@ -242,6 +253,25 @@ try{
       await host.ev("app.setting.close()");
       await wait(()=>host.ev("!document.querySelector('.compressed-sync-settings')&&"+controller+".listeners.size==="+before),"settings exit releases the listener");
     }
+  });
+  await step("Self-hosted retention is applied on a successful sync and both clients still converge",async()=>{
+    await settings(a,{syncBackend:"selfhost",remoteHistoryKeep:2});
+    await a.ev(controller+".backup()");
+    assertClean(await sync(a));
+    assert.equal((await a.ev(controller+".remoteHistory()")).length,2);
+    const result=await a.ev(controller+".garbageCollect()");
+    assert.equal(result.retained,2);
+    assertClean(await sync(b));
+    await modify(b,"Start.md","After history collection\n");
+    assertClean(await sync(b));assertClean(await sync(a));
+    assert.equal(await disk(a,"Start.md"),"After history collection\n");
+  });
+  await step("Desktop workspace and editor toolbar centers and row heights are aligned",async()=>{
+    await a.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath('Start.md'),{state:{mode:'source',source:false}});await "+appPlugin+".workspaceController.open();app.workspace.setActiveLeaf(leaf,{focus:false})"));
+    const geometry=await wait(()=>a.ev(`(()=>{const t=document.querySelector(".workspace-leaf.mod-active .compressed-toolbar"),h=[...document.querySelectorAll(".cw-pane-heading")].find(e=>e.getClientRects().length);if(!t||!h)return false;const l=h.getBoundingClientRect(),r=t.getBoundingClientRect(),row=t.closest(".view-header")||t.parentElement;return {left:l.toJSON(),right:r.toJSON(),rightRow:row.getBoundingClientRect().toJSON(),font:getComputedStyle(h.querySelector("strong")).fontSize};})()`),"workspace and editor visible");
+    console.log("Workspace toolbar geometry",JSON.stringify(geometry));
+    assert(Math.abs((geometry.left.top+geometry.left.bottom)/2-(geometry.right.top+geometry.right.bottom)/2)<=2,JSON.stringify(geometry));
+    assert(Math.abs(geometry.left.height-geometry.rightRow.height)<=2,JSON.stringify(geometry));
   });
   console.log("PASS "+count+" two-host synchronization checks (desktop and emulated phone).");
 }catch(e){console.error(e);for(const host of hosts)console.error(host.logs.join("").slice(-3000));process.exitCode=1;}

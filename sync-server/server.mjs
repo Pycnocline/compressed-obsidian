@@ -1,25 +1,27 @@
 import http from "node:http";
 import {createHash,timingSafeEqual,randomUUID} from "node:crypto";
 import {createReadStream} from "node:fs";
-import {mkdir,open,readFile,rename,stat,unlink} from "node:fs/promises";
+import {mkdir,open,readFile,readdir,rename,stat,unlink} from "node:fs/promises";
 import {resolve,join} from "node:path";
 import {pipeline} from "node:stream/promises";
 import {pathToFileURL} from "node:url";
-const MAX=128*1024*1024+28;
+const MAX_LIMIT_MIB=512;
+const MAX_GC_BYTES=128*1024*1024,MAX_GC_OBJECTS=200000;
+const collectible=/^[bh]-[a-f0-9]{64}$/;
 const safe=/^(?:head\.json|b-[a-f0-9]{64}|h-[a-f0-9]{64}|probe-[a-f0-9]{32})$/;
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
 const compare=(a,b)=>timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)));
 const missing=err=>err?.code==="ENOENT";
 async function tag(path,name,cache){
   try{
-    const s=await stat(path);
+    const s=await stat(path,{bigint:true});
     if(!s.isFile())throw Error("Object path occupied");
     // Immutable names are content identities; head and probe can change.
-    if(name.startsWith("b-")||name.startsWith("h-"))return {tag:'"'+name+'"',size:s.size};
-    const signature=[s.dev,s.ino,s.size,s.mtimeMs,s.ctimeMs].join(":");
+    if(name.startsWith("b-")||name.startsWith("h-"))return {tag:'"'+name+'"',size:Number(s.size)};
+    const signature=[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(":");
     const prior=cache.get(path);
     if(prior?.signature===signature)return prior.result;
-    const result={tag:'"'+digest(await readFile(path))+'"',size:s.size};
+    const result={tag:'"'+digest(await readFile(path))+'"',size:Number(s.size)};
     if(name==="head.json"){if(cache.size>=256)cache.delete(cache.keys().next().value);cache.set(path,{signature,result});}
     return result;
   }catch(e){if(missing(e))return null;throw e;}
@@ -27,14 +29,18 @@ async function tag(path,name,cache){
 /** Small single-process, self-hosted HTTP/WebDAV-compatible object endpoint.
  * Every namespace/object write is serialized; no directory listings or
  * filesystem access outside the dedicated server storage. Run behind TLS. */
-export function createSyncServer({root,username,password,accounts}){
+export function createSyncServer({root,username,password,accounts,maxFileMiB=128,enableGc=false,gcGraceMs=86400000}){
+  if(!Number.isInteger(maxFileMiB)||maxFileMiB<1||maxFileMiB>MAX_LIMIT_MIB)throw Error("Invalid server file limit (1–512 MiB)");
+  // Manifest envelopes can exceed a deliberately small file limit.
+  const MAX=Math.max(maxFileMiB*1024*1024+28,64*1024*1024);
+  if(!Number.isSafeInteger(gcGraceMs)||gcGraceMs<0)throw Error("Invalid GC grace period");
   if(!root)throw Error("Set sync storage root");
-  const rows=accounts??[{username,password,vaults:["*"]}];
+  const rows=accounts??[{username,password,vaults:["*"],gc:enableGc}];
   if(!Array.isArray(rows)||!rows.length||rows.length>256)throw Error("Invalid sync accounts");
   const users=new Set(),credentials=[];
   for(const row of rows){
     if(typeof row?.username!=="string"||!row.username||row.username.includes(":")||row.username.length>128||typeof row.password!=="string"||!row.password||row.password.length>4096||users.has(row.username)||!Array.isArray(row.vaults)||!row.vaults.length||row.vaults.some(v=>typeof v!=="string"||!(v==="*"||/^[a-zA-Z0-9_-]{1,80}$/.test(v))))throw Error("Invalid sync account");
-    users.add(row.username);credentials.push({token:"Basic "+Buffer.from(row.username+":"+row.password).toString("base64"),vaults:new Set(row.vaults)});
+    users.add(row.username);credentials.push({token:"Basic "+Buffer.from(row.username+":"+row.password).toString("base64"),vaults:new Set(row.vaults),gc:enableGc&&row.gc===true});
   }
   root=resolve(root);const queues=new Map(),tags=new Map();
   const serialized=async(key,fn)=>{
@@ -48,10 +54,64 @@ export function createSyncServer({root,username,password,accounts}){
     const account=credentials.find(c=>compare(req.headers.authorization??"",c.token));
     if(!account){req.resume();end(401,{"WWW-Authenticate":'Basic realm="Compressed Sync"'});return;}
     const m=/^\/vault\/([a-zA-Z0-9_-]{1,80})\/([a-z0-9.-]+)$/.exec(req.url??"");
-    if(!m||!safe.test(m[2])){req.resume();end(404);return;}
+    if(!m||(!safe.test(m[2])&&m[2]!=="gc")){req.resume();end(404);return;}
     const [,namespace,name]=m,dir=join(root,namespace),path=join(dir,name),method=req.method;
     if(!account.vaults.has("*")&&!account.vaults.has(namespace)){req.resume();end(403);return;}
     try{
+      if(name==="gc"){
+        if(!account.gc){req.resume();end(403);return;}
+        const json=(value)=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store"});res.end(body);};
+        if(method==="GET"){json({version:1,graceMs:gcGraceMs});return;}
+        if(method!=="POST"){req.resume();end(405);return;}
+        const expected=req.headers["if-match"];
+        if(typeof expected!=="string"){req.resume();end(428);return;}
+        if(Number(req.headers["content-length"])>MAX_GC_BYTES){req.resume();end(413);return;}
+        let size=0;const chunks=[];
+        for await(const chunk of req){size+=chunk.length;if(size>MAX_GC_BYTES)throw Error("SIZE_LIMIT");chunks.push(chunk);}
+        let plan,head;
+        try{
+          plan=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if(plan?.version!==1||typeof plan.head!=="string"||!Array.isArray(plan.keep)||plan.keep.length>MAX_GC_OBJECTS||
+            plan.keep.some(x=>typeof x!=="string"||!collectible.test(x))||new Set(plan.keep).size!==plan.keep.length)throw Error("Invalid mark set");
+          head=Buffer.from(plan.head,"base64");
+          if(head.length>64*1024*1024)throw Error("Invalid head length");
+          const envelope=JSON.parse(head.toString("utf8"));
+          if(envelope.version!==1||!/^[a-f0-9]{32}$/.test(envelope.salt)||typeof envelope.data!=="string"||!envelope.data)throw Error("Invalid head envelope");
+        }catch{end(400);return;}
+        const kept=new Set(plan.keep),headPath=join(dir,"head.json");
+        await serialized(dir,async()=>{
+          // No object PUT may commit while GC holds the namespace lock.
+          // Change the head before deletion, so stale writers cannot commit
+          // references to collected objects. A crash leaves surplus data.
+          const current=await tag(headPath,"head.json",tags);
+          if(!current||current.tag!==expected){end(412);return;}
+          if(current.tag==='"'+digest(head)+'"'){end(400);return;}
+          const listing=await readdir(dir,{withFileTypes:true});
+          const existing=new Set(listing.filter(e=>e.isFile()).map(e=>e.name));
+          if([...kept].some(x=>!existing.has(x))){end(409);return;}
+          const temp=join(dir,".tmp-"+randomUUID());
+          try{
+            await serialized(headPath,async()=>{
+              const h=await open(temp,"wx",0o600);
+              try{await h.writeFile(head);await h.sync();}finally{await h.close();}
+              await rename(temp,headPath);tags.delete(headPath);
+            });
+          }finally{await unlink(temp).catch(e=>{if(!missing(e))throw e;});}
+          let deleted=0,bytes=0;
+          const cutoff=Date.now()-gcGraceMs;
+          for(const file of existing){
+            if(!collectible.test(file)||kept.has(file))continue;
+            const target=join(dir,file);
+            await serialized(target,async()=>{
+              const info=await stat(target).catch(e=>{if(!missing(e))throw e;return null;});
+              if(!info?.isFile()||info.mtimeMs>cutoff)return;
+              await unlink(target);deleted++;bytes+=info.size;
+            });
+          }
+          json({version:1,deleted,bytes});
+        });
+        return;
+      }
       if(method==="GET"||method==="HEAD"){
         await serialized(path,async()=>{
           const current=await tag(path,name,tags);if(!current){end(404);return;}
@@ -79,14 +139,14 @@ export function createSyncServer({root,username,password,accounts}){
         handle=await open(tmp,"wx",0o600);
         for await (const chunk of req){received+=chunk.length;if(received>MAX)throw Error("SIZE_LIMIT");await handle.writeFile(chunk);}
         await handle.sync();await handle.close();handle=undefined;
-        await serialized(path,async()=>{
+        await serialized(dir,()=>serialized(path,async()=>{
           const current=await tag(path,name,tags);
           if((none==="*"&&current)||(match&&current?.tag!==match)){end(412);return;}
           if(current&&(name.startsWith("b-")||name.startsWith("h-"))){end(412);return;}
           await rename(tmp,path);
           const next=await tag(path,name,tags);
           end(current?204:201,{ETag:next.tag});
-        });
+        }));
       }finally{await handle?.close().catch(()=>{});await unlink(tmp).catch(()=>{});}
     }catch(error){if(!res.headersSent)end(error?.message==="SIZE_LIMIT"?413:500);else res.destroy();}
   });
@@ -97,6 +157,6 @@ export function createSyncServer({root,username,password,accounts}){
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const port=Number(process.env.SYNC_PORT??8787),host=process.env.SYNC_HOST??"127.0.0.1";
   const accounts=process.env.SYNC_ACCOUNTS_FILE?JSON.parse(await readFile(process.env.SYNC_ACCOUNTS_FILE,"utf8")):undefined;
-  const server=createSyncServer({root:process.env.SYNC_ROOT,username:process.env.SYNC_USERNAME,password:process.env.SYNC_PASSWORD,accounts});
+  const server=createSyncServer({root:process.env.SYNC_ROOT,username:process.env.SYNC_USERNAME,password:process.env.SYNC_PASSWORD,accounts,maxFileMiB:Number(process.env.SYNC_MAX_FILE_MIB??128),enableGc:process.env.SYNC_ENABLE_GC==="1"});
   server.listen(port,host,()=>console.log("Compressed Sync listening on "+host+":"+port));
 }

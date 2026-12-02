@@ -3,8 +3,9 @@ import {SyncEngine,type SyncReport,type Resolution} from "./sync-engine";
 import {ObsidianSyncSource} from "./sync-source";
 import {SnapshotRepository} from "./sync-storage";
 import {WebDavRepository,RemoteChanged,type Credentials} from "./sync-remote";
+import {s3Transport} from "./sync-s3";
 import {pluginKey} from "./sync-plugin-model";
-import {archiveUrl,normalizeRemoteUrl,sha256,textBytes,validKey,type SyncConfig,type Change} from "./sync-model";
+import {archiveUrl,normalizeRemoteUrl,limitBytes,sha256,textBytes,validKey,type SyncConfig,type Change} from "./sync-model";
 import type {WorkspaceStore} from "./workspace-store";
 import {tr} from "./settings";
 import type {NoteEditor} from "./obsidian-editor";
@@ -27,6 +28,7 @@ export class SyncController extends Component{
   private nextChange=Infinity;
   private nextRetry=Infinity;
   private retryDelay=5000;
+  private lastGcAttempt=0;
   private readonly debounce=1200;
   private session=new Map<string,Credentials>();
   private remotes=new Map<"sync"|"backup",{key:string;password:string;passphrase:string;repo:WebDavRepository}>();
@@ -40,10 +42,10 @@ export class SyncController extends Component{
     super();this.config={...initial};
     const check=()=>{if(this.disposed||this.cancelled)throw Error("Job cancelled");};
     this.source=new ObsidianSyncSource(app,workspace,check,()=>({ids:this.config.profilePlugins,data:this.config.profileData}),
-      (view,previous,next)=>this.isCollaborating(view.file?.path??"")&&!!editor(view)?.applyCollaborativeEdit(previous,next));
+      (view,previous,next)=>this.isCollaborating(view.file?.path??"")&&!!editor(view)?.applyCollaborativeEdit(previous,next),()=>limitBytes(this.config.maxFileMiB));
     // No file reads, hashing, directory creation, network or checkpoint load
     // in construction or onload. The feature is opt-in and lazy.
-    this.engine=new SyncEngine(this.source,new SnapshotRepository(app.vault.adapter,app.vault.configDir+"/plugins/compressed-obsidian/sync-store"),(message,done=0,total=0)=>{this.message=message;this.done=done;this.total=total;this.emit();},check);
+    this.engine=new SyncEngine(this.source,new SnapshotRepository(app.vault.adapter,app.vault.configDir+"/plugins/compressed-obsidian/sync-store"),(message,done=0,total=0)=>{this.message=message;this.done=done;this.total=total;this.emit();},check,()=>this.config);
   }
   get settings(){return {...this.config};}
   get busy(){return this.jobRunning||this.engine.busy;}
@@ -96,9 +98,10 @@ export class SyncController extends Component{
     const changed=JSON.stringify(config)!==JSON.stringify(this.config);
     if(!changed)return;
     const old=this.config;this.config={...config};
-    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp){this.remotes.delete("sync");this.report=undefined;}
-    if(old.backupUrl!==config.backupUrl||old.backupUsername!==config.backupUsername||old.allowHttp!==config.allowHttp)this.remotes.delete("backup");
+    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region){this.remotes.delete("sync");this.report=undefined;}
+    if(old.backupUrl!==config.backupUrl||old.backupUsername!==config.backupUsername||old.allowHttp!==config.allowHttp||old.backupBackend!==config.backupBackend||old.backupS3Region!==config.backupS3Region)this.remotes.delete("backup");
     if(!this.liveSync||!config.mergeNotes||old.url!==config.url)this.collaboration.clear();
+    if(old.url!==config.url||old.remoteHistoryKeep!==config.remoteHistoryKeep||old.syncBackend!==config.syncBackend)this.lastGcAttempt=0;
     this.reschedule(true);this.emit();
   }
   private get archiveAutomatically(){return this.config.autoBackup&&this.config.archiveScheduled&&!!this.config.backupUrl;}
@@ -200,12 +203,12 @@ export class SyncController extends Component{
     }finally{this.scheduling=false;this.reschedule();}
   }
   private endpoint(config:SyncConfig,purpose:"sync"|"backup"){
-    return purpose==="sync"?{url:normalizeRemoteUrl(config.url,config.allowHttp),username:config.username}:
-      {url:archiveUrl(config),username:config.backupUsername};
+    return purpose==="sync"?{url:normalizeRemoteUrl(config.url,config.allowHttp),username:config.username,backend:config.syncBackend,region:config.s3Region}:
+      {url:archiveUrl(config),username:config.backupUsername,backend:config.backupBackend,region:config.backupS3Region};
   }
   private async identity(config:SyncConfig,purpose:"sync"|"backup"){
-    const {url,username}=this.endpoint(config,purpose);
-    const prefix=purpose==="backup"?"backup\n":"";
+    const {url,username,backend,region}=this.endpoint(config,purpose);
+    const prefix=(purpose==="backup"?"backup\n":"")+(backend==="s3"?"s3\n"+region+"\n":"");
     return (await sha256(textBytes(prefix+this.app.vault.getName()+"\n"+url+"\n"+username))).slice(0,32);
   }
   async setCredentials(password:string,passphrase:string,purpose:"sync"|"backup"="sync"){
@@ -226,15 +229,29 @@ export class SyncController extends Component{
     return {password,passphrase};
   }
   private async remote(purpose:"sync"|"backup"="sync"){
-    const config=this.settings,{url,username}=this.endpoint(config,purpose);
-    const credentials=await this.credentials(config,purpose),key=url+"\n"+username;
+    const config=this.settings,{url,username,backend,region}=this.endpoint(config,purpose);
+    const credentials=await this.credentials(config,purpose),key=backend+"\n"+region+"\n"+url+"\n"+username;
     const cached=this.remotes.get(purpose);
     if(cached&&cached.key===key&&cached.password===credentials.password&&cached.passphrase===credentials.passphrase)return cached.repo;
-    const repo=new WebDavRepository(url,config.allowHttp,username,credentials,async req=>{
+    const repo=this.makeRemote(config,purpose,credentials,()=>limitBytes(this.config.maxFileMiB));
+    this.remotes.set(purpose,{key,password:credentials.password,passphrase:credentials.passphrase,repo});return repo;
+  }
+  private makeRemote(config:SyncConfig,purpose:"sync"|"backup",credentials:Credentials,fileLimit=()=>limitBytes(config.maxFileMiB)){
+    const {url,username,backend,region}=this.endpoint(config,purpose);
+    const transport:import("./sync-remote").Transport=async req=>{
       const result=await requestUrl({url:req.url,method:req.method,headers:req.headers,body:req.body,throw:false});
       return {status:result.status,headers:result.headers,arrayBuffer:result.arrayBuffer};
-    },purpose);
-    this.remotes.set(purpose,{key,password:credentials.password,passphrase:credentials.passphrase,repo});return repo;
+    };
+    return new WebDavRepository(url,config.allowHttp,backend==="s3"?"":username,backend==="s3"?{password:"",passphrase:credentials.passphrase}:credentials,backend==="s3"?s3Transport(transport,username,credentials,region):transport,purpose,fileLimit);
+  }
+  async testConfiguration(config:SyncConfig,purpose:"sync"|"backup",password="",passphrase=""){
+    return this.job(tr("Testing connection","测试连接"),async()=>{
+      const old=await this.credentials(config,purpose,true);
+      const credentials={password:password||old.password,passphrase:passphrase||old.passphrase};
+      if(credentials.passphrase.length<12)throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少需要 12 个字符。"));
+      const remote=this.makeRemote(config,purpose,credentials);await remote.check();await remote.head();
+      if(purpose==="sync"&&config.syncBackend==="selfhost"&&config.remoteHistoryKeep>0)await remote.checkGc();
+    });
   }
   private checkCancelled(){if(this.disposed||this.cancelled)throw Error("Job cancelled");}
   cancel(){if(!this.busy)return;this.cancelled=true;this.message=tr("Stopping after the current operation","当前操作结束后停止");this.emit();}
@@ -253,7 +270,7 @@ export class SyncController extends Component{
   async importData(data:ArrayBuffer){return this.job(tr("Importing backup","导入备份"),()=>this.engine.importData(data));}
   async exportData(id:string){return this.job(tr("Preparing backup ZIP","准备备份 ZIP"),()=>this.engine.exportData(id));}
   async prune(keep:number){return this.job(tr("Pruning old backups","清理旧备份"),()=>this.engine.prune(keep));}
-  async test(){return this.job(tr("Testing WebDAV","测试 WebDAV"),async()=>{const remote=await this.remote();await remote.check();await remote.head();});}
+  async test(purpose:"sync"|"backup"="sync"){return this.job(tr("Testing connection","测试连接"),async()=>{const remote=await this.remote(purpose);await remote.check();await remote.head();});}
   async sync(resolution?:Resolution,force=false,incremental=false){
     const config=this.settings;
     return this.job(tr("Synchronizing","同步中"),async()=>{
@@ -274,7 +291,22 @@ export class SyncController extends Component{
         report.pushed+=next.pushed;report.pulled+=next.pulled;report.merged+=next.merged;
         report.conflicts=next.conflicts;report.deferred=next.deferred;report.errors=next.errors;report.followup=next.followup;
       }
+      if(config.syncBackend==="selfhost"&&config.remoteHistoryKeep>0&&!report.conflicts.length&&!report.deferred.length&&!report.errors.length&&Date.now()-this.lastGcAttempt>=86400000){
+        this.lastGcAttempt=Date.now();
+        try{
+          this.checkCancelled();this.message=tr("Cleaning remote history","清理远端历史");this.emit();
+          await remote.garbageCollect(config.remoteHistoryKeep,()=>this.checkCancelled());
+        }catch(error){if(!(error instanceof RemoteChanged))report.errors.push(tr("Remote cleanup failed: ","远端清理失败：")+String(error));}
+      }
       this.report=report;return report;
+    });
+  }
+  async garbageCollect(){
+    const config=this.settings;
+    if(config.syncBackend!=="selfhost"||!config.remoteHistoryKeep)throw Error(tr("Enable remote history retention for the self-hosted server first.","请先为自托管服务启用远端历史保留策略。"));
+    return this.job(tr("Cleaning remote history","清理远端历史"),async()=>{
+      const result=await (await this.remote()).garbageCollect(config.remoteHistoryKeep,()=>this.checkCancelled());
+      this.lastGcAttempt=Date.now();return result;
     });
   }
   async resolve(change:Change,keep:"local"|"remote"){return this.sync({path:change.path,local:change.local,remote:change.remote,keep});}

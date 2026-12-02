@@ -1,4 +1,4 @@
-import {entriesByPath,INDEX_KEY,MAX_FILE_BYTES,MAX_ENTRIES,planMoves,reconcile,sameEntry,sha256,validKey,allowedConfig,validateEntries,readSnapshot,textBytes,decodeText,isVaultNote,legacyIdentity,type Change,type Entry,type Snapshot,type Stamp} from "./sync-model.ts";
+import {entriesByPath,INDEX_KEY,defaultLimits,limitBytes,zipInputLimit,type CapacityLimits,MAX_ENTRIES,planMoves,reconcile,sameEntry,sha256,validKey,allowedConfig,validateEntries,readSnapshot,textBytes,decodeText,isVaultNote,legacyIdentity,type Change,type Entry,type Snapshot,type Stamp} from "./sync-model.ts";
 import {emptyCheckpoint,SnapshotRepository,type Checkpoint,type Baseline} from "./sync-storage.ts";
 import {readIndex} from "./workspace-model.ts";
 import {mergeWorkspaceIndex} from "./sync-index.ts";
@@ -53,7 +53,9 @@ export class SyncEngine {
   private lastSafety?:Snapshot;
   private lastFullScan=0;
   private scannedScope="";
-  constructor(readonly source:Source,readonly storage:SnapshotRepository,readonly progress:Progress=()=>{},readonly check:()=>void=()=>{}){}
+  constructor(readonly source:Source,readonly storage:SnapshotRepository,readonly progress:Progress=()=>{},readonly check:()=>void=()=>{},readonly limits:()=>CapacityLimits=()=>defaultLimits){}
+  private get fileLimit(){return limitBytes(this.limits().maxFileMiB);}
+  private assertSizes(entries:readonly Entry[]){for(const e of entries)if(e.size>this.fileLimit)throw Error("File exceeds configured limit: "+e.path);}
   get busy(){return this.running;}
   get lastSync(){return this.state?.lastSync??0;}
   get pendingChanges(){return this.dirty.size>0||this.invalidated;}
@@ -102,7 +104,7 @@ export class SyncEngine {
     for(let i=0;i<listed.length;i++){
       this.check();const file=listed[i]!;
       if(!included(file.path,scope))throw Error("Invalid or excluded file in scan: "+file.path);
-      if(file.size>MAX_FILE_BYTES)throw Error("File exceeds 128 MiB limit: "+file.path);
+      if(file.size>this.fileLimit)throw Error("File exceeds configured limit: "+file.path);
       seen.add(file.path);
       const old=cache.get(file.path),origin=movesBefore.get(file.path);let stamp:Stamp;
       const original=origin?cache.get(origin):undefined;
@@ -111,7 +113,7 @@ export class SyncEngine {
       if(!force&&!dirtyBefore.has(file.path)&&!this.dirty.has(file.path)&&old&&old.mtime===file.mtime&&old.size===file.size)stamp=old;
       else{
         const data=await this.source.read(file.path);this.check();
-        if(data.size!==data.bytes.byteLength||data.size>MAX_FILE_BYTES)throw Error("File changed or exceeds size limit: "+file.path);
+        if(data.size!==data.bytes.byteLength||data.size>this.fileLimit)throw Error("File changed or exceeds size limit: "+file.path);
         const hash=await sha256(data.bytes);if(!verified.has(hash)){await this.storage.put(hash,data.bytes);verified.add(hash);}
         stamp={mtime:data.mtime,size:data.size,hash};hashed++;
         if(hashed%16===0)await pause();
@@ -129,7 +131,7 @@ export class SyncEngine {
       stamp={...stamp,id};next.set(file.path,stamp);entries.push({path:file.path,hash:stamp.hash,size:stamp.size,...(id?{id}:{})});
       if(i%64===0){this.progress("Scanning files ("+hashed+" hashed)",i,listed.length);await pause();}
     }
-    const validated=validateEntries(entries,scope.plugins);
+    const validated=validateEntries(entries,scope.plugins);this.assertSizes(validated);
     if(!fast){for(const path of next.keys())if(included(path,scope)&&!seen.has(path))next.delete(path);this.lastFullScan=Date.now();this.scannedScope=scopeKey;}
     // Only clear journal entries that existed before the scan. Changes
     // arriving while the snapshot was captured must be checked next time.
@@ -161,14 +163,14 @@ export class SyncEngine {
   async snapshotInfo(id:string){return this.run(()=>this.storage.read(id),false);}
   async exportData(id:string){return this.run(async()=>{
     const s=await this.storage.read(id),total=s.entries.reduce((n,e)=>n+e.size,0);
-    if(total>128*1024*1024)throw Error("ZIP export is limited to 128 MiB of uncompressed content; use the snapshot repository for larger backups.");
+    this.assertSizes(s.entries);if(total>limitBytes(this.limits().maxZipMiB))throw Error("ZIP export exceeds configured uncompressed content limit; use the snapshot repository for larger backups.");
     const JSZip=(await import("jszip")).default,zip=new JSZip();
     for(let i=0;i<s.entries.length;i++){this.check();const e=s.entries[i]!;zip.file(e.path,await this.storage.get(e));this.progress("Preparing backup ZIP",i+1,s.entries.length);}
     zip.file("snapshot.json",JSON.stringify(s,null,2));
     return zip.generateAsync({type:"arraybuffer",compression:"STORE"});
   },false);}
   async importData(data:ArrayBuffer){return this.run(async()=>{
-    if(data.byteLength>140*1024*1024)throw Error("ZIP backup exceeds import limit");
+    if(data.byteLength>zipInputLimit(this.limits().maxZipMiB))throw Error("ZIP backup exceeds import limit");
     const JSZip=(await import("jszip")).default,zip=await JSZip.loadAsync(data);
     if(Object.keys(zip.files).length>MAX_ENTRIES*3)throw Error("ZIP contains too many entries");
     const mf=zip.file("snapshot.json");if(!mf)throw Error("Missing backup manifest");
@@ -181,7 +183,7 @@ export class SyncEngine {
     };
     if((size(mf)??Infinity)>32*1024*1024)throw Error("Backup manifest exceeds limit");
     const snapshot=readSnapshot(await mf.async("string"));
-    const total=snapshot.entries.reduce((n,e)=>n+e.size,0);if(total>128*1024*1024)throw Error("ZIP content exceeds import limit");
+    const total=snapshot.entries.reduce((n,e)=>n+e.size,0);this.assertSizes(snapshot.entries);if(total>limitBytes(this.limits().maxZipMiB))throw Error("ZIP content exceeds configured import limit");
     let done=0;
     for(const e of snapshot.entries){
       this.check();const f=zip.file(e.path);if(!f||size(f)!==e.size)throw Error("Missing or invalid ZIP entry: "+e.path);
@@ -190,11 +192,11 @@ export class SyncEngine {
     }
     return this.storage.snapshot(snapshot.entries,"imported");
   },false);}
-  async verify(id:string){return this.run(async()=>{const s=await this.storage.read(id);await this.storage.verify(s,(done,total)=>{this.check();this.progress("Verifying backup",done,total);});return s;},false);}
+  async verify(id:string){return this.run(async()=>{const s=await this.storage.read(id);this.assertSizes(s.entries);await this.storage.verify(s,(done,total)=>{this.check();this.progress("Verifying backup",done,total);});return s;},false);}
   async prune(keep:number){return this.run(()=>this.storage.prune(keep,this.state!));}
   async restore(id:string,path?:string){return this.run(async()=>{
     const snapshot=await this.storage.read(id),targets=path?snapshot.entries.filter(e=>e.path===path):snapshot.entries;
-    if(!targets.length)throw Error("No matching file in backup");
+    if(!targets.length)throw Error("No matching file in backup");this.assertSizes(targets);
     const scope={config:targets.some(e=>e.path.startsWith("config/")),plugins:targets.some(e=>e.path.startsWith("config/")&&!allowedConfig(e.path.slice(7))),profiles:[...new Set(targets.flatMap(e=>{const p=pluginKey(e.path);return p?[p.id]:[]}))],profileData:targets.some(e=>pluginKey(e.path)?.kind==="settings")};
     const current=await this.capture(scope),map=entriesByPath(current);
     // Verify the entire selected restore before modifying any live file.
@@ -250,7 +252,7 @@ export class SyncEngine {
     const localIndex=local.find(e=>e.path===INDEX_KEY);
     if(localIndex)readIndex(new TextDecoder("utf-8",{fatal:true}).decode(await this.storage.get(localIndex)));
     await remote.check();this.check();
-    const head=await remote.head(),baseline=state.baselines.find(b=>b.url===remote.url);
+    const head=await remote.head();this.assertSizes(head.entries.filter(e=>included(e.path,scope)));const baseline=state.baselines.find(b=>b.url===remote.url);
     if(baseline&&(!head.etag||baseline.salt!==head.salt))throw Error("Known remote repository is missing or replaced; refusing to recreate it. Use a new collection URL or restore the remote repository.");
     if(!baseline&&state.baselines.length>=16)throw Error("Too many remote repositories configured");
     const base=entriesByPath(baseline?.entries??[]),l=entriesByPath(local),target=entriesByPath(head.entries);
@@ -432,6 +434,7 @@ export class SyncEngine {
     return pending.length;
   });}
   private async uploadArchive(remote:WebDavRepository,snapshot:Snapshot){
+    this.assertSizes(snapshot.entries);
     const data=textBytes(JSON.stringify(snapshot)),descriptor:Entry={
       path:"vault/snapshot-"+snapshot.created+"-"+snapshot.id+".json",hash:await sha256(data),size:data.byteLength
     };
@@ -449,7 +452,7 @@ export class SyncEngine {
           if(!seen.has(file.hash)){await remote.putBlob(file,await this.storage.get(file),head.salt);seen.add(file.hash);}
           this.progress("Uploading encrypted backup",++done,snapshot.entries.length);
         }
-        await remote.putBlob(descriptor,data,head.salt);uploadedSalt=head.salt;
+        await remote.putBlob(descriptor,data,head.salt,true);uploadedSalt=head.salt;
       }
       this.check();
       try{await remote.commit(head,validateEntries([...head.entries,descriptor]));return snapshot.id;}
@@ -463,7 +466,8 @@ export class SyncEngine {
   async downloadArchive(remote:WebDavRepository,id:string){return this.run(async()=>{
     const head=await remote.head(),row=readArchive(head.entries).get(id);
     if(!row)throw Error("Encrypted backup was not found");
-    const snapshot=readSnapshot(decodeText(await remote.getBlob(row.entry,head.salt)));
+    const snapshot=readSnapshot(decodeText(await remote.getBlob(row.entry,head.salt,true)));
+    this.assertSizes(snapshot.entries);
     if(snapshot.id!==id||snapshot.created!==row.created)throw Error("Encrypted backup catalog does not match snapshot");
     let done=0;const seen=new Set<string>();
     for(const file of snapshot.entries){
@@ -512,7 +516,7 @@ export class SyncEngine {
   });}
   async saveRemoteSnapshot(remote:WebDavRepository,id:string){return this.run(async()=>{
     const head=await remote.head();if(!head.etag||!head.raw)throw Error("Remote repository is empty");
-    const source=id==="head"||id===await sha256(head.raw)?head:await remote.history(id,head.salt);let done=0;
+    const source=id==="head"||id===await sha256(head.raw)?head:await remote.history(id,head.salt);this.assertSizes(source.entries);let done=0;
     for(const entry of source.entries){this.check();await this.cacheRemoteBackupObject(remote,head.salt,entry);this.progress("Downloading remote backup",++done,source.entries.length);}
     return this.storage.snapshot(source.entries,"remote-history");
   });}

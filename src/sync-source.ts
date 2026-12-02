@@ -1,5 +1,5 @@
 import {TFile,TFolder,MarkdownView,type App} from "obsidian";
-import {allowedConfig,decodeText,INDEX_KEY,MAX_FILE_BYTES,MAX_ENTRIES,portablePath,sha256,validKey} from "./sync-model";
+import {allowedConfig,decodeText,INDEX_KEY,defaultLimits,limitBytes,MAX_ENTRIES,portablePath,sha256,validKey} from "./sync-model";
 import {type Source,type Scope,type FileStamp,type Mutation} from "./sync-engine";
 import type {Entry} from "./sync-model";
 import {readIndex} from "./workspace-model";
@@ -12,7 +12,7 @@ const yieldNow=()=>new Promise<void>(r=>setTimeout(r,0));
 export class ObsidianSyncSource implements Source{
   readonly profiles:PluginProfiles;
   constructor(readonly app:App,private workspace:()=>WorkspaceStore|undefined,private check:()=>void,approval:()=>{ids:string[];data:boolean},
-    private editOpen:(view:MarkdownView,previous:string,next:string)=>boolean){
+    private editOpen:(view:MarkdownView,previous:string,next:string)=>boolean,private fileLimit:()=>number=()=>limitBytes(defaultLimits.maxFileMiB)){
     this.profiles=new PluginProfiles(app,approval,check);
   }
   private get adapter(){return this.app.vault.adapter;}
@@ -82,7 +82,7 @@ export class ObsidianSyncSource implements Source{
     for(let attempt=0;attempt<3;attempt++){
       this.check();const before=await this.adapter.stat(path);
       if(before?.type!=="file")throw Error("File disappeared during scan: "+key);
-      if(before.size>MAX_FILE_BYTES)throw Error("File exceeds 128 MiB limit: "+key);
+      if(before.size>this.fileLimit())throw Error("File exceeds configured limit: "+key);
       const bytes=await this.adapter.readBinary(path),after=await this.adapter.stat(path);
       if(after?.type==="file"&&before.mtime===after.mtime&&before.size===after.size&&bytes.byteLength===after.size)return {bytes,mtime:after.mtime,size:after.size};
       await yieldNow();

@@ -1,7 +1,7 @@
 import {Modal,Notice,Setting,type App} from "obsidian";
 import type {SyncController} from "./sync-controller";
 import {tr,type EditorSettings} from "./settings";
-import {archiveUrl,normalizeRemoteUrl,readSyncConfig,INDEX_KEY,type SyncConfig,type Snapshot} from "./sync-model";
+import {archiveUrl,normalizeRemoteUrl,readSyncConfig,limitBytes,zipInputLimit,validLimitMiB,MAX_LIMIT_MIB,syncSchedule,type RemoteSelection,type RemoteBackend,INDEX_KEY,type SyncConfig,type Snapshot} from "./sync-model";
 import {pluginKey,profileIds,validPluginId} from "./sync-plugin-model";
 import {deliveryFile,prepareDelivery,type Delivery} from "./file-delivery";
 type BackupRow={id:string;created:number;reason:string;count:number;bytes:number};
@@ -31,8 +31,12 @@ export class SyncSettingsView {
   private backupLimit=100;
   private renderedReport:unknown;
   private renderedBusy?:boolean;
+  private renderedUnsaved?:boolean;
   private previews=new Map<string,Awaited<ReturnType<SyncController["conflictVersions"]>>>();
   private draft:SyncConfig;
+  private unsaved=false;
+  private saving=false;
+  private configurationActions=new Set<HTMLButtonElement>();
   constructor(
     private readonly app:App,
     private readonly controller:SyncController,
@@ -44,112 +48,237 @@ export class SyncSettingsView {
     try{const result=await task();if(this.live)await after?.(result);}
     catch(e){new Notice(message(e),8000);}
   }
-  private button(setting:Setting,title:string,action:()=>void,cta=false){
-    setting.addButton(b=>{b.setButtonText(title);if(cta)b.setCta();b.onClick(action);this.actions.push(b.buttonEl);});
+  private button(setting:Setting,title:string,action:()=>void,cta=false,configuration=false){
+    setting.addButton(b=>{b.setButtonText(title);if(cta)b.setCta();b.onClick(action);this.actions.push(b.buttonEl);if(configuration)this.configurationActions.add(b.buttonEl);});
   }
   mount(){
     this.live=true;this.contentEl.addClass("compressed-sync-settings");
-    this.contentEl.empty();this.actions=[];const root=this.contentEl;
+    this.contentEl.empty();this.actions=[];this.configurationActions.clear();this.unsaved=false;
+    const root=this.contentEl;
     this.status=root.createDiv({cls:"compressed-sync-status",attr:{role:"status","aria-live":"polite"}});
-    new Setting(root).setName(tr("Local versioned backups","本地版本备份")).setHeading();
-    root.createEl("p",{text:tr("Backups are deduplicated by SHA-256 and kept in this device's vault configuration directory. Export a ZIP or upload an encrypted copy for recovery on another device.","备份按 SHA-256 去重并存放于本机仓库配置目录。可以导出 ZIP 或上传加密副本，用于在另一台设备恢复。")});
-    const toggle=(parent:HTMLElement,label:string,key:"autoBackup"|"archiveScheduled"|"backupConfig"|"backupPlugins"|"autoSync"|"liveSync"|"mergeNotes"|"profileData"|"syncConfig"|"allowHttp",desc?:string)=>{
-      const s=new Setting(parent).setName(label);if(desc)s.setDesc(desc);s.addToggle(t=>t.setValue(this.draft[key]).onChange(v=>{this.draft[key]=v;}));
+    const configuration=root.createDiv({cls:"compressed-sync-configuration"});
+    const guide=(host:HTMLElement,text:string)=>host.createDiv({cls:"setting-item-description compressed-sync-guide",text});
+    const heading=(host:HTMLElement,name:string)=>new Setting(host).setName(name).setHeading();
+    const change=()=>{this.unsaved=true;this.updateStatus();};
+    const toggle=(parent:HTMLElement,label:string,key:"autoBackup"|"archiveScheduled"|"backupConfig"|"backupPlugins"|"autoSync"|"liveSync"|"mergeNotes"|"profileData"|"syncConfig"|"allowHttp",desc?:string,after?:()=>void)=>{
+      const s=new Setting(parent).setName(label);if(desc)s.setDesc(desc);
+      s.addToggle(t=>t.setValue(this.draft[key]).onChange(v=>{this.draft[key]=v;after?.();change();}));
     };
-    const interval=(parent:HTMLElement,label:string,key:"backupMinutes"|"syncMinutes")=>new Setting(parent).setName(label).addText(t=>{t.inputEl.type="number";t.inputEl.min="1";t.inputEl.max="1440";t.setValue(String(this.draft[key])).onChange(v=>{this.draft[key]=Number(v);});});
-    toggle(root,tr("Automatic backups","自动备份"),"autoBackup",tr("Starts after Obsidian is ready and a startup grace period; off by default.","宿主就绪并经过启动缓冲期后才开始；默认关闭。"));
-    interval(root,tr("Backup interval (minutes)","备份间隔（分钟）"),"backupMinutes");
-    new Setting(root).setName(tr("Scheduled backups to keep","保留定时备份数量")).setDesc(tr("0 keeps all versions. Manual, imported and safety snapshots are never removed by scheduled retention.","0 表示全部保留。自动保留策略不会删除手动、导入及保护快照。")).addText(t=>{t.inputEl.type="number";t.inputEl.min="0";t.inputEl.max="10000";t.setValue(String(this.draft.backupKeep)).onChange(v=>{this.draft.backupKeep=Number(v);});});
-    toggle(root,tr("Include vault settings","备份仓库配置"),"backupConfig",tr("Appearance, hotkeys, core plugin list, themes and snippets.","外观、快捷键、核心插件列表、主题与 CSS 片段。"));
-    toggle(root,tr("Include community plugins","备份社区插件"),"backupPlugins",tr("Also saves the enabled list, manifest, JS, CSS and data.json. Plugin data may contain secrets. Restore requires a restart; no automatic execution.","同时备份启用列表、manifest、JS、CSS 与 data.json。插件配置可能含有密钥；恢复需要重启，不自动执行。"));
-    new Setting(root).setName(tr("Encrypted off-device backups","加密异地备份")).setHeading();
-    new Setting(root).setName(tr("Backup collection URL","备份目录 URL")).setDesc(tr("Use a dedicated WebDAV collection with access limited to backup operators.","使用独立的 WebDAV 目录，仅授权备份管理员访问。")).addText(t=>t.setPlaceholder("https://host/dav/my-backups/").setValue(this.draft.backupUrl).onChange(v=>{this.draft.backupUrl=v;}));
-    new Setting(root).setName(tr("Backup username","备份用户名")).addText(t=>t.setValue(this.draft.backupUsername).onChange(v=>{this.draft.backupUsername=v;}));
-    let backupPassword="",backupPhrase="";
-    new Setting(root).setName(tr("Backup password","备份密码")).addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{backupPassword=v;});});
-    new Setting(root).setName(tr("Backup encryption passphrase","备份加密口令")).setDesc(tr("Use at least 12 characters. Blank credential fields keep the saved values.","至少 12 字符。凭证留空时保留已保存的值。")).addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{backupPhrase=v;});});
-    toggle(root,tr("Upload scheduled backups","上传定时备份"),"archiveScheduled",tr("Requires automatic backups. Failed uploads retry while Obsidian stays open. Local retention runs after the upload.","需要启用自动备份。Obsidian 打开期间会重试失败的上传，上传成功后执行本地保留策略。"));
-    new Setting(root).setName(tr("WebDAV encrypted synchronization","WebDAV 加密同步")).setHeading();
-    root.createEl("p",{text:tr("Use a dedicated existing collection (not your ordinary vault folder). The endpoint must enforce conditional writes and strong ETags. All remote paths/content are encrypted. Never run a second sync tool on the same vault.","使用专用的已创建 WebDAV 目录（不要直接使用普通仓库目录）。服务端必须支持条件写入和强 ETag，远端文件路径和内容均加密。不要同时用另一同步工具写入同一仓库。")});
-    new Setting(root).setName(tr("Collection URL","目录 URL")).addText(t=>t.setPlaceholder("https://host/dav/my-vault/").setValue(this.draft.url).onChange(v=>{this.draft.url=v;}));
-    new Setting(root).setName(tr("Username","用户名")).addText(t=>t.setValue(this.draft.username).onChange(v=>{this.draft.username=v;}));
-    let password="",passphrase="";
-    new Setting(root).setName(tr("WebDAV password","WebDAV 密码")).setDesc(tr("Leave blank to keep the existing password.","留空保留已保存的密码。")).addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{password=v;});});
-    new Setting(root).setName(tr("Encryption passphrase","加密口令")).setDesc(tr("At least 12 characters. Use the same strong passphrase on every device. It cannot be recovered from the server.","至少 12 字符，每台设备使用同一强口令。无法从服务端找回。")).addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{passphrase=v;});});
-    toggle(root,tr("Allow insecure HTTP","允许非加密 HTTP"),"allowHttp",tr("Only for trusted LAN or loopback. The content is encrypted but HTTP authentication and traffic metadata are not.","仅用于可信局域网或回环地址。内容仍加密，但 HTTP 认证与流量元数据不受 TLS 保护。"));
-    toggle(root,tr("Automatic sync","自动同步"),"autoSync");interval(root,tr("Sync interval (minutes)","同步间隔（分钟）"),"syncMinutes");
-    toggle(root,tr("Near-real-time synchronization","近实时同步"),"liveSync",tr("Requires automatic sync. To edit an open note together, each participant runs “Join or leave collaboration for this note” from the command palette. Collaboration uses the native Markdown editor.","需要开启自动同步。共同编辑时，各参与者在命令面板中运行「加入或退出当前笔记的协作」。协作使用原生 Markdown 编辑器。"));
-    new Setting(root).setName(tr("Remote check interval (seconds)","远端检查间隔（秒）")).addText(t=>{t.inputEl.type="number";t.inputEl.min="2";t.inputEl.max="60";t.setValue(String(this.draft.pollSeconds)).onChange(v=>{this.draft.pollSeconds=Number(v);});});
-    toggle(root,tr("Merge non-overlapping Markdown edits","合并互不重叠的 Markdown 编辑"),"mergeNotes",tr("Uses a common ancestor; overlapping edits and ambiguous frontmatter changes remain conflicts.","使用共同历史版本；重叠修改和不明确的属性修改仍需解决冲突。"));
-    toggle(root,tr("Sync selected vault settings","同步选定的仓库配置"),"syncConfig",tr("Opt-in settings and themes only. Does not sync community plugin code or device layouts. Plugin profiles are configured separately. Restart Obsidian after applying settings.","仅同步选定设置和主题，不同步社区插件代码及设备布局；插件配置独立设置。配置应用后重启 Obsidian。"));
-    new Setting(root).setName(tr("Community plugin synchronization","社区插件同步")).setHeading();
-    root.createEl("p",{text:tr("Approve plugins individually on each device. Selected versions and enabled states are synchronized. Missing plugins are installed through Obsidian from the official community release; unlisted plugins are not automatically installed. Plugin settings are a separate opt-in and can contain secrets.","每台设备单独授权插件。同步选定插件的版本及启用状态；缺失插件由 Obsidian 从官方社区发布源安装，未上架插件不自动安装。配置文件单独授权，可能包含敏感信息。")});
+    const number=(parent:HTMLElement,label:string,key:"backupMinutes"|"syncMinutes"|"backupKeep"|"pollSeconds"|"maxFileMiB"|"maxZipMiB"|"remoteHistoryKeep",min:number,max:number,desc?:string)=>{
+      const s=new Setting(parent).setName(label);if(desc)s.setDesc(desc);
+      s.addText(t=>{t.inputEl.type="number";t.inputEl.min=String(min);t.inputEl.max=String(max);t.inputEl.step="1";t.setValue(String(this.draft[key])).onChange(v=>{this.draft[key]=Number(v);change();});});
+    };
+    const text=(parent:HTMLElement,label:string,value:string,update:(v:string)=>void,placeholder="",secret=false,desc?:string)=>{
+      const s=new Setting(parent).setName(label);if(desc)s.setDesc(desc);
+      let input!:HTMLInputElement;
+      s.addText(t=>{input=t.inputEl;if(secret){input.type="password";input.autocomplete="new-password";}t.setPlaceholder(placeholder).setValue(value).onChange(v=>{update(v);change();});});
+      return input;
+    };
+    const details=(parent:HTMLElement,label:string)=>{
+      const d=parent.createEl("details",{cls:"compressed-sync-advanced"});
+      d.createEl("summary",{text:label});return d.createDiv();
+    };
+    let syncBackend:RemoteSelection=this.draft.url?this.draft.syncBackend:"off";
+    let backupBackend:RemoteSelection=this.draft.backupUrl?this.draft.backupBackend:"off";
+    let password="",passphrase="",backupPassword="",backupPhrase="";
     let idsText=this.draft.profilePlugins.join(", ");
-    const idsRow=new Setting(root).setName(tr("Approved plugin IDs","已授权插件 ID")).setDesc(tr("Comma-separated IDs. Only these plugins may be installed or enabled by synchronization.","逗号分隔。仅允许同步系统安装或启用这些插件。"));
-    let idsInput:HTMLInputElement;
-    idsRow.addText(t=>{idsInput=t.inputEl;t.setValue(idsText).onChange(v=>{idsText=v;});});
-    this.button(new Setting(root),tr("Choose installed plugins","选择已安装插件"),()=>void this.choosePlugins(this.controller.installedPlugins(),idsText,selected=>{idsText=selected.join(", ");idsInput.value=idsText;}));
-    this.button(new Setting(root),tr("Choose remote plugins","选择远端插件"),()=>void this.run(()=>this.controller.remotePlugins(),ids=>this.choosePlugins(ids,idsText,selected=>{idsText=selected.join(", ");idsInput.value=idsText;})));
-    this.pluginPickerEl=root.createDiv({cls:"compressed-sync-inline-detail"});
-    toggle(root,tr("Synchronize approved plugin settings","同步已授权插件配置"),"profileData",tr("Data is encrypted in transit and at remote storage. Local backups are plaintext; settings may contain API keys. Updating configuration may reload a plugin.","传输及远端加密，本地备份未加密；配置可能包含 API 密钥。更新配置时可能重新加载插件。"));
-    const save=new Setting(root).setName(tr("Save settings and credentials","保存设置及凭证"));
-    this.button(save,tr("Save","保存"),()=>void this.run(async()=>{
-      if(!Number.isInteger(this.draft.backupMinutes)||this.draft.backupMinutes<1||this.draft.backupMinutes>1440||!Number.isInteger(this.draft.syncMinutes)||this.draft.syncMinutes<1||this.draft.syncMinutes>1440)throw Error(tr("Intervals must be 1–1440 minutes.","间隔必须为 1–1440 分钟。"));
-      if(!Number.isInteger(this.draft.backupKeep)||this.draft.backupKeep<0||this.draft.backupKeep>10000)throw Error(tr("Retention must be 0–10000.","备份保留数量必须为 0–10000。"));
-      if(!Number.isInteger(this.draft.pollSeconds)||this.draft.pollSeconds<2||this.draft.pollSeconds>60)throw Error(tr("Remote checks must be 2–60 seconds apart.","远端检查间隔必须为 2–60 秒。"));
+    const choice=(parent:HTMLElement,backup:boolean,initial:RemoteSelection,update:(mode:RemoteSelection)=>void)=>{
+      new Setting(parent).setName(backup?tr("Backup destination","备份位置"):tr("Synchronization method","同步方式"))
+        .setDesc(backup?tr("Local snapshots always remain available.","始终保留本地版本快照。"):tr("Choose a connection method before configuring it.","先选择连接方式，再配置连接。"))
+        .addDropdown(d=>d.addOption("off",backup?tr("This device only","仅本机"):tr("Do not synchronize","不同步"))
+          .addOption("selfhost",tr("Self-hosted sync server","自托管同步服务"))
+          .addOption("webdav",tr("WebDAV","WebDAV"))
+          .addOption("s3",tr("S3-compatible object storage","S3 兼容对象存储"))
+          .setValue(initial).onChange(v=>{update(v as RemoteSelection);change();}));
+    };
+    const connectionInputs:HTMLInputElement[]=[];
+    const setupConnection=(parent:HTMLElement,backup:boolean)=>{
+      const urlKey=backup?"backupUrl":"url",usernameKey=backup?"backupUsername":"username",regionKey=backup?"backupS3Region":"s3Region";
+      const instructions=guide(parent,"");
+      const url=text(parent,tr("Repository URL","仓库地址"),this.draft[urlKey],v=>this.draft[urlKey]=v);
+      connectionInputs.push(url);
+      const regionBox=parent.createDiv();
+      text(regionBox,tr("S3 region","S3 区域"),this.draft[regionKey],v=>this.draft[regionKey]=v,"us-east-1");
+      const userRow=new Setting(parent);
+      userRow.addText(t=>t.setValue(this.draft[usernameKey]).onChange(v=>{this.draft[usernameKey]=v;change();}));
+      const secretRow=new Setting(parent).setDesc(tr("Leave blank to retain saved credentials for this connection.","留空保留此连接已保存的凭证。"));
+      secretRow.addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{if(backup)backupPassword=v;else password=v;change();});});
+      text(parent,tr("Encryption passphrase","加密口令"),"",v=>{if(backup)backupPhrase=v;else passphrase=v;},"",true,tr("At least 12 characters. Save it somewhere safe; it cannot be recovered from the server.","至少 12 字符，请妥善保管；无法从服务端找回。"));
+      return (mode:RemoteSelection)=>{
+        parent.hidden=mode==="off";regionBox.hidden=mode!=="s3";
+        userRow.setName(mode==="s3"?tr("Access key ID","访问密钥 ID"):tr("Username","用户名"));
+        secretRow.setName(mode==="s3"?tr("Secret access key","访问密钥"):tr("Password","密码"));
+        url.placeholder=mode==="s3"?"https://bucket.s3.region.amazonaws.com/prefix/":mode==="selfhost"?"https://host/vault/my-vault/":"https://host/dav/collection/";
+        instructions.setText(mode==="s3"?tr("Create a private bucket or dedicated prefix with conditional PutObject support. Enter its full HTTPS URL and an access key scoped to it.","创建支持条件 PutObject 的私有存储桶或专用前缀，填写完整 HTTPS 地址及仅对此范围授权的密钥。"):
+          mode==="selfhost"?tr("Use the sync-server from this project. Enter its /vault/<name>/ URL; LAN connections require an explicit HTTP opt-in below.","使用本项目的 sync-server，填写 /vault/仓库名/ 地址；局域网 HTTP 需要在下方明确开启。"):
+          tr("Create a dedicated empty WebDAV collection. The server must support strong ETags and conditional writes.","创建专用的空 WebDAV 目录，服务端必须支持强 ETag 和条件写入。"));
+      };
+    };
+    heading(configuration,tr("Synchronization","同步"));
+    const syncSection=configuration.createDiv();
+    let updateSyncVisibility=()=>{};
+    choice(configuration,false,syncBackend,v=>{syncBackend=v;updateSyncVisibility();});
+    // The connection mode is the first row, not a hidden field among options.
+    configuration.append(syncSection);
+    const syncConnection=syncSection.createDiv();
+    const updateSyncConnection=setupConnection(syncConnection,false);
+    let schedule=syncSchedule(this.draft);
+    const scheduleFields=syncSection.createDiv();
+    new Setting(syncSection).setName(tr("When to sync","同步时机"))
+      .addDropdown(d=>d.addOption("manual",tr("Manual","手动"))
+        .addOption("scheduled",tr("At intervals","定时"))
+        .addOption("live",tr("Near real time","近实时"))
+        .setValue(schedule).onChange(v=>{schedule=v as typeof schedule;updateSyncVisibility();change();}));
+    syncSection.append(scheduleFields);
+    const syncInterval=scheduleFields.createDiv();
+    number(syncInterval,tr("Sync interval (minutes)","同步间隔（分钟）"),"syncMinutes",1,1440);
+    const remotePoll=scheduleFields.createDiv();
+    number(remotePoll,tr("Remote check interval (seconds)","远端检查间隔（秒）"),"pollSeconds",2,60);
+    const syncAdvanced=details(syncSection,tr("Advanced sync options","高级同步选项"));
+    toggle(syncAdvanced,tr("Merge non-overlapping Markdown edits","合并互不重叠的 Markdown 编辑"),"mergeNotes",tr("Overlapping edits still require conflict resolution.","重叠修改仍需人工处理。"));
+    toggle(syncAdvanced,tr("Sync selected vault settings","同步选定的仓库配置"),"syncConfig",tr("Themes, appearance and shortcuts; excludes device layout and executable plugin code.","主题、外观与快捷键；不包含设备布局或插件可执行代码。"));
+    const idsInput=text(syncAdvanced,tr("Approved plugin IDs","已授权插件 ID"),idsText,v=>idsText=v,"",false,tr("Only plugins individually approved on this device can be installed or enabled.","仅同步本机明确授权的插件。"));
+    const pick=new Setting(syncAdvanced).setName(tr("Choose community plugins","选择社区插件"));
+    this.button(pick,tr("Choose installed plugins","选择已安装插件"),()=>this.choosePlugins(this.controller.installedPlugins(),idsText,selected=>{idsText=selected.join(", ");idsInput.value=idsText;change();}),false,true);
+    this.button(pick,tr("Choose remote plugins","选择远端插件"),()=>void this.run(()=>this.controller.remotePlugins(),ids=>this.choosePlugins(ids,idsText,selected=>{idsText=selected.join(", ");idsInput.value=idsText;change();})));
+    this.pluginPickerEl=syncAdvanced.createDiv({cls:"compressed-sync-inline-detail"});
+    toggle(syncAdvanced,tr("Synchronize approved plugin settings","同步已授权插件配置"),"profileData",tr("May contain sensitive data. Approve only trusted plugins.","可能含敏感数据，仅授权可信插件。"));
+    const gcSettings=syncAdvanced.createDiv();
+    number(gcSettings,tr("Remote versions to retain","远端版本保留数量"),"remoteHistoryKeep",0,100,
+      tr("0 disables automatic cleanup. Requires explicit server-side GC permission. The current version is included; expired objects are collected after a server grace period.",
+        "0 表示关闭自动清理。需要服务端明确授权 GC。数量包含当前版本；过期对象在服务端宽限期后清理。"));
+    updateSyncVisibility=()=>{
+      syncSection.hidden=syncBackend==="off";updateSyncConnection(syncBackend);
+      syncInterval.hidden=schedule==="manual";remotePoll.hidden=schedule!=="live";gcSettings.hidden=syncBackend!=="selfhost";
+    };
+    updateSyncVisibility();
+    heading(configuration,tr("Backup","备份"));
+    let updateBackupVisibility=()=>{};
+    choice(configuration,true,backupBackend,v=>{backupBackend=v;updateBackupVisibility();});
+    const backupConnection=configuration.createDiv();
+    const updateBackupConnection=setupConnection(backupConnection,true);
+    let backupTiming=this.draft.autoBackup?"scheduled":"manual";
+    new Setting(configuration).setName(tr("When to back up","备份时机"))
+      .addDropdown(d=>d.addOption("manual",tr("Manual","手动")).addOption("scheduled",tr("Scheduled","定时"))
+        .setValue(backupTiming).onChange(v=>{backupTiming=v;updateBackupVisibility();change();}));
+    const backupInterval=configuration.createDiv();
+    number(backupInterval,tr("Backup interval (minutes)","备份间隔（分钟）"),"backupMinutes",1,1440);
+    number(backupInterval,tr("Scheduled backups to keep","保留定时备份数量"),"backupKeep",0,10000,tr("0 keeps all scheduled snapshots. Manual and safety snapshots are retained.","0 表示全部保留定时快照；保留手动及保护快照。"));
+    const upload=backupInterval.createDiv();
+    toggle(upload,tr("Upload scheduled backups","上传定时备份"),"archiveScheduled",tr("Local snapshots are retained until the upload succeeds.","上传成功前保留本地快照。"));
+    const backupAdvanced=details(configuration,tr("Backup content","备份内容"));
+    toggle(backupAdvanced,tr("Include vault settings","备份仓库配置"),"backupConfig",tr("Appearance, hotkeys, core plugins, themes and snippets.","外观、快捷键、核心插件、主题及 CSS 片段。"));
+    toggle(backupAdvanced,tr("Include community plugins","备份社区插件"),"backupPlugins",tr("Includes plugin files and data.json, which may contain secrets. Local backups are not encrypted.","包含插件文件和 data.json，可能含有密钥。本地备份不加密。"));
+    updateBackupVisibility=()=>{
+      updateBackupConnection(backupBackend);backupInterval.hidden=backupTiming!=="scheduled";
+      upload.hidden=backupBackend==="off";
+    };
+    updateBackupVisibility();
+    const advanced=details(configuration,tr("Connection and capacity limits","连接与容量限制"));
+    toggle(advanced,tr("Allow insecure HTTP","允许非加密 HTTP"),"allowHttp",tr("Only for trusted LAN or loopback. HTTP authentication and traffic metadata are not TLS protected.","仅用于可信局域网或回环地址。HTTP 认证与流量元数据不受 TLS 保护。"));
+    number(advanced,tr("Maximum single file (MiB)","单文件大小上限（MiB）"),"maxFileMiB",1,MAX_LIMIT_MIB,tr("Applies to synchronization and backup. Large files increase memory usage; the remote server may impose a smaller limit.","适用于同步与备份。大文件会增加内存占用，远端服务可能有更小的限制。"));
+    number(advanced,tr("Maximum uncompressed ZIP content (MiB)","ZIP 未压缩内容上限（MiB）"),"maxZipMiB",1,MAX_LIMIT_MIB,tr("Applies to import and export, not the total size of the snapshot repository.","适用于 ZIP 导入和导出，不限制整个快照仓库总大小。"));
+    const currentConfig=():SyncConfig=>{
+      const draft={...this.draft,
+        syncBackend:syncBackend==="off"?this.draft.syncBackend:syncBackend as RemoteBackend,
+        backupBackend:backupBackend==="off"?this.draft.backupBackend:backupBackend as RemoteBackend,
+        url:syncBackend==="off"?"":this.draft.url,backupUrl:backupBackend==="off"?"":this.draft.backupUrl,
+        autoSync:syncBackend!=="off"&&schedule!=="manual",liveSync:syncBackend!=="off"&&schedule==="live",
+        autoBackup:backupTiming==="scheduled",
+        archiveScheduled:backupTiming==="scheduled"&&backupBackend!=="off"&&this.draft.archiveScheduled};
+      for(const n of [draft.backupMinutes,draft.syncMinutes])if(!Number.isInteger(n)||n<1||n>1440)throw Error(tr("Intervals must be 1–1440 minutes.","间隔必须为 1–1440 分钟。"));
+      if(!Number.isInteger(draft.backupKeep)||draft.backupKeep<0||draft.backupKeep>10000)throw Error(tr("Retention must be 0–10000.","备份保留数量必须为 0–10000。"));
+      if(!Number.isInteger(draft.pollSeconds)||draft.pollSeconds<2||draft.pollSeconds>60)throw Error(tr("Remote checks must be 2–60 seconds apart.","远端检查间隔必须为 2–60 秒。"));
+      if(!Number.isInteger(draft.remoteHistoryKeep)||draft.remoteHistoryKeep<0||draft.remoteHistoryKeep>100)throw Error(tr("Remote retention must be 0–100.","远端版本保留数量必须为 0–100。"));
+      if(!validLimitMiB(draft.maxFileMiB)||!validLimitMiB(draft.maxZipMiB))throw Error(tr("Capacity limits must be 1–512 MiB.","容量限制必须为 1–512 MiB。"));
       const ids=idsText.split(/[,，\s]+/).filter(Boolean);
       if(ids.some(id=>!validPluginId(id))||new Set(ids).size>256)throw Error(tr("Invalid plugin ID or too many approved plugins.","插件 ID 无效或授权数量超限。"));
-      this.draft.profilePlugins=profileIds(ids);
-      const config=readSyncConfig(this.draft);if(config.url)config.url=normalizeRemoteUrl(config.url,config.allowHttp);
-      if(config.backupUrl)config.backupUrl=archiveUrl(config);
-      if(config.archiveScheduled&&!config.backupUrl)throw Error(tr("Set the backup collection before enabling scheduled uploads.","启用定时上传前请设置备份目录。"));
-      if(config.autoSync&&!config.url)throw Error(tr("Set a remote URL before enabling sync.","启用自动同步前请设置远端地址。"));
+      draft.profilePlugins=profileIds(ids);
+      if(syncBackend!=="off"&&!draft.url.trim())throw Error(tr("Enter the sync repository URL.","请输入同步仓库地址。"));
+      if(backupBackend!=="off"&&!draft.backupUrl.trim())throw Error(tr("Enter the backup repository URL.","请输入备份仓库地址。"));
+      for(const [backend,region] of [[syncBackend,draft.s3Region],[backupBackend,draft.backupS3Region]] as const)if(backend==="s3"&&!/^[a-z0-9-]{1,64}$/.test(region))throw Error(tr("Invalid S3 region.","S3 区域无效。"));
       if([passphrase,backupPhrase].some(value=>value&&value.length<12))throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少 12 字符。"));
-      await this.save({...this.read(),sync:config});
-      if(config.url&&(password||passphrase)){
-        const persisted=await this.controller.setCredentials(password,passphrase);if(!persisted)new Notice(tr("Credentials remain in this session only on this Obsidian version.","当前 Obsidian 版本不支持密钥存储，凭证仅保留于本次会话。"));
+      const c=readSyncConfig(draft);
+      if(c.url)c.url=normalizeRemoteUrl(c.url,c.allowHttp);
+      if(c.backupUrl)c.backupUrl=archiveUrl(c);
+      return c;
+    };
+    const testRow=new Setting(configuration).setName(tr("Validate and save","验证并保存"))
+      .setDesc(tr("New or changed connections are checked before settings take effect. Back up first, then sync once manually to verify both devices.","新建或变更连接会在保存前验证。首次使用请先备份，再手动同步一次并检查两端。"));
+    this.button(testRow,tr("Save","保存"),()=>void this.run(async()=>{
+      const c=currentConfig(),old=this.controller.settings;
+      this.saving=true;configuration.inert=true;this.updateStatus();
+      try{
+      if(c.url&&(c.url!==old.url||c.username!==old.username||c.syncBackend!==old.syncBackend||c.s3Region!==old.s3Region||c.allowHttp!==old.allowHttp||password||passphrase||c.autoSync&&!old.autoSync||c.remoteHistoryKeep!==old.remoteHistoryKeep))
+        await this.controller.testConfiguration(c,"sync",password,passphrase);
+      if(c.backupUrl&&(c.backupUrl!==old.backupUrl||c.backupUsername!==old.backupUsername||c.backupBackend!==old.backupBackend||c.backupS3Region!==old.backupS3Region||c.allowHttp!==old.allowHttp||backupPassword||backupPhrase||c.archiveScheduled&&!old.archiveScheduled))
+        await this.controller.testConfiguration(c,"backup",backupPassword,backupPhrase);
+      await this.save({...this.read(),sync:c});
+      if(c.url&&(password||passphrase)){
+        if(!await this.controller.setCredentials(password,passphrase))new Notice(tr("Credentials remain in this session only on this Obsidian version.","当前 Obsidian 版本不支持密钥存储，凭证仅保留于本次会话。"));
       }
-      if(config.backupUrl&&(backupPassword||backupPhrase)){
-        const persisted=await this.controller.setCredentials(backupPassword,backupPhrase,"backup");
-        if(!persisted)new Notice(tr("Backup credentials are available in this session only.","备份凭证仅在本次会话有效。"));
+      if(c.backupUrl&&(backupPassword||backupPhrase)){
+        if(!await this.controller.setCredentials(backupPassword,backupPhrase,"backup"))new Notice(tr("Backup credentials are available in this session only.","备份凭证仅在本次会话有效。"));
       }
-      password="";passphrase="";backupPassword="";backupPhrase="";root.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(input=>input.value="");
-      this.draft=this.controller.settings;
-      if(this.live)this.renderBackups();
+      password="";passphrase="";backupPassword="";backupPhrase="";
+      root.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(input=>input.value="");
+      this.draft=this.controller.settings;connectionInputs[0]!.value=this.draft.url;connectionInputs[1]!.value=this.draft.backupUrl;this.unsaved=false;
+      updateActionVisibility();this.renderBackups();this.updateStatus();
       new Notice(tr("Settings saved","设置已保存"));
-    }),true);
-    const job=new Setting(root).setName(tr("Backup and sync actions","备份与同步操作"));
+      }finally{this.saving=false;configuration.inert=false;this.updateStatus();}
+    }),true,true);
+    const testSync=new Setting(configuration).setName(tr("Sync connection","同步连接"));
+    this.button(testSync,tr("Test connection","测试连接"),()=>void this.run(()=>this.controller.testConfiguration(currentConfig(),"sync",password,passphrase),()=>{new Notice(tr("Connection and conditional writes verified.","连接及条件写入验证通过。"));}),false,true);
+    const testBackup=new Setting(configuration).setName(tr("Backup connection","备份连接"));
+    this.button(testBackup,tr("Test backup connection","测试备份连接"),()=>void this.run(()=>this.controller.testConfiguration(currentConfig(),"backup",backupPassword,backupPhrase),()=>{new Notice(tr("Backup connection verified.","备份连接验证通过。"));}),false,true);
+    heading(root,tr("Operations and history","操作与历史"));
+    const job=new Setting(root).setName(tr("Local backup","本地备份"));
     this.button(job,tr("Backup now","立即备份"),()=>void this.run(()=>this.controller.backup(),()=>this.refreshBackups()));
     this.button(job,tr("Full scan backup","完整扫描备份"),()=>void this.run(()=>this.controller.backup("manual",true),()=>this.refreshBackups()));
-    const sync=new Setting(root);
-    this.button(sync,tr("Test connection","测试连接"),()=>void this.run(()=>this.controller.test(),()=>{new Notice(tr("WebDAV conditional writes and encryption verified.","WebDAV 条件写入与加密验证通过。"));}));
+    const sync=new Setting(root).setName(tr("Synchronization","同步"));
     this.button(sync,tr("Sync now","立即同步"),()=>void this.run(()=>this.controller.sync(),()=>this.refreshBackups()),true);
     this.button(sync,tr("Full scan sync","完整扫描同步"),()=>void this.run(()=>this.controller.sync(undefined,true),()=>this.refreshBackups()));
-    new Setting(root).addButton(b=>b.setButtonText(tr("Stop job","停止任务")).onClick(()=>this.controller.cancel()));
+    new Setting(root).setName(tr("Current job","当前任务")).addButton(b=>b.setButtonText(tr("Stop job","停止任务")).onClick(()=>this.controller.cancel()));
     this.reportEl=root.createDiv();
-    new Setting(root).setName(tr("Backup history","备份历史")).setHeading();
-    const controls=new Setting(root);
+    heading(root,tr("Backup history","备份历史"));
+    const controls=new Setting(root).setName(tr("Manage local backups","管理本地备份"));
     this.button(controls,tr("Refresh","刷新"),()=>void this.refreshBackups());
     const importer=root.createEl("input",{attr:{type:"file",accept:".zip,application/zip"}});importer.hidden=true;
-    importer.onchange=()=>{const file=importer.files?.[0];importer.value="";if(file)void this.run(async()=>{if(file.size>140*1024*1024)throw Error("Backup ZIP exceeds import limit");return this.controller.importData(await file.arrayBuffer());},()=>this.refreshBackups());};
+    importer.onchange=()=>{const file=importer.files?.[0];importer.value="";if(file)void this.run(async()=>{if(file.size>zipInputLimit(this.controller.settings.maxZipMiB))throw Error("Backup ZIP exceeds import limit");return this.controller.importData(await file.arrayBuffer());},()=>this.refreshBackups());};
     this.button(controls,tr("Import ZIP","导入 ZIP"),()=>importer.click());
     let keep=10;
-    controls.addText(t=>{t.inputEl.type="number";t.inputEl.min="1";t.setValue("10").onChange(v=>{keep=Number(v);});});
-    this.button(controls,tr("Keep latest N","仅保留最近 N 份"),()=>confirm(this.app,tr("Prune backup history","清理备份历史"),tr("Old snapshots and unreferenced local objects will be removed after verifying retained snapshots. Remote versions are not deleted.","验证保留的备份后，删除旧快照及本地无引用对象。不会删除远端版本。"),async()=>{await this.controller.prune(keep);await this.refreshBackups();}));
+    const prune=new Setting(root).setName(tr("Keep latest N","仅保留最近 N 份")).setDesc(tr("Manual cleanup also removes old manual and safety snapshots.","手动清理也会删除较旧的手动和保护快照。"));
+    prune.addText(t=>{t.inputEl.type="number";t.inputEl.min="1";t.setValue("10").onChange(v=>{keep=Number(v);});});
+    this.button(prune,tr("Prune","清理"),()=>confirm(this.app,tr("Prune backup history","清理备份历史"),tr("Old snapshots and unreferenced local objects will be removed after verifying retained snapshots. Remote versions are not deleted.","验证保留的备份后，删除旧快照及本地无引用对象。不会删除远端版本。"),async()=>{await this.controller.prune(keep);await this.refreshBackups();}));
     this.backupEl=root.createDiv();
     this.backupDetailEl=root.createDiv({cls:"compressed-sync-inline-detail"});
     this.deliveryEl=root.createDiv({cls:"compressed-sync-inline-detail"});
-    new Setting(root).setName(tr("Off-device backup history","异地备份历史")).setHeading();
-    this.button(new Setting(root),tr("Browse encrypted backups","查看加密备份"),()=>void this.run(()=>this.controller.archiveList(),rows=>this.renderArchive(rows)));
-    this.archiveEl=root.createDiv();
-    new Setting(root).setName(tr("Remote version history","远端版本历史")).setHeading();
-    this.button(new Setting(root),tr("Browse versions","查看远端版本"),()=>void this.run(()=>this.controller.remoteHistory(),versions=>{
+    const archiveHistory=root.createDiv();
+    heading(archiveHistory,tr("Off-device backup history","异地备份历史"));
+    this.button(new Setting(archiveHistory),tr("Browse encrypted backups","查看加密备份"),()=>void this.run(()=>this.controller.archiveList(),rows=>this.renderArchive(rows)));
+    this.archiveEl=archiveHistory.createDiv();
+    const remoteHistory=root.createDiv();
+    heading(remoteHistory,tr("Remote version history","远端版本历史"));
+    this.button(new Setting(remoteHistory),tr("Browse versions","查看远端版本"),()=>void this.run(()=>this.controller.remoteHistory(),versions=>{
       this.remoteEl.empty();
       if(!versions.length)this.remoteEl.createEl("p",{text:tr("No remote versions.","尚无远端版本。")});
       this.appendHistory(versions);
     }));
-    this.remoteEl=root.createDiv();
-    this.unsubscribe=this.controller.subscribe(()=>{if(this.statusFrame!==undefined)return;this.statusFrame=requestAnimationFrame(()=>{this.statusFrame=undefined;this.updateStatus();});});this.updateStatus();
+    const gcRow=new Setting(remoteHistory).setName(tr("Remote history maintenance","远端历史清理"));
+    this.button(gcRow,tr("Clean now","立即清理"),()=>confirm(this.app,tr("Clean remote history","清理远端历史"),
+      tr("Only the configured number of recent versions is retained. Expired remote versions cannot be restored after collection.","仅保留设置中的最近版本数量。清理后的远端历史无法恢复。"),
+      async()=>{const result=await this.controller.garbageCollect();new Notice(tr("Removed objects: ","已清理对象：")+result.deleted+" · "+fmt(result.bytes));this.remoteEl.empty();}));
+    this.remoteEl=remoteHistory.createDiv();
+    const updateActionVisibility=()=>{
+      const c=this.controller.settings;
+      testSync.settingEl.hidden=syncBackend==="off";testBackup.settingEl.hidden=backupBackend==="off";
+      sync.settingEl.hidden=!c.url;archiveHistory.hidden=!c.backupUrl;remoteHistory.hidden=!c.url;gcRow.settingEl.hidden=c.syncBackend!=="selfhost"||!c.remoteHistoryKeep;
+    };
+    const oldSyncVisibility=updateSyncVisibility;updateSyncVisibility=()=>{oldSyncVisibility();updateActionVisibility();};
+    const oldBackupVisibility=updateBackupVisibility;updateBackupVisibility=()=>{oldBackupVisibility();updateActionVisibility();};
+    updateActionVisibility();
+    this.unsubscribe=this.controller.subscribe(()=>{if(this.statusFrame!==undefined)return;this.statusFrame=requestAnimationFrame(()=>{this.statusFrame=undefined;this.updateStatus();});});
+    this.updateStatus();
     if(!this.controller.busy)void this.refreshBackups();
   }
   private choosePlugins(ids:string[],current:string,apply:(ids:string[])=>void){
@@ -173,13 +302,14 @@ export class SyncSettingsView {
     if(!this.live)return;
     const c=this.controller;this.status.empty();
     this.status.createEl("div",{text:c.message||tr("Idle","空闲")});
+    if(this.unsaved)this.status.createEl("div",{cls:"setting-item-description",text:tr("Unsaved changes — save before running operations.","设置尚未保存，请保存后执行操作。")});
     if(c.total>0){const p=this.status.createEl("progress");p.max=c.total;p.value=c.done;this.status.createEl("small",{text:c.done+" / "+c.total});}
     if(c.error)this.status.createEl("p",{text:c.error,cls:"mod-warning"});
-    for(const button of this.actions)if(button.isConnected)button.disabled=c.busy;
+    for(const button of this.actions)if(button.isConnected)button.disabled=this.saving||c.busy||this.unsaved&&!this.configurationActions.has(button);
     this.renderReport();
   }
   private renderReport(){
-    const c=this.controller,r=c.report;if(!this.reportEl||this.renderedReport===r&&this.renderedBusy===c.busy)return;this.renderedReport=r;this.renderedBusy=c.busy;this.reportEl.empty();if(!r)return;
+    const c=this.controller,r=c.report;if(!this.reportEl||this.renderedReport===r&&this.renderedBusy===c.busy&&this.renderedUnsaved===this.unsaved)return;this.renderedReport=r;this.renderedBusy=c.busy;this.renderedUnsaved=this.unsaved;this.reportEl.empty();if(!r)return;
     this.reportEl.createEl("p",{text:tr("Pushed / received / conflicts / deferred / errors: ","上传 / 接收 / 冲突 / 延后 / 错误：")+[r.pushed,r.pulled,r.conflicts.length,r.deferred.length,r.errors.length].join(" / ")});
     if(r.merged)this.reportEl.createEl("p",{text:tr("Automatically merged: ","自动合并：")+r.merged});
     if(r.deferred.length)this.reportEl.createEl("p",{text:tr("Close these files or finish editing, then sync again: ","请关闭以下文件或完成编辑后再同步：")+r.deferred.join(", ")});
@@ -190,7 +320,7 @@ export class SyncSettingsView {
         row.setDesc(tr("Coupled rename conflict: ","关联重命名冲突：")+conflict.related+" · "+tr("Neither path is changed automatically. Resolve the original names on the two devices before syncing again.","不会自动改动任一路径。请在两台设备整理原始路径后重新同步。"));continue;
       }
       const key=conflict.path+"|"+(conflict.local?.hash??"")+"|"+(conflict.remote?.hash??"");
-      row.addButton(b=>b.setButtonText(tr("View versions","查看版本")).setDisabled(c.busy).onClick(()=>void this.run(()=>c.conflictVersions(conflict),versions=>{this.previews.set(key,versions);this.renderedReport=undefined;this.renderReport();})));
+      row.addButton(b=>b.setButtonText(tr("View versions","查看版本")).setDisabled(c.busy||this.unsaved).onClick(()=>void this.run(()=>c.conflictVersions(conflict),versions=>{this.previews.set(key,versions);this.renderedReport=undefined;this.renderReport();})));
       const preview=this.previews.get(key);
       if(preview){
         const container=this.reportEl.createDiv({cls:"compressed-conflict-preview"});
@@ -203,7 +333,7 @@ export class SyncSettingsView {
       }
       for(const keep of ["local","remote"] as const){
         if((conflict.path===INDEX_KEY||pluginKey(conflict.path)?.kind==="metadata")&&!(keep==="local"?conflict.local:conflict.remote))continue;
-        row.addButton(b=>b.setButtonText(keep==="local"?tr("Keep local","保留本地"):tr("Keep remote","保留远端")).setDisabled(c.busy).onClick(()=>confirm(this.app,tr("Resolve conflict","解决冲突"),tr("The other version is retained in local or encrypted remote history. The selected version replaces the other copy.","另一版本保留在本地备份或加密远端历史中。选择的版本将替换另一端。"),async()=>{await c.resolve(conflict,keep);await this.refreshBackups();})));
+        row.addButton(b=>b.setButtonText(keep==="local"?tr("Keep local","保留本地"):tr("Keep remote","保留远端")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Resolve conflict","解决冲突"),tr("The other version is retained in local or encrypted remote history. The selected version replaces the other copy.","另一版本保留在本地备份或加密远端历史中。选择的版本将替换另一端。"),async()=>{await c.resolve(conflict,keep);await this.refreshBackups();})));
       }
     }
     if(r.conflicts.length>100)this.reportEl.createEl("p",{text:tr("Showing the first 100 conflicts; resolve and rescan to continue.","仅显示前 100 项冲突，处理后重新同步以继续。")});

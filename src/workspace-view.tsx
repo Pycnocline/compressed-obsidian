@@ -86,7 +86,7 @@ interface HeaderAction {
 function HeaderActions({actions,pinned,width,mobile,back=false,label,scope}:{actions:HeaderAction[];pinned:readonly ToolbarAction[];width:number;mobile:boolean;back?:boolean;label:string;scope:"nav"|"list"}){
   // Header padding, title's minimum space, required back button, and the
   // exact control width + flex gap match the scoped CSS below.
-  const narrow=width<=265,slot=narrow?30:mobile?36:32;
+  const narrow=width<=265,slot=mobile?(narrow?30:36):(narrow?26:28);
   const capacity=Math.max(1,Math.floor((width-(narrow?8:16)-52-(back?slot:0))/slot));
   const {external,overflow}=partitionToolbar(actions.map(a=>a.id),pinned,capacity);
   const map=new Map(actions.map(a=>[a.id,a]));

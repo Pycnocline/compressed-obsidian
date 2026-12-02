@@ -2,16 +2,31 @@ import {pluginKey,profileIds} from "./sync-plugin-model.ts";
 /** Portable file identities, manifests and three-way reconciliation.
  * No Obsidian or network dependencies. Missing entries are deletions only
  * if a previously acknowledged common ancestor exists. */
-export const MAX_FILE_BYTES=128*1024*1024;
+export const MIB=1024*1024;
+export const DEFAULT_LIMIT_MIB=128;
+export const MAX_LIMIT_MIB=512;
+export const MAX_FILE_BYTES=MAX_LIMIT_MIB*MIB;
+export const validLimitMiB=(n:unknown):n is number=>typeof n==="number"&&Number.isInteger(n)&&n>=1&&n<=MAX_LIMIT_MIB;
+export const limitBytes=(n:number)=>{if(!validLimitMiB(n))throw Error("Invalid capacity limit");return n*MIB;};
+export const zipInputLimit=(n:number)=>limitBytes(n)+64*MIB;
+export type CapacityLimits={maxFileMiB:number;maxZipMiB:number};
+export const defaultLimits:CapacityLimits={maxFileMiB:DEFAULT_LIMIT_MIB,maxZipMiB:DEFAULT_LIMIT_MIB};
+export type RemoteBackend="webdav"|"s3"|"selfhost";
+export type RemoteSelection=RemoteBackend|"off";
+export function syncSchedule(c:Pick<SyncConfig,"autoSync"|"liveSync">){return !c.autoSync?"manual":c.liveSync?"live":"scheduled";}
+export function backupSchedule(c:Pick<SyncConfig,"autoBackup"|"archiveScheduled">){return !c.autoBackup?"manual":c.archiveScheduled?"archive":"scheduled";}
+
 export const MAX_MANIFEST_BYTES=32*1024*1024;
 export const MAX_ENTRIES=150000;
+export const MAX_GC_OBJECTS=200000;
+export const MAX_GC_BYTES=128*MIB;
 export const INDEX_KEY="vault/Compressed Workspace/index.json";
 export type Entry={path:string;hash:string;size:number;id?:string};
 export type Manifest={version:1;entries:Entry[]};
 export type Snapshot={version:1;id:string;created:number;reason:string;entries:Entry[]};
 export type Stamp={mtime:number;size:number;hash:string;id?:string};
-export type SyncConfig={autoBackup:boolean;archiveScheduled:boolean;backupUrl:string;backupUsername:string;backupMinutes:number;backupKeep:number;autoSync:boolean;syncMinutes:number;liveSync:boolean;pollSeconds:number;mergeNotes:boolean;profilePlugins:string[];profileData:boolean;url:string;username:string;backupConfig:boolean;backupPlugins:boolean;syncConfig:boolean;allowHttp:boolean};
-export const syncDefaults:SyncConfig={autoBackup:false,archiveScheduled:false,backupUrl:"",backupUsername:"",backupMinutes:60,backupKeep:0,autoSync:false,syncMinutes:5,liveSync:false,pollSeconds:5,mergeNotes:true,profilePlugins:[],profileData:false,url:"",username:"",backupConfig:true,backupPlugins:false,syncConfig:false,allowHttp:false};
+export type SyncConfig=CapacityLimits&{syncBackend:RemoteBackend;backupBackend:RemoteBackend;s3Region:string;backupS3Region:string;remoteHistoryKeep:number;autoBackup:boolean;archiveScheduled:boolean;backupUrl:string;backupUsername:string;backupMinutes:number;backupKeep:number;autoSync:boolean;syncMinutes:number;liveSync:boolean;pollSeconds:number;mergeNotes:boolean;profilePlugins:string[];profileData:boolean;url:string;username:string;backupConfig:boolean;backupPlugins:boolean;syncConfig:boolean;allowHttp:boolean};
+export const syncDefaults:SyncConfig={...defaultLimits,syncBackend:"webdav",backupBackend:"webdav",s3Region:"us-east-1",backupS3Region:"us-east-1",remoteHistoryKeep:0,autoBackup:false,archiveScheduled:false,backupUrl:"",backupUsername:"",backupMinutes:60,backupKeep:0,autoSync:false,syncMinutes:5,liveSync:false,pollSeconds:5,mergeNotes:true,profilePlugins:[],profileData:false,url:"",username:"",backupConfig:true,backupPlugins:false,syncConfig:false,allowHttp:false};
 export function readSyncConfig(raw:unknown):SyncConfig{
   const v=raw&&typeof raw==="object"?raw as Record<string,unknown>:{};
   const result={...syncDefaults};
@@ -19,6 +34,13 @@ export function readSyncConfig(raw:unknown):SyncConfig{
   for(const k of ["backupMinutes","syncMinutes"] as const)if(typeof v[k]==="number"&&Number.isInteger(v[k])&&v[k]>=1&&v[k]<=1440)result[k]=v[k];
   if(typeof v.backupKeep==="number"&&Number.isInteger(v.backupKeep)&&v.backupKeep>=0&&v.backupKeep<=10000)result.backupKeep=v.backupKeep;
   if(typeof v.pollSeconds==="number"&&Number.isInteger(v.pollSeconds)&&v.pollSeconds>=2&&v.pollSeconds<=60)result.pollSeconds=v.pollSeconds;
+  for(const k of ["maxFileMiB","maxZipMiB"] as const)if(validLimitMiB(v[k]))result[k]=v[k] as number;
+  for(const k of ["s3Region","backupS3Region"] as const)if(typeof v[k]==="string"&&/^[a-z0-9-]{1,64}$/.test(v[k] as string))result[k]=v[k] as string;
+  for(const [k,url] of [["syncBackend","url"],["backupBackend","backupUrl"]] as const){
+    if(v[k]==="webdav"||v[k]==="s3"||v[k]==="selfhost")result[k]=v[k];
+    else if(typeof v[url]==="string"&&v[url])result[k]="webdav";
+  }
+  if(typeof v.remoteHistoryKeep==="number"&&Number.isInteger(v.remoteHistoryKeep)&&v.remoteHistoryKeep>=0&&v.remoteHistoryKeep<=100)result.remoteHistoryKeep=v.remoteHistoryKeep;
   result.profilePlugins=profileIds(v.profilePlugins);
   for(const k of ["url","username","backupUrl","backupUsername"] as const)if(typeof v[k]==="string")result[k]=v[k].trim();
   return result;

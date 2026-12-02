@@ -864,7 +864,25 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 .compressed-choice-menu .compressed-choice-option:focus-visible{outline:2px solid var(--interactive-accent);outline-offset:-2px;}
 
 /* Native Setting controls and a layout-only status area. */
-.compressed-sync-settings .setting-item{flex-wrap:wrap;gap:var(--size-4-2);}
+.compressed-sync-settings{container-type:inline-size;}
+.compressed-sync-settings .setting-item{gap:var(--size-4-2);}
+.compressed-sync-settings .setting-item-info{flex:1 1 auto;}
+.compressed-sync-settings .setting-item-control{flex:0 1 auto;justify-content:flex-end;}
+.compressed-sync-settings .setting-item-control input:not([type=number]){width:min(240px,100%);}
+.compressed-sync-settings .setting-item-control input[type=number]{width:88px;}
+.compressed-sync-settings [hidden]{display:none!important;}
+.compressed-sync-settings .compressed-sync-guide{padding:var(--size-4-2) 0;}
+.compressed-sync-settings .compressed-sync-advanced{margin-block:var(--size-4-2);}
+.compressed-sync-settings .compressed-sync-advanced>summary{
+  cursor:pointer;font-weight:var(--font-medium);padding:var(--size-4-2) 0;color:var(--text-muted);
+}
+.compressed-sync-settings .compressed-sync-advanced[open]>summary{color:var(--text-normal);}
+@container (max-width:460px){
+  .compressed-sync-settings .setting-item:not(.setting-item-heading){flex-wrap:wrap;}
+  .compressed-sync-settings .setting-item-info{flex:1 1 100%;}
+  .compressed-sync-settings .setting-item-control{flex:1 1 100%;justify-content:flex-start;}
+  .compressed-sync-settings .setting-item-control input:not([type=number]){flex:1 1 auto;}
+}
 .compressed-sync-settings .setting-item-info{min-width:0;overflow-wrap:anywhere;}
 .compressed-sync-settings .setting-item-control{flex-wrap:wrap;min-width:0;max-width:100%;}
 .compressed-sync-settings .setting-item-control input{max-width:100%;min-width:0;}

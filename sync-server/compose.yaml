@@ -8,6 +8,8 @@ services:
     environment:
       SYNC_USERNAME: "${SYNC_USERNAME:-}"
       SYNC_PASSWORD: "${SYNC_PASSWORD:-}"
+      SYNC_ENABLE_GC: "${SYNC_ENABLE_GC:-0}"
+      SYNC_MAX_FILE_MIB: "${SYNC_MAX_FILE_MIB:-128}"
       SYNC_ACCOUNTS_FILE: "${SYNC_ACCOUNTS_FILE:-}"
     volumes:
       - sync-data:/data

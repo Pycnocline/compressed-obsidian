@@ -1,4 +1,4 @@
-import {decodeText,MAX_FILE_BYTES,MAX_MANIFEST_BYTES,normalizeRemoteUrl,readManifest,sha256,textBytes,isHash,type Entry} from "./sync-model.ts";
+import {decodeText,defaultLimits,limitBytes,MAX_MANIFEST_BYTES,MAX_GC_OBJECTS,MAX_GC_BYTES,normalizeRemoteUrl,readManifest,sha256,textBytes,isHash,type Entry} from "./sync-model.ts";
 export type HttpResponse={status:number;headers:Record<string,string>;arrayBuffer:ArrayBuffer};
 export type HttpRequest={url:string;method:string;headers:Record<string,string>;body?:ArrayBuffer};
 export type Transport=(request:HttpRequest)=>Promise<HttpResponse>;
@@ -44,7 +44,7 @@ export class WebDavRepository {
   private checked=false;
   private cachedHead?:RemoteState;
   private pendingSalt?:string;
-  constructor(url:string,allowHttp:boolean,private username:string,private credentials:Credentials,private transport:Transport,private purpose:"sync"|"backup"="sync"){
+  constructor(url:string,allowHttp:boolean,private username:string,private credentials:Credentials,private transport:Transport,private purpose:"sync"|"backup"="sync",private fileLimit:()=>number=()=>limitBytes(defaultLimits.maxFileMiB)){
     this.url=normalizeRemoteUrl(url,allowHttp);
   }
   private async request(name:string,method:string,body?:ArrayBuffer,headers:Record<string,string>={}){
@@ -53,7 +53,7 @@ export class WebDavRepository {
     return this.transport({url:new URL(name,this.url).href,method,headers:{...auth,"Content-Type":"application/octet-stream","Cache-Control":"no-cache",...headers},body});
   }
   private expect(r:HttpResponse,codes:number[],action:string){if(!codes.includes(r.status))throw Error(action+" failed: HTTP "+r.status);}
-  private etag(r:HttpResponse){const etag=Object.entries(r.headers).find(([k])=>k.toLowerCase()==="etag")?.[1];if(!etag||!/^"[^"]+"$/.test(etag))throw Error("WebDAV must return strong ETags for safe concurrent sync.");return etag;}
+  private etag(r:HttpResponse){const etag=Object.entries(r.headers).find(([k])=>k.toLowerCase()==="etag")?.[1];if(!etag||!/^"[^"]+"$/.test(etag))throw Error("Remote storage must return strong ETags for safe concurrent sync.");return etag;}
   /** Prove the endpoint actually enforces both conditional writes. A server
    * ignoring these headers cannot safely host this protocol. */
   async check(){
@@ -105,36 +105,101 @@ export class WebDavRepository {
     const state={salt:envelope.salt,etag:this.etag(r),entries:m.entries,history,created:Number(payload.created)||0,raw:r.arrayBuffer};
     this.pendingSalt=undefined;this.cachedHead=state;return {...state,entries:state.entries.map(e=>({...e}))};
   }
-  async putBlob(entry:Entry,data:ArrayBuffer,salt:string){
+  async putBlob(entry:Entry,data:ArrayBuffer,salt:string,internal=false){
+    if(entry.size>(internal?MAX_MANIFEST_BYTES:this.fileLimit()))throw Error("File exceeds configured limit: "+entry.path);
     if(data.byteLength!==entry.size||await sha256(data)!==entry.hash)throw Error("Local blob verification failed: "+entry.path);
     const cipher=await this.cryptoFor(salt),name="b-"+await cipher.name(entry.hash);
     const existing=await this.request(name,"HEAD");
     if(existing.status===200)return;
     this.expect(existing,[404],"Check remote blob");
-    const r=await this.request(name,"PUT",await cipher.seal(data,name),{"If-None-Match":"*"});
-    this.expect(r,[200,201,204,412],"Upload encrypted blob");
+    const sealed=await cipher.seal(data,name);
+    for(let attempt=0;;attempt++){
+      const r=await this.request(name,"PUT",sealed,{"If-None-Match":"*"});
+      if(r.status===409&&attempt<2)continue;
+      this.expect(r,[200,201,204,412],"Upload encrypted blob");
+      if(r.status===412){const check=await this.request(name,"HEAD");this.expect(check,[200],"Verify concurrent blob upload");}
+      break;
+    }
   }
-  async getBlob(entry:Entry,salt:string){
+  async getBlob(entry:Entry,salt:string,internal=false){
+    if(entry.size>(internal?MAX_MANIFEST_BYTES:this.fileLimit()))throw Error("File exceeds configured limit: "+entry.path);
     const cipher=await this.cryptoFor(salt),name="b-"+await cipher.name(entry.hash);
+    const info=await this.request(name,"HEAD");
+    if(info.status===200){
+      const declared=Object.entries(info.headers).find(([k])=>k.toLowerCase()==="content-length")?.[1];
+      if(declared!==undefined&&Number(declared)!==entry.size+28)throw Error("Remote blob length mismatch");
+    }else if(info.status!==405&&info.status!==501)this.expect(info,[200],"Check remote blob");
     const r=await this.request(name,"GET");this.expect(r,[200],"Download encrypted blob");
-    if(r.arrayBuffer.byteLength!==entry.size+28||r.arrayBuffer.byteLength>MAX_FILE_BYTES+28)throw Error("Remote blob length mismatch");
+    if(r.arrayBuffer.byteLength!==entry.size+28)throw Error("Remote blob length mismatch");
     const data=await cipher.open(r.arrayBuffer,name);
     if(await sha256(data)!==entry.hash)throw Error("Remote blob hash mismatch");
     return data;
   }
+  private async encodeHead(salt:string,entries:Entry[],created:number,history?:string){
+    const cipher=await this.cryptoFor(salt);
+    const plain=textBytes(JSON.stringify({version:1,...(this.purpose==="backup"?{kind:"backup"}:{}),entries,previous:history,created}));
+    if(plain.byteLength>MAX_MANIFEST_BYTES)throw Error("Remote manifest too large");
+    return textBytes(JSON.stringify({version:1,salt,data:b64(await cipher.seal(plain,"manifest:v1:"+salt))}));
+  }
   async commit(previous:RemoteState,entries:Entry[]):Promise<void>{
-    const cipher=await this.cryptoFor(previous.salt);
     let history:string|undefined;
     if(previous.raw){history=await sha256(previous.raw);const stored=await this.request("h-"+history,"PUT",previous.raw,{"If-None-Match":"*"});this.expect(stored,[200,201,204,412],"Preserve remote history");}
-    const plain=textBytes(JSON.stringify({version:1,...(this.purpose==="backup"?{kind:"backup"}:{}),entries,previous:history,created:Date.now()}));
-    if(plain.byteLength>MAX_MANIFEST_BYTES)throw Error("Remote manifest too large");
-    const body=textBytes(JSON.stringify({version:1,salt:previous.salt,data:b64(await cipher.seal(plain,"manifest:v1:"+previous.salt))}));
+    const created=Date.now(),body=await this.encodeHead(previous.salt,entries,created,history);
     const r=await this.request("head.json","PUT",body,previous.etag?{"If-Match":previous.etag}:{"If-None-Match":"*"});
-    if(r.status===412)throw new RemoteChanged();
+    if(r.status===412||r.status===409)throw new RemoteChanged();
     this.expect(r,[200,201,204],"Commit encrypted manifest");
     // The response ETag is optional on PUT. Never infer an ETag from bytes.
     const tag=Object.entries(r.headers).find(([k])=>k.toLowerCase()==="etag")?.[1];
-    this.pendingSalt=undefined;this.cachedHead=tag&&/^"[^"]+"$/.test(tag)?{salt:previous.salt,etag:tag,entries:entries.map(e=>({...e})),history,created:Date.now(),raw:body}:undefined;
+    this.pendingSalt=undefined;this.cachedHead=tag&&/^"[^"]+"$/.test(tag)?{salt:previous.salt,etag:tag,entries:entries.map(e=>({...e})),history,created,raw:body}:undefined;
+  }
+  async checkGc(){
+    if(this.purpose!=="sync")throw Error("Remote history cleanup is supported only for sync repositories");
+    const result=await this.request("gc","GET");
+    this.expect(result,[200],"Check remote garbage collection permission");
+    const info=JSON.parse(decodeText(result.arrayBuffer));
+    if(info?.version!==1||!Number.isSafeInteger(info.graceMs)||info.graceMs<0)throw Error("Unsupported remote garbage collection protocol");
+  }
+  async garbageCollect(keep:number,check:()=>void=()=>{}){
+    if(!Number.isInteger(keep)||keep<1||keep>100)throw Error("Retain between 1 and 100 remote versions");
+    await this.checkGc();check();const head=await this.head();
+    if(!head.etag||!head.raw)return {retained:0,deleted:0,bytes:0};
+    const versions=[head],ids:string[]=[];
+    let previous=head.history;
+    const seen=new Set<string>();
+    while(previous&&versions.length<keep){
+      check();if(seen.has(previous))throw Error("Remote history cycle");
+      seen.add(previous);ids.push(previous);
+      const v=await this.history(previous,head.salt);versions.push(v);previous=v.history;
+    }
+    const truncated=!!previous,objects=new Set<string>(),cipher=await this.cryptoFor(head.salt);
+    const hashes=new Set<string>();
+    for(const v of versions)for(const entry of v.entries){
+      check();hashes.add(entry.hash);if(hashes.size+versions.length>MAX_GC_OBJECTS)throw Error("Remote garbage collection mark set exceeds limit");
+    }
+    for(const hash of hashes){check();objects.add("b-"+await cipher.name(hash));}
+    let history=head.history;
+    if(truncated){
+      history=undefined;
+      // Retained immutable versions get a fresh chain terminating at the
+      // oldest retained version. Do not remove anything before head CAS.
+      for(const v of versions.slice(1).reverse()){
+        check();const raw=await this.encodeHead(v.salt,v.entries,v.created??0,history),id=await sha256(raw);
+        const r=await this.request("h-"+id,"PUT",raw,{"If-None-Match":"*"});
+        this.expect(r,[200,201,204,412],"Write compacted history");
+        objects.add("h-"+id);history=id;
+      }
+    }else for(const id of ids)objects.add("h-"+id);
+    check();
+    const raw=await this.encodeHead(head.salt,head.entries,head.created??0,history);
+    const body=textBytes(JSON.stringify({version:1,head:b64(raw),keep:[...objects].sort()}));
+    if(body.byteLength>MAX_GC_BYTES)throw Error("Remote garbage collection request exceeds limit");
+    const result=await this.request("gc","POST",body,{"If-Match":head.etag});
+    if(result.status===412||result.status===409){this.cachedHead=undefined;throw new RemoteChanged();}
+    this.expect(result,[200],"Remote garbage collection");
+    this.cachedHead=undefined;
+    const report=JSON.parse(decodeText(result.arrayBuffer));
+    if(!Number.isSafeInteger(report.deleted)||report.deleted<0||!Number.isSafeInteger(report.bytes)||report.bytes<0)throw Error("Invalid garbage collection result");
+    return {retained:versions.length,deleted:report.deleted as number,bytes:report.bytes as number};
   }
   async history(id:string,salt:string):Promise<RemoteState>{
     if(!isHash(id))throw Error("Invalid history identifier");
