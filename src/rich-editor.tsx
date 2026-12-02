@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { InlinePanel, InlinePicker } from "./inline-panel";
 import {
-  BoldItalicUnderlineToggles, ButtonWithTooltip, CodeToggle,
+  BoldItalicUnderlineToggles, CodeToggle,
   HighlightToggle, InsertFrontmatter,
   InsertThematicBreak, ListsToggle, MDXEditor, Separator, StrikeThroughSupSubToggles, UndoRedo,
   codeBlockPlugin, frontmatterPlugin, headingsPlugin, imagePlugin,
@@ -9,7 +9,7 @@ import {
   thematicBreakPlugin, usePublisher, insertMarkdown$, addTopAreaChild$,
   createRootEditorSubscription$, currentSelection$, activeEditor$, rootEditor$, realmPlugin, useCellValue, currentBlockType$, editorInTable$, editorInFocus$, readOnly$, $createTableNode, $createCodeBlockNode, type Translation,
 } from "@mdxeditor/editor";
-import { Root as ToolbarRoot } from "@radix-ui/react-toolbar";
+import { Root as ToolbarRoot, Button as ToolbarActionButton } from "@radix-ui/react-toolbar";
 import { Notice, Setting, type App, type MarkdownView, type TFile } from "obsidian";
 import { Component, useContext, useMemo, type ErrorInfo, type ReactNode, type FC } from "react";
 import { createPortal } from "react-dom";
@@ -51,6 +51,11 @@ const labels: Record<string, string> = {
   "toolbar.table": "插入表格",
   "toolbar.editFrontmatter": "编辑属性",
   "toolbar.insertFrontmatter": "插入属性",
+  "linkPreview.edit": "编辑链接",
+  "linkPreview.copyToClipboard": "复制链接",
+  "linkPreview.remove": "移除链接",
+  "linkPreview.copied": "已复制",
+  "linkPreview.open": "打开 {{url}}",
 };
 
 const translateEditor: Translation = (key, fallback, interpolations) => {
@@ -238,6 +243,9 @@ function focusInsertedBlock(editor: LexicalEditor, key: string) {
   win.requestAnimationFrame(tryFocus);
 }
 
+function ToolbarButton({title,onClick,disabled=false,children}:{title:string;onClick:()=>void;disabled?:boolean;children:ReactNode}){
+  return <ToolbarActionButton type="button" data-toolbar-item aria-label={title} disabled={disabled} onMouseDown={e=>e.preventDefault()} onClick={onClick}>{children}</ToolbarActionButton>;
+}
 function Toolbar({ getEditor, getSelection }: { getEditor: () => LexicalEditor | null; getSelection: () => RangeSelection | null }) {
   const note = useContext(NoteContext);
   const insert = usePublisher(insertMarkdown$);
@@ -328,12 +336,12 @@ function Toolbar({ getEditor, getSelection }: { getEditor: () => LexicalEditor |
       <CodeToggle />
       <ListsToggle />
       <Separator />
-      <ButtonWithTooltip title={tr("Insert link", "插入链接")} onClick={openLink}><EditorIcon name="link" /></ButtonWithTooltip>
-      <ButtonWithTooltip title={tr("Insert wikilink", "插入双链")} onClick={openPicker}><EditorIcon name="link-2" /></ButtonWithTooltip>
-      <ButtonWithTooltip title={tr("Insert attachment", "插入附件")} onClick={() => openAttachment("attachment")}><EditorIcon name="paperclip" /></ButtonWithTooltip>
-      <ButtonWithTooltip title={tr("Insert image", "插入图片")} onClick={() => openAttachment("image")}><EditorIcon name="image-plus" /></ButtonWithTooltip>
-      <ButtonWithTooltip title={tr("Insert Table","插入表格")} disabled={inTable||inCode||readOnly} onClick={()=>insertBlock("table")}><EditorIcon name="table"/></ButtonWithTooltip>
-      <ButtonWithTooltip title={tr("Insert Code Block","插入代码块")} disabled={inTable||inCode||readOnly} onClick={()=>insertBlock("code")}><EditorIcon name="square-code"/></ButtonWithTooltip>
+      <ToolbarButton title={tr("Insert link", "插入链接")} onClick={openLink}><EditorIcon name="link" /></ToolbarButton>
+      <ToolbarButton title={tr("Insert wikilink", "插入双链")} onClick={openPicker}><EditorIcon name="link-2" /></ToolbarButton>
+      <ToolbarButton title={tr("Insert attachment", "插入附件")} onClick={() => openAttachment("attachment")}><EditorIcon name="paperclip" /></ToolbarButton>
+      <ToolbarButton title={tr("Insert image", "插入图片")} onClick={() => openAttachment("image")}><EditorIcon name="image-plus" /></ToolbarButton>
+      <ToolbarButton title={tr("Insert Table","插入表格")} disabled={inTable||inCode||readOnly} onClick={()=>insertBlock("table")}><EditorIcon name="table"/></ToolbarButton>
+      <ToolbarButton title={tr("Insert Code Block","插入代码块")} disabled={inTable||inCode||readOnly} onClick={()=>insertBlock("code")}><EditorIcon name="square-code"/></ToolbarButton>
       <InsertThematicBreak />
       <InsertFrontmatter />
     </>
@@ -387,7 +395,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
     const show=(button:HTMLElement)=>{
       if(!button.isConnected||!toolbarHost.contains(button)||button.matches(":disabled,[data-disabled]"))return;
       const label=button.getAttribute("aria-label");if(!label)return;
-      tooltip=doc.createElement("div");tooltip.className="compressed-toolbar-tooltip";tooltip.textContent=label;
+      tooltip=doc.createElement("div");tooltip.className="tooltip compressed-toolbar-tooltip";tooltip.textContent=label;tooltip.style.visibility="hidden";
       tooltip.setAttribute("aria-hidden","true");
       // Append to the window body rather than the clipped editor viewport.
       doc.body.append(tooltip);
@@ -396,7 +404,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
       const top=(vv?.offsetTop??0)+6,bottom=Math.min(win.innerHeight,vv?vv.offsetTop+vv.height:win.innerHeight)-6;
       const x=Math.max(left,Math.min((r.left+r.right-t.width)/2,right-t.width));
       const y=r.bottom+t.height+8<=bottom?r.bottom+8:Math.max(top,r.top-t.height-8);
-      tooltip.style.left=x+"px";tooltip.style.top=y+"px";
+      tooltip.style.left=Math.round(x)+"px";tooltip.style.top=Math.round(y)+"px";tooltip.style.visibility="visible";
     };
     const schedule=(button:HTMLElement)=>{
       if(anchor===button)return;
@@ -405,6 +413,8 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
     const over=(event:PointerEvent)=>{if(event.pointerType!=="mouse")return;const button=target(event);if(button)schedule(button);};
     const out=(event:PointerEvent)=>{if(anchor&&!(event.relatedTarget instanceof Node&&anchor.contains(event.relatedTarget)))hide();};
     const focus=(event:FocusEvent)=>{const button=target(event);if(button?.matches(":focus-visible"))schedule(button);};
+    const normalize=()=>{for(const button of toolbarHost.querySelectorAll<HTMLElement>("button[title]"))button.removeAttribute("title");};
+    const observer=new MutationObserver(normalize);observer.observe(toolbarHost,{childList:true,subtree:true,attributes:true,attributeFilter:["title"]});normalize();
     toolbarHost.addEventListener("pointerover",over);
     toolbarHost.addEventListener("pointerout",out);
     toolbarHost.addEventListener("focusin",focus);
@@ -412,7 +422,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
     toolbarHost.addEventListener("pointerdown",hide,true);
     doc.addEventListener("scroll",hide,true);doc.addEventListener("keydown",hide,true);
     win.addEventListener("resize",hide);win.visualViewport?.addEventListener("resize",hide);win.visualViewport?.addEventListener("scroll",hide);
-    return()=>{hide();toolbarHost.removeEventListener("pointerover",over);toolbarHost.removeEventListener("pointerout",out);toolbarHost.removeEventListener("focusin",focus);toolbarHost.removeEventListener("focusout",hide);toolbarHost.removeEventListener("pointerdown",hide,true);doc.removeEventListener("scroll",hide,true);doc.removeEventListener("keydown",hide,true);win.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("scroll",hide);};
+    return()=>{hide();observer.disconnect();toolbarHost.removeEventListener("pointerover",over);toolbarHost.removeEventListener("pointerout",out);toolbarHost.removeEventListener("focusin",focus);toolbarHost.removeEventListener("focusout",hide);toolbarHost.removeEventListener("pointerdown",hide,true);doc.removeEventListener("scroll",hide,true);doc.removeEventListener("keydown",hide,true);win.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("scroll",hide);};
   },[toolbarHost]);
   const note = useMemo(() => ({ app, view, path, autoImageNameFromRemark:settings.autoImageNameFromRemark }), [app, path, view,settings.autoImageNameFromRemark]);
   const plugins = useMemo(() => {

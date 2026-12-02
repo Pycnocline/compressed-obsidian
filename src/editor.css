@@ -812,7 +812,31 @@ body .compressed-toolbar .compressed-choice-label{
   padding-block-start:2px;box-sizing:border-box;
 }
 
-.compressed-toolbar-tooltip{position:fixed;z-index:10000;pointer-events:none;max-width:calc(100vw - 12px);padding:5px 9px;border-radius:var(--radius-s,4px);background:var(--tooltip-background,var(--text-normal));color:var(--tooltip-color,var(--background-primary));font-family:var(--font-interface);font-size:var(--font-ui-smaller,12px);line-height:1.4;white-space:normal;overflow-wrap:anywhere;box-shadow:var(--shadow-s);box-sizing:border-box;}
+/* Keep one owner for this toolbar. Native delegated hover honors
+   --no-tooltip; retain aria-label for accessibility. The body-level tooltip
+   inherits the host's visual style and is measured before becoming visible. */
+body .compressed-toolbar,body .compressed-toolbar *{--no-tooltip:true;}
+body .tooltip.compressed-toolbar-tooltip{position:fixed;inset:auto;z-index:10000;pointer-events:none;width:max-content;height:auto;max-width:calc(100vw - 12px);min-width:0;min-height:0;box-sizing:border-box;white-space:normal;overflow-wrap:anywhere;transform:none!important;animation:none!important;transition:none!important;opacity:1!important;margin:0;}
+body .compressed-toolbar-tooltip::before,body .compressed-toolbar-tooltip::after{display:none!important;}
+/* Suppress the duplicate toolbar Radix layer, but retain the link's copy
+   confirmation. These classes are local to MDXEditor. */
+body .compressed-editor-host [data-radix-popper-content-wrapper]:has(>[class*="_tooltipContent_"]):not(:has(>[class*="_tooltipContent_"] svg)){display:none!important;}
+body .compressed-editor-host [class*="_linkDialogPopoverContent_"]{display:flex;align-items:center;gap:var(--size-2-2,4px);max-width:calc(100vw - 20px);box-sizing:border-box;padding:var(--size-2-3,6px);font:var(--font-ui-small) / 1.4 var(--font-interface);color:var(--text-normal);background:var(--background-primary);border:1px solid var(--background-modifier-border);border-radius:var(--radius-m);box-shadow:var(--shadow-s);filter:none;animation:none!important;transition:none!important;}
+body .compressed-editor-host [class*="_linkDialogPopoverContent_"]>[class*="_linkDialogPreviewAnchor_"]{flex:1;min-width:0;max-width:min(280px,calc(100vw - 170px));gap:6px;margin:0;padding:4px 6px;border:0;border-radius:var(--radius-s);font-size:var(--font-ui-small);color:var(--link-external-color,var(--text-accent));text-decoration:none;}
+body .compressed-editor-host [class*="_linkDialogPreviewAnchor_"] span{min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+body .compressed-editor-host [class*="_linkDialogPreviewAnchor_"] svg{flex:none;width:var(--icon-s,16px);height:var(--icon-s,16px);}
+body .compressed-editor-host [class*="_linkDialogPreviewAnchor_"]:hover{background:var(--background-modifier-hover);color:var(--text-accent-hover);}
+body .compressed-editor-host [class*="_linkDialogPopoverContent_"]>button[class*="_actionButton_"]{display:flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;padding:4px;border:0;border-radius:var(--radius-s);box-shadow:none;background:transparent;color:var(--icon-color);transition:none;}
+body .compressed-editor-host [class*="_linkDialogPopoverContent_"]>button[class*="_actionButton_"]:hover{background:var(--background-modifier-hover);color:var(--icon-color-hover);}
+body .compressed-editor-host [class*="_linkDialogPopoverContent_"]>button[class*="_actionButton_"] svg{width:var(--icon-s,16px);height:var(--icon-s,16px);}
+body .compressed-editor-host [class*="_linkDialogPopoverContent_"] [class*="_popoverArrow_"]{fill:var(--background-primary);}
+body .compressed-editor-host [class*="_tooltipContent_"]{font-family:var(--font-interface);font-size:var(--font-ui-smaller);line-height:1.4;background:var(--tooltip-background,var(--text-normal));color:var(--tooltip-color,var(--background-primary));border-radius:var(--radius-s);box-shadow:var(--shadow-s);animation:none!important;transition:none!important;}
+body .compressed-editor-host [class*="_tooltipContent_"] svg{fill:var(--tooltip-background,var(--text-normal));}
+body.is-mobile .compressed-editor-host [class*="_linkDialogPopoverContent_"]>button[class*="_actionButton_"]{width:40px;height:40px;}
+body.is-mobile .compressed-editor-host [class*="_linkDialogPopoverContent_"]>[class*="_linkDialogPreviewAnchor_"]{max-width:calc(100vw - 166px);}
+body .compressed-editor-host [class*="_linkDialogEditForm_"]{max-width:calc(100vw - 36px);min-width:0;box-sizing:border-box;}
+body .compressed-editor-host [class*="_linkDialogEditForm_"] input{max-width:100%;min-width:0;font-family:var(--font-interface);font-size:var(--font-ui-small);background:var(--background-modifier-form-field);color:var(--text-normal);border-color:var(--background-modifier-border);border-radius:var(--input-radius);}
+
 
 /* Shared image selection and resize handles for Markdown and wiki embeds. */
 .compressed-gesture-image{-webkit-user-drag:none;-webkit-touch-callout:none;user-select:none;touch-action:pan-y;}

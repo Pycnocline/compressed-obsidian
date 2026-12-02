@@ -406,3 +406,23 @@ body .cw-action-page:not(.cw-desktop-panel) .cw-action-content select{max-width:
 .cw-picker-path{color:var(--text-muted);font-size:var(--font-ui-smaller);overflow-wrap:anywhere;}
 
 body .cw-workspace .cw-list-tools > .cw-icon{align-self:stretch;height:auto;}
+
+/* Dedicated drag handles do not compete with file/tag transfer gestures. */
+body .cw-workspace .cw-nav-reorder-toggle.is-active{color:var(--text-accent);background:var(--background-modifier-active-hover);}
+body .cw-workspace .cw-reorder-handle{display:flex;align-items:center;justify-content:center;flex:none;width:26px;height:30px;padding:3px;min-width:0;background:transparent;box-shadow:none;color:var(--text-muted);cursor:grab;touch-action:none;user-select:none;}
+body.is-mobile .cw-workspace .cw-reorder-handle{width:34px;height:36px;}
+body .cw-workspace .cw-reorder-handle:active{cursor:grabbing;color:var(--interactive-accent);}
+body .cw-workspace .cw-reorder-nav-row{display:flex;align-items:center;min-width:0;position:relative;}
+body .cw-workspace .cw-reorder-nav-row>.cw-nav-row{flex:1;min-width:0;}
+body .cw-workspace .cw-property-row>.cw-reorder-nav-row{flex:1;min-width:0;}
+body:not(.is-mobile) .cw-workspace .cw-collection-row[data-cw-reorder-id]{grid-template-columns:22px minmax(0,1fr) 26px;}
+body .cw-workspace [data-cw-reorder-id]{position:relative;}
+body .cw-workspace .cw-reorder-source{opacity:.45;}
+body .cw-workspace .cw-drop-before::after,body .cw-workspace .cw-drop-after::after{content:"";pointer-events:none;position:absolute;inset-inline:4px;height:2px;background:var(--interactive-accent);border-radius:2px;z-index:8;}
+body .cw-workspace .cw-drop-before::after{top:0;}
+body .cw-workspace .cw-drop-after::after{bottom:0;}
+body .cw-workspace .cw-drop-horizontal.cw-drop-before::after,body .cw-workspace .cw-drop-horizontal.cw-drop-after::after{inset-block:4px;width:2px;height:auto;}
+body .cw-workspace .cw-drop-horizontal.cw-drop-before::after{left:0;right:auto;}
+body .cw-workspace .cw-drop-horizontal.cw-drop-after::after{right:0;left:auto;}
+body .cw-workspace.cw-reordering-active{user-select:none;}
+body .cw-workspace .cw-tile-wrap:has(.cw-reorder-handle) .cw-resource{min-width:0;}

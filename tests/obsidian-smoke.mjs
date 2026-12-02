@@ -60,6 +60,7 @@ try {
   for (let i = 0; i < profiles.length; i++) await writeFile(join(vault, "Note-" + i + ".md"), source);
   await writeFile(join(vault, "Target.md"), "Linked note\n");
   await writeFile(join(vault, "Short.md"), "g\n\n");
+  await writeFile(join(vault,"Link tooltip.md"),"[Long external link](https://example.org/a/very/long/link/path/for/testing/the/preview)\n\nSecond paragraph\n");
   for(let i=0;i<profiles.length;i++) await writeFile(join(vault, "Insert-"+i+".md"), "Cursor before text\n\nEnd marker\n");
   await writeFile(join(vault, "Long.md"), Array.from({length:80}, (_,i)=>"Paragraph "+i+" with enough text to scroll.").join("\n\n")+"\n\nLast scroll marker\n");
   await writeFile(join(vault, "Native.md"), "> [!NOTE]\n> Native callout\n");
@@ -408,10 +409,16 @@ try {
     assert.equal(compare.disabled.length,2);for(const actual of compare.disabled)assert.deepEqual(actual,compare.native,"disabled icon styles");
     for(const label of ["Bold","Insert image","Insert attachment"]){
       const point=await ev(`(()=>{const b=[...document.querySelectorAll(".compressed-toolbar button")].find(e=>e.getAttribute("aria-label")===${JSON.stringify(label)});b.scrollIntoView({block:"nearest",inline:"nearest"});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+      await ev(`(()=>{window.__tipFrames=[];window.__tipObserver?.disconnect();const record=()=>{const el=document.querySelector(".compressed-toolbar-tooltip");if(!el||getComputedStyle(el).visibility!=="visible")return;const r=el.getBoundingClientRect(),cs=getComputedStyle(el);window.__tipFrames.push({x:r.x,y:r.y,w:r.width,h:r.height,font:cs.fontSize,bg:cs.backgroundColor,duplicates:[...document.querySelectorAll(".tooltip,[class*='_tooltipContent_']")].filter(x=>x.getBoundingClientRect().width>0&&getComputedStyle(x).visibility==="visible").map(x=>x.className+":"+x.textContent)});};window.__tipObserver=new MutationObserver(()=>{if(document.querySelector(".compressed-toolbar-tooltip")){record();if(window.__tipFrames.length===1){let frames=0;const tick=()=>{record();if(++frames<35)requestAnimationFrame(tick);};requestAnimationFrame(tick);}}});window.__tipObserver.observe(document.body,{childList:true,subtree:true});})()`);
       await send("Input.dispatchMouseEvent",{type:"mouseMoved",...point});
       await waitFor(()=>ev(`[...document.querySelectorAll(".compressed-toolbar-tooltip")].some(e=>e.textContent.includes(${JSON.stringify(label)})&&e.getBoundingClientRect().height>5)`),"body-level hover tooltip "+label);
       const hover=await ev(`(()=>{const tooltip=[...document.querySelectorAll(".compressed-toolbar-tooltip")].find(e=>e.textContent.includes(${JSON.stringify(label)})),r=tooltip.getBoundingClientRect();const old=[...document.querySelectorAll('.compressed-editor-host .mdxeditor-popup-container [data-radix-popper-content-wrapper]:has(>[class*="_tooltipContent_"])')];return {visible:r.top>=0&&r.bottom<=innerHeight,old:old.map(e=>getComputedStyle(e).display),tooltip:r.toJSON()};})()`);
       assert(hover.visible&&hover.old.every(d=>d==="none"),JSON.stringify(hover));
+      await delay(700);
+      const frames=await ev('window.__tipFrames');
+      assert(frames.length>=10,"capture first tooltip paint");
+      assert(frames.every(f=>f.duplicates.length===1&&["x","y","w","h","font","bg"].every(k=>f[k]===frames[0][k])),JSON.stringify(frames.filter(f=>f.duplicates.length!==1||["x","y","w","h","font","bg"].some(k=>f[k]!==frames[0][k]))));
+      await ev('window.__tipObserver.disconnect()');
       await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:5,y:5});await delay(250);
     }
   });
@@ -645,6 +652,20 @@ try {
       await waitFor(async()=>(await value()).includes("focus retained"),"typing after changing language");
       if(profile.mobile)await ev('document.documentElement.style.removeProperty("--keyboard-height")');
     });
+    await step(profile.name+" link preview uses stable native theme and accessible actions",async()=>{
+      await open("Link tooltip.md");
+      await waitFor(()=>ev('!!document.querySelector(".compressed-note-content a")'),"link visible");
+      await clickElement(".compressed-note-content a",profile);
+      await waitFor(()=>ev('!!document.querySelector("[data-testid=link-dialog-preview]")'),"link preview");
+      await delay(150);
+      const preview=await ev(`(()=>{const a=document.querySelector("[data-testid=link-dialog-preview]"),p=a.parentElement,r=p.getBoundingClientRect(),cs=getComputedStyle(p),theme=document.createElement("div");theme.style.cssText="background:var(--background-primary);border-radius:var(--radius-m);font-size:var(--font-ui-small)";document.body.append(theme);const native=getComputedStyle(theme),result={rect:r.toJSON(),bg:cs.backgroundColor,native:native.backgroundColor,font:cs.fontSize,nativeFont:native.fontSize,radius:cs.borderRadius,nativeRadius:native.borderRadius,buttons:[...p.querySelectorAll("button")].map(b=>({label:b.getAttribute("aria-label"),width:b.getBoundingClientRect().width,shadow:getComputedStyle(b).boxShadow})),visible:r.width>0&&r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1};theme.remove();return result})()`);
+      assert(preview.visible&&preview.bg===preview.native&&preview.font===preview.nativeFont&&preview.radius===preview.nativeRadius,JSON.stringify(preview));
+      assert(preview.buttons.length>=2&&preview.buttons.every(b=>b.label&&b.width>=(profile.mobile?39:27)&&b.shadow==="none"),JSON.stringify(preview));
+      await clickElement('[aria-label="Edit link URL"]',profile);
+      await waitFor(()=>ev('!!document.querySelector("[class*=_linkDialogEditForm_]")'),"link edit form");
+      await ev('document.querySelector(".compressed-note-content").blur()');
+      await open("Short.md");
+    });
     await step(profile.name+" image properties and enlarged preview round trip",async()=>{
       await open("Pictures-"+index+".md");
       await waitFor(()=>ev('document.querySelectorAll(".compressed-image-edit").length===2 && document.querySelectorAll(".compressed-note-content img").length===2'),"both image variants");
@@ -793,7 +814,12 @@ try {
     await showWorkspace();
     await ev(`(()=>{const root=document.querySelector(".cw-workspace");if(!root.classList.contains("cw-wide")&&root.classList.contains("cw-show-list"))root.querySelector(".cw-list-heading .cw-icon")?.click();})()`);
     await waitFor(()=>ev(`!![...document.querySelectorAll(".cw-collection-row")].find(e=>e.dataset.collectionId===${JSON.stringify(id)})`),"collection row available");
-    await ev(`[...document.querySelectorAll(".cw-collection-row")].find(e=>e.dataset.collectionId===${JSON.stringify(id)}).querySelector(".cw-collection-open").click()`);
+    const hasHome=await workspaceCall(`return !!store.collections.get(${JSON.stringify(id)})?.home;`);
+    if(hasHome){
+      await ev(`[...document.querySelectorAll(".cw-collection-row")].find(e=>e.dataset.collectionId===${JSON.stringify(id)}).dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))`);
+      await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Browse folder contents")'),"browse folder menu");
+      await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Browse folder contents").closest(".menu-item").click()');
+    }else await ev(`[...document.querySelectorAll(".cw-collection-row")].find(e=>e.dataset.collectionId===${JSON.stringify(id)}).querySelector(".cw-collection-open").click()`);
     await waitFor(()=>workspaceCall(`return store.scope==="collection:"+${JSON.stringify(id)};`),"collection navigated");
   };
   const changeSelect=async(label,value)=>{
@@ -851,6 +877,71 @@ try {
       return {library:library.id,project:project.id,sub:sub.id,dynamic:dynamic.id,note:note.path,other:other.path,id,otherId};
     `);
     fixtures.push(fixture);
+    await step(profile.name+" auto-open homepage and manually reorder folders, tags and content",async()=>{
+      const testData=await workspaceCall(`
+        const f=store.createCollection("Order test "+${i},"folder");
+        const a=store.createCollection("A","folder",f.id),b=store.createCollection("B","folder",f.id),c=store.createCollection("C","folder",f.id);
+        const na=await store.createNote("A sort "+${i},"collection:"+f.id,"A"),nb=await store.createNote("B sort "+${i},"collection:"+f.id,"B"),nc=await store.createNote("C sort "+${i},"collection:"+f.id,"C");
+        const ids=[na,nb,nc].map(file=>store.resourceFor(file).id);
+        for(const tag of ["cworder"+${i}+"/a","cworder"+${i}+"/b","cworder"+${i}+"/c","cwother"+${i}+"/a"])await store.addTag(ids[0],tag);
+        store.setHome(f.id,ids[0]);await store.flush();return {folder:f.id,folders:[a.id,b.id,c.id],ids,home:na.path,other:nb.path};`);
+      await showWorkspace();
+      const showNav=async()=>{await showWorkspace();await ev('(()=>{const root=document.querySelector(".cw-workspace");if(!root.classList.contains("cw-wide")&&root.classList.contains("cw-show-list"))root.querySelector(".cw-list-heading .cw-icon")?.click()})()');await delay(250);};
+      await showNav();
+      const folderSelector='.cw-collection-row[data-collection-id="'+testData.folder+'"] .cw-collection-open';
+      await clickElement(folderSelector,profile);
+      await waitFor(()=>ev(`app.workspace.getActiveFile()?.path===${JSON.stringify(testData.home)}`),"folder opens its homepage");
+      await delay(450);await showWorkspace();
+      await waitFor(()=>ev('!!document.querySelector(".cw-list-pane .cw-resource")'),"folder contents available after opening homepage");
+      await navTo(testData.folder);
+      await changeSelect("Sort resources","manual");
+      const point=async(selector,fraction=.5)=>ev(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error("missing "+${JSON.stringify(selector)});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height*${fraction}};})()`);
+      const drag=async(from,to)=>{
+        await ev(`document.querySelector(${JSON.stringify(from)}).scrollIntoView({block:"nearest"})`);await delay(250);
+        const start=await point(from),end=await point(to,.2);
+        assert(await ev(`!!document.elementFromPoint(${start.x},${start.y})?.closest(".cw-reorder-handle")`),"handle visible "+from);
+        if(profile.mobile){
+          await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[start]});
+          for(let k=1;k<=6;k++){await send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:start.x+(end.x-start.x)*k/6,y:start.y+(end.y-start.y)*k/6}]});await delay(25);}
+          await waitFor(()=>ev('!!document.querySelector(".cw-drop-before")'),"touch drop marker");
+          await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+        }else{
+          await send("Input.dispatchMouseEvent",{type:"mouseMoved",...start});
+          await send("Input.dispatchMouseEvent",{type:"mousePressed",...start,button:"left",buttons:1,clickCount:1});
+          for(let k=1;k<=6;k++){await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:start.x+(end.x-start.x)*k/6,y:start.y+(end.y-start.y)*k/6,buttons:1});await delay(25);}
+          await waitFor(()=>ev('!!document.querySelector(".cw-drop-before")'),"mouse drop marker");
+          await send("Input.dispatchMouseEvent",{type:"mouseReleased",...end,button:"left",buttons:0,clickCount:1});
+        }
+        await delay(250);
+      };
+      const row=id=>'[data-cw-reorder-id="'+id+'"]';
+      const contentRows=()=>workspaceCall(`return store.entries("collection:"+${JSON.stringify(testData.folder)}).map(r=>r.id)`);
+      await drag(row(testData.ids[2])+" .cw-reorder-handle",row(testData.ids[0]));
+      assert.deepEqual(await contentRows(),[testData.ids[2],testData.ids[0],testData.ids[1]],"manual file order");
+      await changeSelect("Sort resources","name");await changeSelect("Sort resources","manual");
+      assert.deepEqual(await contentRows(),[testData.ids[2],testData.ids[0],testData.ids[1]],"manual order retained");
+      await showNav();await clickElement('button[aria-label="Reorder navigation"]',profile);
+      await waitFor(()=>ev('!!document.querySelector(".cw-nav-reorder-toggle[aria-pressed=true]")'),"navigation reorder mode");
+      await ev(`document.querySelector(${JSON.stringify(row(testData.folders[2]))}).scrollIntoView({block:"center"})`);await delay(250);
+      await drag(row(testData.folders[2])+" .cw-reorder-handle",row(testData.folders[0]));
+      const siblings=()=>ev(`[...document.querySelectorAll(".cw-collection-row")].map(e=>e.dataset.collectionId).filter(id=>${JSON.stringify(testData.folders)}.includes(id))`);
+      assert.deepEqual(await siblings(),[testData.folders[2],testData.folders[0],testData.folders[1]],"folder siblings reordered");
+      const ta="tag:#cworder"+i+"/a",tc="tag:#cworder"+i+"/c";
+      await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(row(tc))})`),"nested tags in reorder mode");
+      await ev(`document.querySelector(${JSON.stringify(row(tc))}).scrollIntoView({block:"center"})`);await delay(250);
+      await drag(row(tc)+" .cw-reorder-handle",row(ta));
+      const tags=await ev(`[...document.querySelectorAll(".cw-nav-row[data-nav-id]")].map(e=>e.dataset.navId).filter(id=>id.startsWith("tag:#cworder"+${i}+"/"))`);
+      assert.deepEqual(tags,[tc,ta,"tag:#cworder"+i+"/b"],"nested tag order");
+      await clickElement('button[aria-label="Finish navigation reordering"]',profile);
+      await workspaceCall('await store.flush();return true;');
+      const saved=JSON.parse(await readFile(join(vault,"Compressed Workspace","index.json"),"utf8"));
+      assert.deepEqual(saved.collections.find(c=>c.id===testData.folder).view.order.filter(id=>testData.ids.includes(id)),[testData.ids[2],testData.ids[0],testData.ids[1]]);
+      const savedNav=saved.scopes.find(c=>c.id==="all").view.navOrder;
+      assert.deepEqual(savedNav.filter(id=>testData.folders.includes(id)),[testData.folders[2],testData.folders[0],testData.folders[1]]);
+      assert.deepEqual(savedNav.filter(id=>id.startsWith("tag:#cworder"+i+"/")),[tc,ta,"tag:#cworder"+i+"/b"]);
+      // Restore navigation state for the original broad regression suite.
+      await workspaceCall(`store.setView("all",{navSections:[]});return true;`);
+    });
     if(i===0)await step("Desktop tag dragging, recent history, count spacing and native divider geometry",async()=>{
       await navTo(fixture.project);
       const plugin='app.plugins.plugins["compressed-obsidian"]';

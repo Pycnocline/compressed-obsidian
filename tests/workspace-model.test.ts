@@ -1,3 +1,4 @@
+import { orderedIds,replaceOrderSubset,treeOrder } from "../src/manual-order.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ASSET_ROOT, NOTE_ROOT, INDEX_PATH, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, groupKey, legacyId, managedAssetHash, managedId, matchesRule, matchesSearch, hiddenMatch, readAppearance, readProject, survivingCollection, mergeIndex, readIndex, readView, resourceKind, safeName, validPath, visibleResources, wouldCycle, type CollectionRecord, type Resource } from "../src/workspace-model.ts";
@@ -137,4 +138,18 @@ test("independent background and foreground colors validate and survive roundtri
   assert.deepEqual(readAppearance(c),{icon:undefined,color:"#345678",backgroundColor:"#abcdef",hidden:false});
   assert.equal(readAppearance({backgroundColor:"url(x)"}).backgroundColor,undefined);
   assert.equal(readIndex(JSON.stringify({...emptyIndex(),collections:[c]})).collections[0]?.backgroundColor,"#abcdef");
+});
+
+test("manual order preserves hidden siblings, unrelated groups and new IDs",()=>{
+  assert.deepEqual(orderedIds(["a","b","c","new"],["b","a"]),["b","a","c","new"]);
+  assert.deepEqual(replaceOrderSubset(["a","hidden","b","other","c"],["a","b","c"],"c","a",false),["c","hidden","a","other","b"]);
+  assert.deepEqual(replaceOrderSubset(["a","other"],["a","b","c"],"c","a",false),["c","other","a","b"]);
+  assert.equal(replaceOrderSubset(["a","b"],["a"],"a","b",true),undefined);
+});
+test("manual tag sorting keeps each nested subtree with its parent",()=>{
+  const tags=["#a","#a/one","#a/two","#b","#b/one","#b/two","#c"];
+  const parent=(tag:string)=>tag.includes("/")?tag.slice(0,tag.lastIndexOf("/")):"";
+  assert.deepEqual(treeOrder(tags,t=>t,parent,["#b","#a","#a/two","#a/one"]),["#b","#b/one","#b/two","#a","#a/two","#a/one","#c"]);
+  const view=readView({...defaultView(),navOrder:["#b","#a","#a/two"],order:["c","a"]});
+  assert.deepEqual(view.navOrder,["#b","#a","#a/two"]);assert.deepEqual(view.order,["c","a"]);
 });
