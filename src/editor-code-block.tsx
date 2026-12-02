@@ -39,7 +39,7 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
   const readOnlySlot = useRef(new Compartment());
   const focus = useRef(() => {});
   const codeValue = useRef(code);
-  const pendingLanguageFocus = useRef<string | null>(null);
+  const cancelFocusHandoff = useRef<() => void>(()=>{});
   codeValue.current = code;
   focus.current = () => {
     const current = view.current;
@@ -100,49 +100,64 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
     }).catch(()=>{});
     return ()=>{cancelled=true;};
   },[language]);
-  // The Lexical update and portal teardown can complete after the click.
-  // Restore the nested editor after the language prop commits as well as
-  // synchronously within the user gesture (required by mobile keyboards).
-  useLayoutEffect(() => {
-    if(pendingLanguageFocus.current !== language) return;
-    pendingLanguageFocus.current = null;
-    const current = view.current;
-    if(!current || !current.contentDOM.isConnected) return;
-    if(!current.hasFocus)focus.current();
-    const doc = current.contentDOM.ownerDocument, win = doc.defaultView;
-    if(!win) return;
-    let cancelled = false;
-    const cancel = () => { cancelled = true; };
-    doc.addEventListener("pointerdown", cancel, true);
-    doc.addEventListener("keydown", cancel, true);
-    let frame=0;
-    const recoveryEnds=win.performance.now()+350;
+  // A touch click can be followed by native selection reconciliation even
+  // after the menu and Lexical update have committed. Keep the handoff alive
+  // only for this gesture, not for an unrelated later user interaction.
+  useEffect(()=>()=>cancelFocusHandoff.current(),[]);
+  const restoreLanguageFocus = () => {
+    cancelFocusHandoff.current();
+    const current=view.current;
+    if(!current)return;
+    const doc=current.contentDOM.ownerDocument, win=doc.defaultView;
+    if(!win)return;
+    let stopped=false;
+    const timers:number[]=[];
+    const stop=()=>{
+      if(stopped)return;
+      stopped=true;
+      for(const timer of timers)win.clearTimeout(timer);
+      doc.removeEventListener("pointerdown",stop,true);
+      doc.removeEventListener("keydown",keyDown,true);
+      doc.removeEventListener("focusout",lost,true);
+      doc.removeEventListener("selectionchange",selectionChanged);
+      if(cancelFocusHandoff.current===stop)cancelFocusHandoff.current=()=>{};
+    };
     const recover=()=>{
-      if(cancelled||view.current!==current||!current.contentDOM.isConnected)return;
+      if(stopped||view.current!==current||!current.contentDOM.isConnected){stop();return;}
       const active=doc.activeElement;
-      if(!current.hasFocus&&(active===doc.body||active===null||active===parentEditor.getRootElement()))focus.current();
-      // Guard the few frames in which the mobile portal and Lexical may
-      // reconcile selection. Never steal focus from a different control.
-      if(win.performance.now()<recoveryEnds)frame=win.requestAnimationFrame(recover);
+      if(active!==current.contentDOM && active!==doc.body && active!==null && active!==parentEditor.getRootElement()){stop();return;}
+      const selected=doc.getSelection()?.anchorNode;
+      if(active!==current.contentDOM)focus.current();
+      else if(!selected||!current.contentDOM.contains(selected))current.focus();
     };
-    frame=win.requestAnimationFrame(recover);
-    return () => {
-      win.cancelAnimationFrame(frame);
-      doc.removeEventListener("pointerdown", cancel, true);
-      doc.removeEventListener("keydown", cancel, true);
+    const keyDown=(event:globalThis.KeyboardEvent)=>{
+      if(event.key==="Escape"||!current.dom.contains(event.target as Node))stop();
+      else if(event.key.length===1||event.key==="Backspace"||event.key==="Delete")stop();
     };
-  }, [language]);
-  const changeLanguage = (next: string) => {
-    if(next === language){focus.current();return;}
-    pendingLanguageFocus.current = next;
-    // Update the decorator and clear the outer selection atomically. The
-    // default MDX setter leaves a queued DOM selection reconciliation.
-    parentEditor.update(() => {
-      const node = $getNodeByKey(nodeKey);
-      if($isCodeBlockNode(node)) node.setLanguage(next);
-      $setSelection(null);
-    }, {discrete: true, tag: SKIP_DOM_SELECTION_TAG});
+    const lost=(event:FocusEvent)=>{
+      if(current.dom.contains(event.target as Node))timers.push(win.setTimeout(recover,0));
+    };
+    const selectionChanged=()=>{timers.push(win.setTimeout(recover,0));};
+    cancelFocusHandoff.current=stop;
+    doc.addEventListener("pointerdown",stop,true);
+    doc.addEventListener("keydown",keyDown,true);
+    doc.addEventListener("focusout",lost,true);
+    doc.addEventListener("selectionchange",selectionChanged);
+    // Synchronous focus is needed by mobile virtual keyboards. Timers cover
+    // the end of the native gesture and asynchronous language reconfigure.
     focus.current();
+    for(const ms of [0,32,100,220,400,750])timers.push(win.setTimeout(recover,ms));
+    timers.push(win.setTimeout(stop,1000));
+  };
+  const changeLanguage = (next: string) => {
+    if(next!==language){
+      parentEditor.update(()=>{
+        const node=$getNodeByKey(nodeKey);
+        if($isCodeBlockNode(node))node.setLanguage(next);
+        if($getSelection()!==null)$setSelection(null);
+      },{discrete:true,tag:SKIP_DOM_SELECTION_TAG});
+    }
+    restoreLanguageFocus();
   };
   const items = languageChoices.map(([value,en,zh])=>({value,label:tr(en,zh)}));
   if(!items.some(x=>x.value===language)) items.push({value:language as typeof items[number]["value"],label:language});

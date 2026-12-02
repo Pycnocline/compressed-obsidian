@@ -669,6 +669,15 @@ try {
       assert(lang>=0);await clickElement(".compressed-choice-option",profile,lang);
       await waitFor(async()=> (await value()).includes("```bash"),"language saved");
       await waitFor(()=>ev('!!document.activeElement.closest(".compressed-code-body")'),"code focus after language change").catch(async error=>{console.log("Code focus diagnostics",await ev('JSON.stringify({active:document.activeElement?.outerHTML.slice(0,300),keyboard:document.documentElement.style.getPropertyValue("--keyboard-height"),blocks:[...document.querySelectorAll(".compressed-code-block")].map(e=>e.innerText.slice(0,200)),selection:document.getSelection()?.anchorNode?.parentElement?.outerHTML.slice(0,200)})'));throw error;});
+      // Wait for the native touch gesture to settle, not merely a transient
+      // activeElement between the menu click and its default selection action.
+      let stableSince=0;
+      await waitFor(async()=>{
+        const focused=await ev('(()=>{const a=document.activeElement,s=document.getSelection()?.anchorNode;return !!a?.closest(".compressed-code-body")&&!!s&&a.contains(s)})()');
+        if(!focused){stableSince=0;return false;}
+        if(!stableSince)stableSince=Date.now();
+        return Date.now()-stableSince>=200;
+      },"stable nested code selection");
       await send("Input.insertText",{text:" focus retained"});
       await waitFor(async()=>(await value()).includes("focus retained"),"typing after changing language");
       if(profile.mobile)await ev('document.documentElement.style.removeProperty("--keyboard-height")');
