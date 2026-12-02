@@ -181,8 +181,12 @@ export class SyncController extends Component{
       }
       if(!this.disposed&&this.archiveAutomatically&&Date.now()>=this.nextArchive){
         this.nextArchive=Infinity;
-        try{await this.job(tr("Archiving scheduled backups","上传定时备份"),async()=>this.engine.archiveScheduled(await this.remote("backup"),this.config.backupKeep));}
-        catch(error){this.nextArchive=Date.now()+60000;console.warn("Compressed encrypted backup:",String(error));}
+        try{
+          const backup=await this.engine.inspect(),url=archiveUrl(this.config),keep=this.config.backupKeep;
+          const archived=backup.archive;
+          if(backup.scheduledId&&(!archived||archived.url!==url||archived.snapshot!==backup.scheduledId||archived.keep!==keep))
+            await this.job(tr("Archiving scheduled backups","上传定时备份"),async()=>this.engine.archiveScheduled(await this.remote("backup"),keep));
+        }catch(error){this.nextArchive=Date.now()+60000;console.warn("Compressed encrypted backup:",String(error));}
       }
     }catch(e){
       this.error=e instanceof Error?e.message:String(e);this.emit();

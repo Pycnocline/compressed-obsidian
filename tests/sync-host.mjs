@@ -171,6 +171,22 @@ try{
     for(const host of [a,b]){
       assert.equal(await host.ev(native+".editor.getValue()"),expected);
       assert.deepEqual(await host.ev(native+".editor.getCursor()"),{line:0,ch:9});
+    }
+    await Promise.all([replace(a,6,12,"LEFT"),replace(b,6,12,"RIGHT")]);
+    const losing=await wait(async()=>{
+      for(const host of [a,b]){
+        if(await host.ev("!"+controller+".busy&&"+controller+".report?.conflicts?.some(c=>c.path==='vault/Start.md')"))return host;
+      }
+      return null;
+    },"conflicting replacements are preserved");
+    const versions=await losing.ev(controller+".conflictVersions("+controller+".report.conflicts.find(c=>c.path==='vault/Start.md'))");
+    assert(versions.some(x=>x.side==="base"&&x.text===expected),JSON.stringify(versions));
+    assert(!new Set(versions.filter(x=>x.side!=="base").map(x=>x.text)).has(expected));
+    const resolved=await losing.ev(controller+".resolve("+controller+".report.conflicts.find(c=>c.path==='vault/Start.md'),'remote')");
+    assertClean(resolved);assert.deepEqual(resolved.errors,[]);
+    const winning=versions.find(x=>x.side==="remote").text;
+    for(const host of [a,b]){
+      assert.equal(await host.ev(native+".editor.getValue()"),winning);
       assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:collaborate-note')"));
       assert(!await host.ev(controller+".isCollaborating('Start.md')"));
       await close(host,file);
@@ -183,16 +199,21 @@ try{
       await settings(host,{backupUrl:archiveUrl,backupUsername:"backup"});
       await host.ev(controller+".setCredentials('backup-fixture','distinct off-device archive phrase','backup')");
     }
-    await a.ev(expression("await app.vault.create('Archive-only.md','Recovered off device\n')"));
+    const content="Recovered off device\n";
+    await a.ev(expression("await app.vault.create('Archive-only.md',"+JSON.stringify(content)+")"));
+    await settings(a,{autoBackup:true,archiveScheduled:true,backupMinutes:1,backupKeep:1});
+    const scheduled=await wait(async()=>(await b.ev(controller+".archiveList()"))[0],"automatic off-device upload");
     const snapshot=await a.ev(controller+".backup()");
+    assert.notEqual(snapshot.id,scheduled.id);
     assert.equal(await a.ev(controller+".archive("+JSON.stringify(snapshot.id)+")"),snapshot.id);
-    assert.equal((await b.ev(controller+".archiveList()"))[0].id,snapshot.id);
+    assert.deepEqual(new Set((await b.ev(controller+".archiveList()")).map(row=>row.id)),new Set([scheduled.id,snapshot.id]));
     assert(!await b.ev("!!app.vault.getFileByPath('Archive-only.md')"));
     const imported=await b.ev(controller+".downloadArchive("+JSON.stringify(snapshot.id)+")");
     assert.equal(imported.reason,"remote-backup");
     const result=await b.ev(controller+".restore("+JSON.stringify(imported.id)+",'vault/Archive-only.md')");
     assert.equal(result.restored,1,JSON.stringify(result));
-    assert.equal(await disk(b,"Archive-only.md"),"Recovered off device\n");
+    assert.equal(await disk(b,"Archive-only.md"),content);
+    await settings(a,{autoBackup:false});
   });
   console.log("PASS "+count+" two-host synchronization checks (desktop and emulated phone).");
 }catch(e){console.error(e);for(const host of hosts)console.error(host.logs.join("").slice(-3000));process.exitCode=1;}

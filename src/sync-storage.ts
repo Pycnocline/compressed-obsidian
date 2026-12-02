@@ -12,7 +12,8 @@ export interface LocalStorageAdapter {
   remove(path:string):Promise<void>;
 }
 export type Baseline={url:string;salt:string;entries:Entry[]};
-export type Checkpoint={version:1;generation:number;cache:[string,Stamp][];baselines:Baseline[];lastBackup:number;lastSync:number;scheduledId?:string};
+type ArchiveCheckpoint={url:string;snapshot:string;keep:number};
+export type Checkpoint={version:1;generation:number;cache:[string,Stamp][];baselines:Baseline[];lastBackup:number;lastSync:number;scheduledId?:string;archive?:ArchiveCheckpoint};
 export const emptyCheckpoint=():Checkpoint=>({version:1,generation:0,cache:[],baselines:[],lastBackup:0,lastSync:0});
 function parseCheckpoint(raw:string):Checkpoint{
   if(raw.length>MAX_MANIFEST_BYTES*4)throw Error("Checkpoint too large");
@@ -28,7 +29,10 @@ function parseCheckpoint(raw:string):Checkpoint{
     if(!b||typeof b.url!=="string"||!/^https?:\/\//.test(b.url)||typeof b.salt!=="string"||!/^[a-f0-9]{32}$/.test(b.salt))throw Error("Invalid baseline");
     return {url:b.url,salt:b.salt,entries:validateEntries(b.entries)};
   });
-  return {version:1,generation:v.generation,cache:[...cache],baselines,lastBackup:Number.isFinite(v.lastBackup)?v.lastBackup:0,lastSync:Number.isFinite(v.lastSync)?v.lastSync:0,...(typeof v.scheduledId==="string"&&/^[a-f0-9-]{36}$/.test(v.scheduledId)?{scheduledId:v.scheduledId}:{})};
+  const candidate=v.archive;
+  const archive=candidate&&typeof candidate.url==="string"&&/^https?:\/\//.test(candidate.url)&&typeof candidate.snapshot==="string"&&idPattern.test(candidate.snapshot)&&Number.isInteger(candidate.keep)&&candidate.keep>=0&&candidate.keep<=10000?
+    {url:candidate.url,snapshot:candidate.snapshot,keep:candidate.keep}:undefined;
+  return {version:1,generation:v.generation,archive,cache:[...cache],baselines,lastBackup:Number.isFinite(v.lastBackup)?v.lastBackup:0,lastSync:Number.isFinite(v.lastSync)?v.lastSync:0,...(typeof v.scheduledId==="string"&&/^[a-f0-9-]{36}$/.test(v.scheduledId)?{scheduledId:v.scheduledId}:{})};
 }
 const idPattern=/^[a-f0-9-]{36}$/;
 export class SnapshotRepository {
@@ -73,12 +77,13 @@ export class SnapshotRepository {
   }
   private blobPath(hash:string){if(!isHash(hash))throw Error("Invalid blob ID");return this.objects+"/"+hash.slice(0,2)+"/"+hash;}
   async has(entry:Pick<Entry,"hash"|"size">){const s=await this.adapter.stat(this.blobPath(entry.hash));return s?.type==="file"&&s.size===entry.size;}
-  async put(hash:string,data:ArrayBuffer){
+  async put(hash:string,data:ArrayBuffer,repair=false){
     if(data.byteLength>MAX_FILE_BYTES||await sha256(data)!==hash)throw Error("Local content verification failed");
     const path=this.blobPath(hash),stat=await this.adapter.stat(path);
     if(stat){
-      if(stat.type!=="file"||stat.size!==data.byteLength||await sha256(await this.adapter.readBinary(path))!==hash)throw Error("Damaged local backup object: "+hash);
-      return;
+      if(stat.type==="file"&&stat.size===data.byteLength&&await sha256(await this.adapter.readBinary(path))===hash)return;
+      if(!repair||stat.type!=="file")throw Error("Damaged local backup object: "+hash);
+      await this.adapter.remove(path);
     }
     await this.writeNew(path,data);
   }

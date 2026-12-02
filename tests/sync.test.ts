@@ -313,6 +313,11 @@ test("archive keeps full snapshots, retries concurrent publication, isolates acc
   }
   const imported=await replacement.downloadArchive(connect(),s1.id);await replacement.verify(imported.id);
   assert.deepEqual(imported.entries,s1.entries);
+  const damaged=s1.entries.find(e=>e.path==="vault/secret filename.md")!;
+  await writeFile(join(dir,"replacement","objects",damaged.hash.slice(0,2),damaged.hash),Buffer.alloc(damaged.size));
+  await assert.rejects(replacement.verify(imported.id),/checksum mismatch/);
+  const repaired=await replacement.downloadArchive(connect(),s1.id);
+  await replacement.verify(repaired.id);
   assert.equal((await replacement.restore(imported.id)).restored,2);
   assert.equal(fresh.text("vault/secret filename.md"),"first-private-version");
   assert.equal(fresh.text("config/plugins/fixture/data.json"),'{"fixtureSetting":"not in sync"}');
@@ -323,6 +328,7 @@ test("archive keeps full snapshots, retries concurrent publication, isolates acc
   assert.deepEqual(new Set((await a.list()).map(s=>s.id)),new Set([s1.id,s3.id]));
   assert.equal(await a.archiveScheduled(ra,1),1);
   assert.deepEqual((await a.list()).map(s=>s.id),[s3.id]);
+  assert.deepEqual((await a.inspect()).archive,{url:ra.url,snapshot:s3.id,keep:1});
   assert.deepEqual(new Set((await replacement.archiveList(connect())).map(s=>s.id)),new Set([s1.id,s2.id,s3.id]));
 });
 
@@ -340,4 +346,9 @@ test("an untracked Markdown file keeps its identity through edit and rename and 
   assert.deepEqual(restored,{restored:1,unchanged:0,deferred:[],errors:[]});
   assert.equal(source.text("vault/New.md"),"original");
   assert.equal(source.text("vault/Old.md"),undefined);
+  source.set("vault/New.md","edited again");engine.mark("vault/New.md");
+  source.set("vault/Old.md","a different note at the old path");engine.mark("vault/Old.md");
+  assert.equal((await engine.restore(snapshot.id,"vault/Old.md")).restored,1);
+  assert.equal(source.text("vault/New.md"),"original");
+  assert.equal(source.text("vault/Old.md"),"a different note at the old path");
 });

@@ -186,7 +186,7 @@ export class SyncEngine {
     for(const e of snapshot.entries){
       this.check();const f=zip.file(e.path);if(!f||size(f)!==e.size)throw Error("Missing or invalid ZIP entry: "+e.path);
       const bytes=await f.async("arraybuffer");
-      await this.storage.put(e.hash,bytes);this.progress("Importing verified backup",++done,snapshot.entries.length);
+      await this.storage.put(e.hash,bytes,true);this.progress("Importing verified backup",++done,snapshot.entries.length);
     }
     return this.storage.snapshot(snapshot.entries,"imported");
   },false);}
@@ -424,6 +424,11 @@ export class SyncEngine {
     const pending=(await this.storage.summaries()).filter(s=>s.reason==="scheduled"&&!catalog.has(s.id)).reverse();
     for(const row of pending){this.check();await this.uploadArchive(remote,await this.storage.read(row.id));}
     if(keep>0)await this.storage.prune(keep,this.state!,"scheduled");
+    const snapshot=this.state!.scheduledId;
+    if(snapshot){
+      this.state={...this.state!,archive:{url:remote.url,snapshot,keep}};
+      await this.save();
+    }
     return pending.length;
   });}
   private async uploadArchive(remote:WebDavRepository,snapshot:Snapshot){
@@ -464,14 +469,20 @@ export class SyncEngine {
     for(const file of snapshot.entries){
       this.check();
       if(!seen.has(file.hash)){
-        if(await this.storage.has(file))await this.storage.get(file);
-        else await this.storage.put(file.hash,await remote.getBlob(file,head.salt));
+        await this.cacheRemoteBackupObject(remote,head.salt,file);
         seen.add(file.hash);
       }
       this.progress("Downloading encrypted backup",++done,snapshot.entries.length);
     }
     return this.storage.snapshot(snapshot.entries,"remote-backup");
   },false);}
+  private async cacheRemoteBackupObject(remote:WebDavRepository,salt:string,entry:Entry){
+    try{await this.storage.get(entry);return;}
+    catch{/* An authenticated backup can repair a missing or corrupt cache object. */}
+    this.check();
+    const data=await remote.getBlob(entry,salt);
+    this.check();await this.storage.put(entry.hash,data,true);
+  }
   async conflictVersions(remote:WebDavRepository,change:Change){return this.run(async()=>{
     const head=await remote.head(),baseline=this.state!.baselines.find(b=>b.url===remote.url);
     if(baseline&&head.salt!==baseline.salt)throw Error("Remote repository changed");
@@ -502,7 +513,7 @@ export class SyncEngine {
   async saveRemoteSnapshot(remote:WebDavRepository,id:string){return this.run(async()=>{
     const head=await remote.head();if(!head.etag||!head.raw)throw Error("Remote repository is empty");
     const source=id==="head"||id===await sha256(head.raw)?head:await remote.history(id,head.salt);let done=0;
-    for(const entry of source.entries){this.check();if(!await this.storage.has(entry))await this.storage.put(entry.hash,await remote.getBlob(entry,head.salt));else await this.storage.get(entry);this.progress("Downloading remote backup",++done,source.entries.length);}
+    for(const entry of source.entries){this.check();await this.cacheRemoteBackupObject(remote,head.salt,entry);this.progress("Downloading remote backup",++done,source.entries.length);}
     return this.storage.snapshot(source.entries,"remote-history");
   });}
 }
