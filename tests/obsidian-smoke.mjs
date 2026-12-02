@@ -1912,7 +1912,13 @@ try {
     await command("sync-backup");await waitFor(()=>ev('!!document.querySelector(".compressed-sync-panel")'),"sync panel opens");
     await waitFor(()=>ev(`!${c}.busy`),"history read");
     assert(await ev('document.querySelector(".compressed-sync-panel").textContent.includes("WebDAV")'));
-    assert(await ev('document.querySelectorAll(".compressed-sync-panel input[type=password]").length===2'));
+    const credentials=await ev('[...document.querySelectorAll(".compressed-sync-panel input[type=password]")].map(input=>({label:input.closest(".setting-item").querySelector(".setting-item-name").textContent,value:input.value}))');
+    assert.deepEqual(credentials,[
+      {label:"Backup password",value:""},
+      {label:"Backup encryption passphrase",value:""},
+      {label:"WebDAV password",value:""},
+      {label:"Encryption passphrase",value:""},
+    ]);
     await waitFor(()=>ev('(()=>{const e=document.querySelector(".compressed-sync-panel");if(!e)return false;const r=e.getBoundingClientRect();return r.width>100&&r.left>=-1&&r.right<=innerWidth+1})()'),"sync surface stable");
     const bounds=await ev(`(()=>{const e=document.querySelector(".compressed-sync-panel"),r=e.getBoundingClientRect();return {w:e.clientWidth,scroll:e.scrollWidth,left:r.left,right:r.right}})()`);
     assert(bounds.scroll<=bounds.w+2&&bounds.left>=-1&&bounds.right<=await ev("innerWidth")+1,JSON.stringify(bounds));
