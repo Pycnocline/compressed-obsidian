@@ -176,17 +176,19 @@ function ResourceThumbnail({store,r,compact=false}: {store:WorkspaceStore;r:Reso
 type InlineEdit={where:"resource"|"collection"|"pane";id?:string;label:string;initial:string;allowEmpty?:boolean;apply:(value:string)=>unknown|Promise<unknown>};
 function InlineField({edit,close,compact=false}:{edit:InlineEdit;close:()=>void;compact?:boolean}){
   const input=useRef<HTMLInputElement>(null),finished=useRef(false);
-  const [value,setValue]=useState(edit.initial);
   useLayoutEffect(()=>{input.current?.focus({preventScroll:true});input.current?.select();},[]);
   const submit=(commit:boolean)=>{
     if(finished.current)return;
-    const next=(input.current?.value??value).trim();
+    const next=(input.current?.value??edit.initial).trim();
     if(commit&&!edit.allowEmpty&&!validTitle(next)){if(compact){finished.current=true;close();}else{new Notice(tr("Enter a valid name.","请输入有效名称。"));input.current?.focus();}return;}
     finished.current=true;close();if(commit)runWorkspace(()=>edit.apply(next));
   };
   return <div className={"cw-inline-field"+(compact?" cw-inline-compact":"")} onClick={e=>e.stopPropagation()} onContextMenu={e=>e.stopPropagation()}>
     {!compact&&<label>{edit.label}</label>}
-    <div className="cw-inline-controls"><input ref={input} type="text" aria-label={edit.label} placeholder={edit.label} maxLength={240} value={value} onChange={e=>setValue(e.currentTarget.value)} onBlur={()=>{if(compact)submit(true);}} onKeyDown={e=>{e.stopPropagation();if(e.nativeEvent.isComposing||e.keyCode===229)return;if(e.key==="Enter"||e.key==="Escape"){e.preventDefault();submit(e.key==="Enter");}}} enterKeyHint="done"/>
+    <div className="cw-inline-controls"><input ref={input} type="text" aria-label={edit.label} placeholder={edit.label} maxLength={240} defaultValue={edit.initial} onBlur={e=>{
+      // Closing the native menu can briefly focus the document instead of another control.
+      if(compact&&(e.currentTarget.value!==edit.initial||(e.relatedTarget&&e.relatedTarget!==e.currentTarget.ownerDocument.body)))submit(true);
+    }} onKeyDownCapture={e=>{e.stopPropagation();if(e.nativeEvent.isComposing||e.keyCode===229)return;if(e.key==="Enter"||e.key==="Escape"){e.preventDefault();submit(e.key==="Enter");}}} enterKeyHint="done"/>
     {!compact&&<><button type="button" className="cw-icon" aria-label={tr("Apply","应用")} onMouseDown={e=>e.preventDefault()} onClick={()=>submit(true)}><EditorIcon name="check"/></button><button type="button" className="cw-icon" aria-label={tr("Cancel","取消")} onMouseDown={e=>e.preventDefault()} onClick={()=>submit(false)}><EditorIcon name="x"/></button></>}</div>
   </div>;
 }

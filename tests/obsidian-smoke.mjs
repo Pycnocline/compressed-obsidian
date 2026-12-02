@@ -1550,7 +1550,7 @@ try {
       const field=JSON.stringify(selector);
       await ev(`(()=>{const input=document.querySelector(${field});input.focus({preventScroll:true});input.select();})()`);
       await send("Input.insertText",{text:title});
-      await waitFor(()=>ev(`document.querySelector(${field})?.value===${JSON.stringify(title)}`),"inline editor received title");
+      await waitFor(()=>ev(`document.activeElement===document.querySelector(${field})&&document.activeElement?.value===${JSON.stringify(title)}`),"focused inline editor received title");
       await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
       await send("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
     };
@@ -1561,7 +1561,10 @@ try {
     await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(tile+" .cw-inline-field input")})`),"resource row editing");
     assert(await ev('!document.querySelector(".cw-action-page")'));
     await typeTitle(tile+" .cw-inline-field input","Temporary renamed planning");
-    await waitFor(()=>workspaceCall(`return store.resources.get(${JSON.stringify(f.otherId)}).title==="Temporary renamed planning";`),"row rename saved");
+    await waitFor(()=>workspaceCall(`return store.resources.get(${JSON.stringify(f.otherId)}).title==="Temporary renamed planning";`),"row rename saved").catch(async error=>{
+      console.log("Inline rename diagnostics",await ev(`JSON.stringify({selection:document.activeElement?.outerHTML.slice(0,240),editor:document.querySelector(${JSON.stringify(tile+" .cw-inline-field input")})?.value,notice:document.querySelector(".notice")?.textContent})`));
+      throw error;
+    });
     await workspaceCall(`await store.renameResource(${JSON.stringify(f.otherId)},"Planning 3");return true;`);
     await headerAction("organization","list",profiles[3]);
     await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Rename organization")'),"organization rename menu");
