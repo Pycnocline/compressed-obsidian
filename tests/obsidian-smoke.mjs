@@ -1546,13 +1546,21 @@ try {
   });
   await step("Workspace renames resources and organizations in place",async()=>{
     const f=fixtures[3];await navTo(f.project);await changeSelect("Display mode","list");await delay(250);
+    const typeTitle=async(selector,title)=>{
+      const field=JSON.stringify(selector);
+      await ev(`(()=>{const input=document.querySelector(${field});input.focus({preventScroll:true});input.select();})()`);
+      await send("Input.insertText",{text:title});
+      await waitFor(()=>ev(`document.querySelector(${field})?.value===${JSON.stringify(title)}`),"inline editor received title");
+      await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+      await send("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+    };
     const tile='.cw-resource[data-resource-id="'+f.otherId+'"]';
     await clickElement(tile+" .cw-item-menu",profiles[3]);
     await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Rename display name")'),"rename menu");
     await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Rename display name").closest(".menu-item").click()');
     await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(tile+" .cw-inline-field input")})`),"resource row editing");
     assert(await ev('!document.querySelector(".cw-action-page")'));
-    await ev(`(()=>{const e=document.querySelector(${JSON.stringify(tile+" .cw-inline-field input")});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"Temporary renamed planning");e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));})()`);
+    await typeTitle(tile+" .cw-inline-field input","Temporary renamed planning");
     await waitFor(()=>workspaceCall(`return store.resources.get(${JSON.stringify(f.otherId)}).title==="Temporary renamed planning";`),"row rename saved");
     await workspaceCall(`await store.renameResource(${JSON.stringify(f.otherId)},"Planning 3");return true;`);
     await headerAction("organization","list",profiles[3]);
@@ -1560,7 +1568,7 @@ try {
     await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Rename organization").closest(".menu-item").click()');
     await waitFor(()=>ev('!!document.querySelector(".cw-list-heading .cw-inline-field input")'),"heading editing");
     assert(await ev('!document.querySelector(".cw-action-page")'));
-    await ev(`(()=>{const e=document.querySelector(".cw-list-heading .cw-inline-field input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"Training renamed");e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));})()`);
+    await typeTitle(".cw-list-heading .cw-inline-field input","Training renamed");
     await waitFor(()=>workspaceCall(`return store.collections.get(${JSON.stringify(f.project)}).title==="Training renamed";`),"organization rename saved");
     await workspaceCall(`store.updateCollection(${JSON.stringify(f.project)},{title:"Training 3"});store.setView("collection:"+${JSON.stringify(f.project)},{mode:"canvas"});await store.flush();return true;`);
   });
