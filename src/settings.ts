@@ -6,6 +6,7 @@ export interface EditorSettings {
   workspaceEnabled: boolean;
   workspaceTwoColumnWidth: number;
   workspaceCalendarPosition: "top" | "bottom";
+  workspaceTagDragEnabled: boolean;
   documentViewsEnabled: boolean;
   replaceSourceMode: boolean;
   toolbar: boolean;
@@ -23,6 +24,7 @@ export const defaults: EditorSettings = {
   workspaceEnabled: true,
   workspaceTwoColumnWidth: 570,
   workspaceCalendarPosition: "bottom",
+  workspaceTagDragEnabled: true,
   documentViewsEnabled: true,
   replaceSourceMode: false,
   toolbar: true,
@@ -51,6 +53,7 @@ export function loadSettings(data: unknown): EditorSettings {
     if (values.mobileToolbarPosition === "header" || values.mobileToolbarPosition === "keyboard") settings.mobileToolbarPosition = values.mobileToolbarPosition;
     if (typeof values.workspaceEnabled === "boolean") settings.workspaceEnabled = values.workspaceEnabled;
     if(typeof values.workspaceTwoColumnWidth==="number"&&numberInRange(values.workspaceTwoColumnWidth,360,2000)&&Number.isInteger(values.workspaceTwoColumnWidth))settings.workspaceTwoColumnWidth=values.workspaceTwoColumnWidth;
+    if(typeof values.workspaceTagDragEnabled==="boolean")settings.workspaceTagDragEnabled=values.workspaceTagDragEnabled;
     if(values.workspaceCalendarPosition==="top"||values.workspaceCalendarPosition==="bottom")settings.workspaceCalendarPosition=values.workspaceCalendarPosition;
     settings.format = loadFormatSettings(values.format);
     if (typeof values.exportFolder === "string" && validExportFolder(values.exportFolder)) {
@@ -159,6 +162,10 @@ export class EditorSettingsTab extends PluginSettingTab {
           else t.setValue(String(this.readSettings().workspaceTwoColumnWidth));
         });
       }),
+    },{
+      name:tr("Drag tags onto notes","拖拽标签到笔记"),
+      desc:tr("Drag an existing tag from workspace navigation onto a Markdown note to add it. Dragging notes onto tags remains available.","将工作台导航中的现有标签拖到 Markdown 笔记上，即可添加该标签。关闭不影响将笔记拖到标签上的操作。"),
+      render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().workspaceTagDragEnabled).onChange(workspaceTagDragEnabled=>this.persist({...this.readSettings(),workspaceTagDragEnabled}))),
     },{
       name:tr("Calendar position","日历位置"),
       desc:tr("Place the expandable calendar at the top or bottom of workspace navigation.","选择可展开日历在工作台导航的顶部或底部。"),
@@ -275,7 +282,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {
           setting.addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
             .onClick(async () => {
-              await this.persist({ ...defaults, workspaceEnabled: this.readSettings().workspaceEnabled, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, format: { ...formatDefaults } });
+              await this.persist({ ...defaults, workspaceEnabled: this.readSettings().workspaceEnabled, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, format: { ...formatDefaults } });
               this.refreshSettings();
             }));
         }),

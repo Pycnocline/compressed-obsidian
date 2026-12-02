@@ -91,8 +91,10 @@ try {
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   let serial = 0;
   const pending = new Map();
+  let interceptedDrag;
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
+    if(message.method==="Input.dragIntercepted")interceptedDrag=message.params.data;
     if (!message.id) return;
     const task = pending.get(message.id);
     if (!task) return;
@@ -156,6 +158,27 @@ try {
     }else{
       await send("Input.dispatchMouseEvent",{type:"mousePressed",...point,button:"left",clickCount:1});
       await send("Input.dispatchMouseEvent",{type:"mouseReleased",...point,button:"left",clickCount:1});
+    }
+  };
+  const dragBetween=async(from,to)=>{
+    const point=async selector=>ev(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error("missing drag element");e.scrollIntoView({block:"nearest",inline:"nearest"});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+    const source=await point(from),target=await point(to);
+    await delay(180);
+    interceptedDrag=undefined;await send("Input.setInterceptDrags",{enabled:true});
+    try{
+      await send("Input.dispatchMouseEvent",{type:"mouseMoved",...source});
+      await send("Input.dispatchMouseEvent",{type:"mousePressed",...source,button:"left",buttons:1,clickCount:1});
+      await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:source.x+12,y:source.y,button:"left",buttons:1});
+      await send("Input.dispatchMouseEvent",{type:"mouseMoved",...target,button:"left",buttons:1});
+      const data=await waitFor(()=>interceptedDrag,"browser native drag intercepted");
+      await send("Input.dispatchDragEvent",{type:"dragEnter",...target,data});
+      await send("Input.dispatchDragEvent",{type:"dragOver",...target,data});
+      assert(await ev(`document.querySelector(${JSON.stringify(to)}).classList.contains("cw-tag-drop-target")`),"eligible resource highlights during drag");
+      await send("Input.dispatchDragEvent",{type:"drop",...target,data});
+      return data;
+    }finally{
+      await send("Input.dispatchMouseEvent",{type:"mouseReleased",...target,button:"left",buttons:0,clickCount:1});
+      await send("Input.setInterceptDrags",{enabled:false});
     }
   };
   const clickElement=async (selector,p,index=0)=>{
@@ -701,6 +724,13 @@ try {
     await ev('[...app.setting.tabContentContainer.querySelectorAll(".setting-item.mod-navigable")].find(e=>e.textContent.includes("Resource workspace")).click()');
     await waitFor(()=>ev('app.setting.tabContentContainer.textContent.includes("Two-column minimum width")'),"workspace width field");
     assert(await ev('app.setting.tabContentContainer.textContent.includes("Calendar position")'));
+    const tagSetting='[...app.setting.tabContentContainer.querySelectorAll(".setting-item")].find(e=>e.querySelector(".setting-item-name")?.textContent==="Drag tags onto notes")';
+    assert(await ev(tagSetting+'?.querySelector(".checkbox-container").classList.contains("is-enabled")'),"tag dragging enabled by default");
+    await ev(tagSetting+'.querySelector(".checkbox-container").click()');
+    await waitFor(()=>ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceTagDragEnabled===false'),"tag drag disabled");
+    await waitFor(async()=>JSON.parse(await readFile(join(pluginDir,"data.json"),"utf8")).workspaceTagDragEnabled===false,"tag drag preference persisted");
+    await ev(tagSetting+'.querySelector(".checkbox-container").click()');
+    await waitFor(()=>ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceTagDragEnabled===true'),"tag drag restored");
     const setWidth=async value=>ev(`(()=>{const field=[...app.setting.tabContentContainer.querySelectorAll(".setting-item")].find(e=>e.querySelector(".setting-item-name")?.textContent==="Two-column minimum width").querySelector("input");field.value=${JSON.stringify(String(value))};field.dispatchEvent(new Event("change",{bubbles:true}));return field.value;})()`);
     const setCal=async value=>ev(`(()=>{const field=[...app.setting.tabContentContainer.querySelectorAll(".setting-item")].find(e=>e.querySelector(".setting-item-name")?.textContent==="Calendar position").querySelector("select");field.value=${JSON.stringify(value)};field.dispatchEvent(new Event("change",{bubbles:true}));})()`);
     assert.equal(await setWidth(100), "570");
@@ -737,6 +767,80 @@ try {
       return {library:library.id,project:project.id,sub:sub.id,dynamic:dynamic.id,note:note.path,other:other.path,id,otherId};
     `);
     fixtures.push(fixture);
+    if(i===0)await step("Desktop tag dragging, recent history, count spacing and native divider geometry",async()=>{
+      await navTo(fixture.project);
+      const plugin='app.plugins.plugins["compressed-obsidian"]';
+      assert(await ev(plugin+'.editorSettings.workspaceTagDragEnabled'));
+      await updateSettings({workspaceTwoColumnWidth:360});
+      // Widen the actual native left sidebar, rather than faking the
+      // workspace's responsive width.
+      await ev('app.workspace.leftSplit.setSize(700)');
+      await waitFor(()=>ev('document.querySelector(".cw-workspace").classList.contains("cw-wide")'),"wide left workspace").catch(async e=>{console.log(await ev('({split:app.workspace.leftSplit.constructor.name,width:document.querySelector(".cw-workspace").clientWidth})'));throw e;});
+      await workspaceCall(`await store.addTag(${JSON.stringify(fixture.id)},"cwdrag/nested");await store.addTag(${JSON.stringify(fixture.id)},"cwdisabled");await store.setProperty(store.fileFor(${JSON.stringify(fixture.otherId)}),"preserved","original");store.setView("collection:"+${JSON.stringify(fixture.project)},{mode:"list",kind:"all",filter:""});await store.flush();return true;`);
+      await ev('(()=>{const section=document.querySelector(".cw-section[data-section=tags]");if(section.getAttribute("aria-expanded")!=="true")section.click();})()');
+      const tag='[data-nav-id="tag:#cwdrag/nested"]',rootTag='[data-nav-id="tag:#cwdrag"]',target='.cw-resource[data-resource-id="'+fixture.otherId+'"]';
+      await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(tag)})&&!!document.querySelector(${JSON.stringify(target)})`),"tag and target visible");
+      await delay(230);
+      const labels=await ev(`[...document.querySelectorAll(${JSON.stringify(rootTag+","+tag)})].map(e=>({label:e.querySelector(".cw-nav-label").textContent,draggable:e.draggable}))`);
+      assert.deepEqual(labels,[{label:"cwdrag",draggable:true},{label:"nested",draggable:true}]);
+      const data=await dragBetween(tag,target);
+      assert(data.items.some(item=>item.mimeType==="application/x-compressed-tag"&&item.data==="#cwdrag/nested"),JSON.stringify(data));
+      await waitFor(()=>workspaceCall(`return store.resources.get(${JSON.stringify(fixture.otherId)}).tags.includes("#cwdrag/nested");`),"tag drag writes real note");
+      const file=await workspaceCall(`return store.fileFor(${JSON.stringify(fixture.otherId)}).path;`);
+      const md=await readFile(join(vault,file),"utf8");
+      assert(md.includes("cwdrag/nested")&&md.includes("preserved: original")&&md.includes("Planning body"));
+      // Repeat drop with a real DataTransfer and verify no duplicate tag.
+      const drop=async(source,destination,mime="application/x-compressed-tag")=>ev(`(()=>{const dt=new DataTransfer(),s=document.querySelector(${JSON.stringify(source)}),t=document.querySelector(${JSON.stringify(destination)});s.dispatchEvent(new DragEvent("dragstart",{dataTransfer:dt,bubbles:true,cancelable:true}));const value=dt.getData(${JSON.stringify(mime)});const over=new DragEvent("dragover",{dataTransfer:dt,bubbles:true,cancelable:true});t.dispatchEvent(over);t.dispatchEvent(new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true}));return {value,accepted:over.defaultPrevented};})()`);
+      assert((await drop(tag,target)).accepted);
+      await delay(350);assert.equal((await readFile(join(vault,file),"utf8")).split("cwdrag/nested").length-1,1);
+      await updateSettings({workspaceTagDragEnabled:false});
+      const disabled='[data-nav-id="tag:#cwdisabled"]';
+      await waitFor(()=>ev(`document.querySelector(${JSON.stringify(disabled)}).draggable===false`),"disabled source");
+      assert.deepEqual(await drop(disabled,target),{value:"",accepted:false});
+      const rejected=await ev(`(()=>{const dt=new DataTransfer();dt.setData("application/x-compressed-tag","#cwdisabled");const t=document.querySelector(${JSON.stringify(target)}),e=new DragEvent("dragover",{dataTransfer:dt,bubbles:true,cancelable:true});t.dispatchEvent(e);t.dispatchEvent(new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true}));return e.defaultPrevented;})()`);
+      assert.equal(rejected,false,"drop rejected even when drag started before disabling");
+      await delay(150);assert(!(await readFile(join(vault,file),"utf8")).includes("cwdisabled"));
+      // Existing note -> tag path must still work while the new toggle is off.
+      await ev(`(()=>{const dt=new DataTransfer();dt.setData("application/x-compressed-resource",${JSON.stringify(fixture.otherId)});document.querySelector(${JSON.stringify(disabled)}).dispatchEvent(new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true}));})()`);
+      await waitFor(()=>workspaceCall(`return store.resources.get(${JSON.stringify(fixture.otherId)}).tags.includes("#cwdisabled");`),"reverse tag drop preserved");
+      await updateSettings({workspaceTagDragEnabled:true});
+      // A non-Markdown resource refuses a tag drop.
+      const mediaId=await workspaceCall('const r=store.resourceAt("image.png");store.addMembers('+JSON.stringify(fixture.project)+',[r.id]);return r.id;');
+      const media='.cw-resource[data-resource-id="'+mediaId+'"]';
+      await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(media)})`),"image resource");
+      assert.equal((await drop(tag,media)).accepted,false);
+      await workspaceCall(`store.removeMember(${JSON.stringify(fixture.project)},${JSON.stringify(mediaId)});await store.flush();return true;`);
+      // Actual native divider tokens and an independent visual 1px line,
+      // including custom theme token override and keyboard resizing.
+      const metrics=()=>ev(`(()=>{const e=document.querySelector(".cw-resize-nav"),cs=getComputedStyle(e),after=getComputedStyle(e,"::after"),native=document.querySelector(".workspace-leaf-resize-handle"),n=getComputedStyle(native);return {width:e.getBoundingClientRect().width,expected:parseFloat(n.getPropertyValue("--divider-width")),hover:parseFloat(after.width),expectedHover:parseFloat(n.getPropertyValue("--divider-width-hover")),color:cs.backgroundColor,nativeColor:n.getPropertyValue("--divider-color"),hit:e.querySelector(".cw-resize-nav-hit").getBoundingClientRect().width,navBorder:getComputedStyle(document.querySelector(".cw-nav-pane")).borderRightWidth};})()`);
+      const line=await metrics();assert.equal(line.width,line.expected);assert.equal(line.hover,line.expectedHover);assert(line.hit>=8);assert.equal(line.navBorder,"0px");
+      await ev('document.querySelector(".cw-workspace").style.setProperty("--divider-width","2px")');
+      assert.equal((await metrics()).width,2);
+      await ev('document.querySelector(".cw-workspace").style.removeProperty("--divider-width")');
+      const spacing=await ev(`(()=>{const r=document.querySelector('.cw-collection-row[data-collection-id="'+${JSON.stringify(fixture.project)}+'"]'),count=r.querySelector(".cw-nav-count");return r.querySelector(".cw-collection-open").getBoundingClientRect().right-count.getBoundingClientRect().right;})()`);
+      assert(spacing>=8&&spacing<=10,"desktop count inset "+spacing);
+      // Make actual open events, then expand and collapse the history.
+      await open(fixture.note);await open(fixture.other);
+      await showWorkspace();await navTo(fixture.project);
+      const recentToggle='.cw-recent button[aria-label="Toggle recent files"]';
+      assert(await ev(`document.querySelector(${JSON.stringify(recentToggle)}).getAttribute("aria-expanded")==="false"`));
+      await clickElement(recentToggle,profile);
+      await waitFor(()=>ev('document.querySelectorAll(".cw-recent-row[data-recent-id]").length>=2'),"expanded recent history");
+      const recent=await ev(`(()=>{const h=document.querySelector('.cw-recent [data-nav-id="recent"] .cw-custom-icon').getBoundingClientRect(),rows=[...document.querySelectorAll(".cw-recent-row[data-recent-id]")];return rows.map(e=>({id:e.dataset.recentId,indent:e.querySelector(".cw-custom-icon").getBoundingClientRect().left-h.left}));})()`);
+      assert.deepEqual(recent.slice(0,2).map(r=>r.id),[fixture.otherId,fixture.id]);assert(recent.every(r=>Math.abs(r.indent-16)<=1));
+      await clickElement('.cw-recent-row[data-recent-id="'+fixture.id+'"] .cw-nav-row',profile);
+      await waitFor(()=>ev(`app.workspace.getActiveFile()?.path===${JSON.stringify(fixture.note)}`),"recent file opens directly");
+      await waitFor(()=>ev(`document.querySelector(".cw-recent-row[data-recent-id]")?.dataset.recentId===${JSON.stringify(fixture.id)}`),"recent history reorders");
+      await clickElement(recentToggle,profile);
+      await waitFor(()=>ev('!document.querySelector(".cw-recent-children")'),"recent collapsed");
+      await workspaceCall('await store.flush();return true;');
+      const saved=JSON.parse(await readFile(join(vault,"Compressed Workspace","index.json"),"utf8"));
+      assert(!saved.scopes.find(c=>c.id==="all").view.navSections.includes("recent"));
+      if(process.env.CW_CAPTURE){const shot=await send("Page.captureScreenshot",{format:"png"});await writeFile(process.env.CW_CAPTURE+"-tag-drag-divider.png",Buffer.from(shot.data,"base64"));}
+      await updateSettings({workspaceTwoColumnWidth:570});
+      await ev('app.workspace.leftSplit.setSize(300)');
+      await navTo(fixture.project);
+    });
     if(i===0)await step("Desktop native collection modal follows theme and uses wide selects",async()=>{
       await showWorkspace();
       await ev('document.querySelector(".cw-workspace").classList.contains("cw-show-list")&&document.querySelector(".cw-list-heading .cw-icon")?.click()');
@@ -822,6 +926,8 @@ try {
       const rowSelector=id=>'.cw-collection-row[data-collection-id="'+id+'"]';
       const parent=rowSelector(fixture.project),child=rowSelector(fixture.sub);
       await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(child)})`),"nested row visible");
+      const countGap=await ev(`(()=>{const row=document.querySelector(${JSON.stringify(parent)}),open=row.querySelector(".cw-collection-open"),count=row.querySelector(".cw-nav-count");return open.getBoundingClientRect().right-count.getBoundingClientRect().right;})()`);
+      assert(countGap>=8,"mobile count inset "+countGap);
       const nesting=await ev(`(()=>{const a=document.querySelector(${JSON.stringify(parent)}),b=document.querySelector(${JSON.stringify(child)}),r=e=>e.getBoundingClientRect(),icon=e=>r(e.querySelector(".cw-custom-icon")).left;return {depth:[a.dataset.depth,b.dataset.depth],delta:icon(b)-icon(a),parentIcon:r(a.querySelector(".cw-custom-icon")).width,childIcon:r(b.querySelector(".cw-custom-icon")).width,labels:[a,b].map(e=>r(e.querySelector(".cw-nav-label")).width)};})()`);
       assert.deepEqual(nesting.depth,["0","1"]);assert(Math.abs(nesting.delta-16)<=1&&nesting.parentIcon===nesting.childIcon&&nesting.labels.every(n=>n>20),JSON.stringify(nesting));
       await ev(`document.querySelector(${JSON.stringify(child)}).scrollIntoView({block:"center"})`);
@@ -1098,6 +1204,11 @@ try {
       await ev(`(()=>{const h=document.querySelector('.cw-section[data-section="'+${JSON.stringify(key)}+'"]');if(h.getAttribute("aria-expanded")!=="true")h.click();})()`);
     }
     await waitFor(()=>ev(`!!document.querySelector('[data-nav-id="tag:#cwverify/child/deep"]')`),"nested tags");
+    assert(await ev(`(()=>{const e=document.querySelector('[data-nav-id="tag:#cwverify"]');return e.querySelector(".cw-nav-label").textContent==="cwverify"&&!e.draggable;})()`),"mobile tag label omits the duplicate hash");
+    await clickElement('.cw-recent button[aria-label="Toggle recent files"]',profile);
+    await waitFor(()=>ev('!!document.querySelector(".cw-recent-children .cw-recent-row[data-recent-id]")'),"mobile recent expanded");
+    await clickElement('.cw-recent button[aria-label="Toggle recent files"]',profile);
+    await waitFor(()=>ev('!document.querySelector(".cw-recent-children")'),"mobile recent collapsed");
     await waitFor(()=>ev('[...document.querySelectorAll(".cw-property-row")].some(x=>x.textContent.includes("cwverifyProperty"))'),"property key");
     await ev(`(()=>{const e=[...document.querySelectorAll(".cw-property-row")].find(x=>x.textContent.includes("cwverifyProperty"));e.querySelector(".cw-icon").click()})()`);
     await waitFor(()=>ev(`[...document.querySelectorAll("[data-nav-id]")].some(e=>e.dataset.navId==="property:cwverifyProperty\u0000child value")`),"property value");

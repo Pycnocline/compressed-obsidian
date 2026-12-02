@@ -6,6 +6,7 @@ const stores = new WeakMap<App, WorkspaceStore>();
 export const workspaceStore = (app:App) => stores.get(app);
 const unique = (ids:string[]) => [...new Set(ids)];
 export const RESOURCE_DRAG_TYPE="application/x-compressed-resource";
+export const TAG_DRAG_TYPE="application/x-compressed-tag";
 export const ROOT_SCOPE = "all";
 export const UNREFERENCED_SCOPE = "unreferenced";
 export const RECENT_SCOPE = "recent";
@@ -51,9 +52,10 @@ export class WorkspaceStore extends Component {
   enabled = true;
   layoutWidth=defaults.workspaceTwoColumnWidth;
   calendarPosition:EditorSettings["workspaceCalendarPosition"]=defaults.workspaceCalendarPosition;
+  tagDragEnabled=defaults.workspaceTagDragEnabled;
   setLayoutSettings(settings:EditorSettings){
-    if(this.layoutWidth!==settings.workspaceTwoColumnWidth||this.calendarPosition!==settings.workspaceCalendarPosition){
-      this.layoutWidth=settings.workspaceTwoColumnWidth;this.calendarPosition=settings.workspaceCalendarPosition;this.changed();
+    if(this.layoutWidth!==settings.workspaceTwoColumnWidth||this.calendarPosition!==settings.workspaceCalendarPosition||this.tagDragEnabled!==settings.workspaceTagDragEnabled){
+      this.layoutWidth=settings.workspaceTwoColumnWidth;this.calendarPosition=settings.workspaceCalendarPosition;this.tagDragEnabled=settings.workspaceTagDragEnabled;this.changed();
     }
   }
   readonly ready:Promise<void>;
@@ -432,7 +434,7 @@ export class WorkspaceStore extends Component {
       return all.filter(r=>ids.has(r.id));
     }
     if(scope===UNREFERENCED_SCOPE)return this.refReady?all.filter(r=>r.kind!=="note"&&!this.parents.get(r.id)?.size&&!r.derivedFrom?.length):[];
-    if(scope===RECENT_SCOPE){const ids=new Set(this.view(ROOT_SCOPE).recentIds);return all.filter(r=>ids.has(r.id));}
+    if(scope===RECENT_SCOPE)return this.recentResources();
     if(scope===SHORTCUT_SCOPE){const ids=new Set(this.view(ROOT_SCOPE).shortcutIds.filter(x=>x.startsWith("resource:")).map(x=>x.slice(9)));return all.filter(r=>ids.has(r.id));}
     if(scope===UNTAGGED_SCOPE)return all.filter(r=>r.kind==="note"&&!r.tags.length);
     if(scope===ARCHIVED_SCOPE)return [];
@@ -454,6 +456,11 @@ export class WorkspaceStore extends Component {
       if(c||view.mode==="tree")candidates=base.filter(r=>r.kind==="note"||explicit?.has(r.id)||![...(this.parents.get(r.id)||[])].some(id=>notes.has(id)));
     }
     return visibleResources(candidates,view);
+  }
+  recentResources():Resource[]{
+    // Opening history is already bounded and ordered newest first. Use
+    // resource IDs directly rather than scanning and sorting the vault.
+    return this.view(ROOT_SCOPE).recentIds.map(id=>this.resources.get(id)).filter((r):r is Resource=>!!r?.available);
   }
   tags():string[]{return unique(this.all.flatMap(r=>r.tags.flatMap(t=>{const parts=t.split("/");return parts.map((_,i)=>parts.slice(0,i+1).join("/"));}))).sort((a,b)=>a.localeCompare(b));}
   propertyValues(key:string):string[]{return unique(this.all.flatMap(r=>{const value=r.properties[key];return value===undefined||value===null?[]:(Array.isArray(value)?value:[value]).filter(x=>typeof x==="string"||typeof x==="number"||typeof x==="boolean").map(String);})).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));}
