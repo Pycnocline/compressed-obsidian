@@ -23,21 +23,6 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - name: Install Obsidian host test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 fonts-noto-cjk
-      - name: Download official Obsidian test host
-        env:
-          OBSIDIAN_VERSION: "1.15.1"
-        run: |
-          curl -fL --retry 3 "https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/obsidian-${OBSIDIAN_VERSION}.tar.gz" -o "$RUNNER_TEMP/obsidian.tar.gz"
-          tar -xzf "$RUNNER_TEMP/obsidian.tar.gz" -C "$RUNNER_TEMP"
-          echo "OBSIDIAN_TEST_EXECUTABLE=$RUNNER_TEMP/obsidian-${OBSIDIAN_VERSION}/obsidian" >> "$GITHUB_ENV"
-      - name: Test desktop, tablet and phone layouts in Obsidian
-        run: npm run test:host
-      - name: Test two independent Obsidian sync clients
-        run: npm run test:sync-host
       - uses: actions/upload-artifact@v4
         with:
           name: compressed-obsidian
@@ -47,9 +32,48 @@ jobs:
             dist/styles.css
           if-no-files-found: error
 
+  host-tests:
+    name: Obsidian host tests (${{ matrix.suite }})
+    needs: plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [test:host, test:sync-host]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: compressed-obsidian
+          path: dist
+      - name: Install Obsidian host test dependencies
+        timeout-minutes: 4
+        run: |
+          apt_options=(-o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 fonts-noto-cjk
+      - name: Download official Obsidian test host
+        timeout-minutes: 4
+        env:
+          OBSIDIAN_VERSION: "1.15.1"
+        run: |
+          curl -fL --connect-timeout 15 --max-time 180 --retry 2 "https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/obsidian-${OBSIDIAN_VERSION}.tar.gz" -o "$RUNNER_TEMP/obsidian.tar.gz"
+          tar -xzf "$RUNNER_TEMP/obsidian.tar.gz" -C "$RUNNER_TEMP"
+          echo "OBSIDIAN_TEST_EXECUTABLE=$RUNNER_TEMP/obsidian-${OBSIDIAN_VERSION}/obsidian" >> "$GITHUB_ENV"
+      - name: Run selected Obsidian suite
+        env:
+          TEST_SUITE: ${{ matrix.suite }}
+        run: npm run "$TEST_SUITE"
+
   release:
     if: github.ref_type == 'tag'
-    needs: plugin
+    needs: [plugin, host-tests]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
