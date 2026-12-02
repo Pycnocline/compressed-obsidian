@@ -20,6 +20,7 @@ export default class CompressedObsidian extends Plugin {
     registerInlinePanels(this);
     this.documentViews=this.addChild(new DocumentViews(this,this.app,this.editorSettings.documentViewsEnabled));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
+    this.workspaceController.store.setLayoutSettings(this.editorSettings);
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors));
     this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings)));
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
@@ -92,6 +93,7 @@ export default class CompressedObsidian extends Plugin {
   private async updateSettings(settings: EditorSettings): Promise<void> {
     this.editorSettings = settings;
     this.workspaceController?.setEnabled(settings.workspaceEnabled);
+    this.workspaceController?.store.setLayoutSettings(settings);
     this.documentViews?.setEnabled(settings.documentViewsEnabled);
     this.refreshEditors();
     const write = this.settingsWrite.then(async () => {
@@ -105,6 +107,7 @@ export default class CompressedObsidian extends Plugin {
       if (this.editorSettings === settings) {
         this.editorSettings = this.savedSettings;
         this.workspaceController?.setEnabled(this.savedSettings.workspaceEnabled);
+        this.workspaceController?.store.setLayoutSettings(this.savedSettings);
         this.documentViews?.setEnabled(this.savedSettings.documentViewsEnabled);
         this.refreshEditors();
       }

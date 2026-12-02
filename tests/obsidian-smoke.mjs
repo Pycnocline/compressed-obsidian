@@ -174,6 +174,7 @@ try {
     assert(m.page.left>=m.host.left-2&&m.page.right<=m.host.right+2&&m.page.top>=m.host.top-2&&m.page.bottom<=m.host.bottom+2,JSON.stringify(m));
     assert(m.page.top>=0&&m.page.bottom<=profile.height+2,JSON.stringify(m));
     assert(m.header.bottom<=m.content.top+1&&m.scrollWidth<=m.clientWidth+1,JSON.stringify(m));
+    if(!profile.mobile)assert(await ev('!!document.querySelector(".modal-container .cw-desktop-action-modal .cw-action-page")'),"desktop native modal");
     if(profile.mobile){
       assert(m.drawer.includes(where==="editor"?"mod-right":"mod-left"),JSON.stringify(m));
       assert(m.page.top>=40,"native safe area: "+JSON.stringify(m));
@@ -217,6 +218,8 @@ try {
     for(const {rect} of metrics.buttons)assert(Math.abs((rect.top+rect.bottom-metrics.r.top-metrics.r.bottom)/2)<=2&&rect.top>=metrics.r.top-1&&rect.bottom<=metrics.r.bottom+1,JSON.stringify(metrics));
     const icons=await ev(`(()=>{const t=document.querySelector(".compressed-toolbar"),r=t.getBoundingClientRect(),slot=t.parentElement;const center=e=>{const b=e.getBoundingClientRect();return(b.top+b.bottom)/2;};const svg=[...t.querySelectorAll("svg")].filter(e=>{const b=e.getBoundingClientRect();return b.width>0&&b.left>=r.left-1&&b.right<=r.right+1;});const h=slot.closest(".view-header");const side=[...h?.querySelectorAll(".view-header-left svg,.view-actions svg")||[]].filter(e=>e.getBoundingClientRect().width>0);const choice=t.querySelector(".compressed-choice-label");return {center:(r.top+r.bottom)/2,icons:svg.map(e=>({y:center(e),w:e.getBoundingClientRect().width})),side:side.map(center),choice:choice?center(choice):null,strip:r.toJSON(),dismiss:slot.querySelector(".compressed-dismiss-keyboard")?.getBoundingClientRect().toJSON(),app:document.querySelector(".app-container").getBoundingClientRect().toJSON()};})()`);
     assert(icons.icons.length>0&&icons.icons.every(x=>Math.abs(x.y-icons.center)<=1.1),"actual SVG centers "+JSON.stringify(icons));
+    const labelGeometry=await ev(`(()=>{const t=document.querySelector(".compressed-toolbar"),el=t.querySelector(".compressed-choice-label"),r=el.getBoundingClientRect(),b=t.getBoundingClientRect(),cs=getComputedStyle(el),ctx=document.createElement("canvas").getContext("2d");ctx.font=cs.font;const m=ctx.measureText(el.textContent);return {offset:((r.top+r.bottom)-(b.top+b.bottom))/2,paddingTop:parseFloat(cs.paddingTop),paddingBottom:parseFloat(cs.paddingBottom),font:cs.font,ascent:m.actualBoundingBoxAscent,descent:m.actualBoundingBoxDescent};})()`);
+    assert(Math.abs(labelGeometry.offset)<=1.1&&labelGeometry.paddingTop===2&&labelGeometry.paddingBottom===0,JSON.stringify(labelGeometry));
     if(profile.phone&&!keyboard)assert(icons.side.every(y=>Math.abs(y-icons.center)<=1.1),"native and custom glyph centers "+JSON.stringify(icons));
     if(keyboard){
       assert(icons.icons.every(i=>i.w<=21),"compact keyboard icons");
@@ -293,7 +296,7 @@ try {
     await ev(`(()=>{window.__cwShared=null;Object.defineProperty(navigator,"canShare",{configurable:true,value:data=>!!data.files?.length});Object.defineProperty(navigator,"share",{configurable:true,value:async data=>{window.__cwShared=await Promise.all(data.files.map(async f=>({name:f.name,type:f.type,bytes:Array.from(new Uint8Array(await f.arrayBuffer()))})));}});})()`);
     await command("export-note");
     await waitFor(() => ev('!!document.querySelector(".cw-export-panel select")'), "export page");
-    assert(await ev('!document.querySelector(".modal-container .cw-export-panel")'));
+    assert.equal(await ev('!!document.querySelector(".modal-container .cw-export-panel")'),await ev('!app.isMobile'),"desktop export uses native modal; mobile uses drawer");
     await ev(`(()=>{const panel=document.querySelector(".cw-export-panel");const select=panel.querySelector("select");select.value=${JSON.stringify(format)};select.dispatchEvent(new Event("change",{bubbles:true}));[...panel.querySelectorAll("button")].find(b=>b.textContent==="Prepare export").click();})()`);
     await waitFor(()=>ev('!!document.querySelector(".cw-export-files")'),"prepared "+format,30000);
     return sharePrepared();
@@ -349,6 +352,20 @@ try {
     await waitFor(()=>ev('app.workspace.getLeavesOfType("compressed-workspace").length>0 && app.workspace.getLeavesOfType("file-explorer").length===0'),"default replacement");
     await updateSettings({workspaceEnabled:false});
     await waitFor(()=>ev('app.workspace.getLeavesOfType("file-explorer").length>0 && app.workspace.getLeavesOfType("compressed-workspace").length===0'),"native explorer restored");
+  });
+  if(!process.env.WORKSPACE_ONLY)await step("Desktop hover uses unclipped tooltips and undo/redo match native navigation",async()=>{
+    await updateSettings({workspaceEnabled:false,mobileToolbarPosition:"header"});
+    await size(profiles[0]);await open("Short.md");await delay(250);
+    const compare=await ev(`(()=>{const toolbar=document.querySelector(".compressed-toolbar"),header=toolbar.closest(".view-header"),native=header.querySelector(".view-header-nav-buttons button[aria-label='Navigate forward']"),disabled=[...toolbar.querySelectorAll("button:disabled")].filter(e=>/^(Undo|Redo)/.test(e.getAttribute("aria-label")||""));const style=e=>({opacity:getComputedStyle(e).opacity,stroke:getComputedStyle(e.querySelector("svg")).stroke,color:getComputedStyle(e.querySelector("svg")).color});return {native:style(native),disabled:disabled.map(style)};})()`);
+    assert.equal(compare.disabled.length,2);for(const actual of compare.disabled)assert.deepEqual(actual,compare.native,"disabled icon styles");
+    for(const label of ["Bold","Insert image","Insert attachment"]){
+      const point=await ev(`(()=>{const b=[...document.querySelectorAll(".compressed-toolbar button")].find(e=>e.getAttribute("aria-label")===${JSON.stringify(label)});b.scrollIntoView({block:"nearest",inline:"nearest"});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+      await send("Input.dispatchMouseEvent",{type:"mouseMoved",...point});
+      await waitFor(()=>ev(`[...document.querySelectorAll(".compressed-toolbar-tooltip")].some(e=>e.textContent.includes(${JSON.stringify(label)})&&e.getBoundingClientRect().height>5)`),"body-level hover tooltip "+label);
+      const hover=await ev(`(()=>{const tooltip=[...document.querySelectorAll(".compressed-toolbar-tooltip")].find(e=>e.textContent.includes(${JSON.stringify(label)})),r=tooltip.getBoundingClientRect();const old=[...document.querySelectorAll('.compressed-editor-host .mdxeditor-popup-container [data-radix-popper-content-wrapper]:has(>[class*="_tooltipContent_"])')];return {visible:r.top>=0&&r.bottom<=innerHeight,old:old.map(e=>getComputedStyle(e).display),tooltip:r.toJSON()};})()`);
+      assert(hover.visible&&hover.old.every(d=>d==="none"),JSON.stringify(hover));
+      await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:5,y:5});await delay(250);
+    }
   });
   if(!process.env.WORKSPACE_ONLY) {
   for (const [index, profile] of profiles.entries()) {
@@ -655,6 +672,21 @@ try {
   };
   await updateSettings({workspaceEnabled:true});
   await waitFor(()=>ev('app.workspace.getLeavesOfType("compressed-workspace").length>0'),"workspace restored");
+  await step("Workspace settings expose and persist calendar and responsive threshold",async()=>{
+    await ev('(()=>{app.setting.open();app.setting.openTabById("compressed-obsidian");})()');
+    await waitFor(()=>ev('[...app.setting.tabContentContainer.querySelectorAll(".setting-item.mod-navigable")].some(e=>e.textContent.includes("Resource workspace"))'),"workspace settings entry");
+    await ev('[...app.setting.tabContentContainer.querySelectorAll(".setting-item.mod-navigable")].find(e=>e.textContent.includes("Resource workspace")).click()');
+    await waitFor(()=>ev('app.setting.tabContentContainer.textContent.includes("Two-column minimum width")'),"workspace width field");
+    assert(await ev('app.setting.tabContentContainer.textContent.includes("Calendar position")'));
+    const setWidth=async value=>ev(`(()=>{const field=[...app.setting.tabContentContainer.querySelectorAll(".setting-item")].find(e=>e.querySelector(".setting-item-name")?.textContent==="Two-column minimum width").querySelector("input");field.value=${JSON.stringify(String(value))};field.dispatchEvent(new Event("change",{bubbles:true}));return field.value;})()`);
+    const setCal=async value=>ev(`(()=>{const field=[...app.setting.tabContentContainer.querySelectorAll(".setting-item")].find(e=>e.querySelector(".setting-item-name")?.textContent==="Calendar position").querySelector("select");field.value=${JSON.stringify(value)};field.dispatchEvent(new Event("change",{bubbles:true}));})()`);
+    assert.equal(await setWidth(100), "570");
+    await setWidth(690);await waitFor(()=>ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceTwoColumnWidth===690'),"width saved");
+    await setCal("top");await waitFor(()=>ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceCalendarPosition==="top"'),"calendar saved");
+    await waitFor(async()=>{const raw=JSON.parse(await readFile(join(pluginDir,"data.json"),"utf8"));return raw.workspaceTwoColumnWidth===690&&raw.workspaceCalendarPosition==="top";},"settings saved to disk");
+    await setWidth(570);await setCal("bottom");await waitFor(()=>ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceTwoColumnWidth===570&&app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceCalendarPosition==="bottom"'),"default preferences restored");
+    await ev('app.setting.close()');
+  });
   const fixtures=[];
   for(const [i,profile] of profiles.entries()){
     if(i===0){
@@ -933,6 +965,58 @@ try {
     assert.equal(await readFile(join(vault,next.path),"utf8"),"workspace unique data 0");
   });
 
+  await step("Workspace layout settings, calendar position, shortcut hierarchy, tags and original tree",async()=>{
+    const f=fixtures[3],profile=profiles[3];await navTo(f.project);await delay(250);
+    assert.equal(await ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceCalendarPosition'),"bottom");
+    await updateSettings({workspaceTwoColumnWidth:360,workspaceCalendarPosition:"bottom"});
+    const rootWidth=await ev('document.querySelector(".cw-workspace").clientWidth');
+    // Width is the pane's measured width, not the device's nominal width.
+    await waitFor(()=>ev(`document.querySelector(".cw-workspace").classList.contains("cw-wide")===${rootWidth>=360}`),"two-column threshold applied");
+    await updateSettings({workspaceTwoColumnWidth:2000});await waitFor(()=>ev('!document.querySelector(".cw-workspace").classList.contains("cw-wide")'),"narrow override");
+    await navTo(f.project);await ev('document.querySelector(".cw-list-heading .cw-icon").click()');await delay(250);
+    await clickElement('.cw-pane-heading button[aria-label="Calendar"]',profile);
+    const calendarPosition=()=>ev(`(()=>{const cal=document.querySelector(".cw-calendar"),nav=document.querySelector(".cw-nav-scroll");return {position:cal.className,above:cal.getBoundingClientRect().bottom<=nav.getBoundingClientRect().top+1,below:cal.getBoundingClientRect().top>=nav.getBoundingClientRect().bottom-1,month:cal.querySelector(".cw-calendar-heading strong").textContent};})()`);
+    await waitFor(()=>ev('!!document.querySelector(".cw-calendar-bottom")'),"calendar shown");
+    const bottom=await calendarPosition();assert(bottom.below,JSON.stringify(bottom));
+    await clickElement('.cw-calendar button[aria-label="Next month"]',profile);const next=await waitFor(async()=>{const current=await calendarPosition();return current.month!==bottom.month&&current;},"next calendar month");
+    await updateSettings({workspaceCalendarPosition:"top"});
+    await waitFor(()=>ev('!!document.querySelector(".cw-calendar-top")'),"calendar at top");
+    const top=await calendarPosition();assert(top.above&&top.month===next.month,JSON.stringify(top));
+    await updateSettings({workspaceCalendarPosition:"bottom",workspaceTwoColumnWidth:570});
+    await waitFor(()=>ev('!!document.querySelector(".cw-calendar-bottom")&&!document.querySelector(".cw-workspace").classList.contains("cw-wide")'),"bottom calendar restored");
+    await clickElement('.cw-pane-heading button[aria-label="Calendar"]',profile);
+    await workspaceCall(`const id=${JSON.stringify(f.id)},cid="collection:"+${JSON.stringify(f.project)};for(const key of ["resource:"+id,cid])if(!store.view("all").shortcutIds.includes(key))store.toggleShortcut(key);await store.addTag(id,"cwverify/child/deep");await store.setProperty(store.fileFor(id),"cwverifyProperty","child value");await store.flush();return true;`);
+    await waitFor(()=>ev('document.querySelectorAll(".cw-shortcut-children .cw-shortcut-row").length>=2'),"shortcut children");
+    const geom=await ev(`(()=>{const head=document.querySelector(".cw-shortcuts-heading .cw-custom-icon").getBoundingClientRect(),children=[...document.querySelectorAll(".cw-shortcut-children .cw-custom-icon")].map(e=>e.getBoundingClientRect().left-head.left);return {children,heads:document.querySelectorAll('.cw-shortcuts-heading').length}})()`);
+    assert(geom.heads===1&&geom.children.every(d=>Math.abs(d-16)<=1),JSON.stringify(geom));
+    await clickElement('.cw-shortcuts-heading button[aria-label="Toggle shortcuts"]',profile);await waitFor(()=>ev('!document.querySelector(".cw-shortcut-children")'),"shortcuts collapsed");
+    await clickElement('.cw-shortcuts-heading button[aria-label="Toggle shortcuts"]',profile);await waitFor(()=>ev('!!document.querySelector(".cw-shortcut-children")'),"shortcuts expanded");
+    const id="resource:"+f.id,remove='.cw-shortcut-row[data-shortcut-id="'+id+'"] button[aria-label="Remove shortcut"]';
+    await clickElement(remove,profile);await waitFor(()=>workspaceCall(`return !store.view("all").shortcutIds.includes(${JSON.stringify(id)})&&store.collections.get(${JSON.stringify(f.project)}).members.includes(${JSON.stringify(f.id)});`),"shortcut removal preserves membership");
+    for(const key of ["tags","properties"]){
+      await ev(`(()=>{const h=document.querySelector('.cw-section[data-section="'+${JSON.stringify(key)}+'"]');if(h.getAttribute("aria-expanded")!=="true")h.click();})()`);
+    }
+    await waitFor(()=>ev(`!!document.querySelector('[data-nav-id="tag:#cwverify/child/deep"]')`),"nested tags");
+    await waitFor(()=>ev('[...document.querySelectorAll(".cw-property-row")].some(x=>x.textContent.includes("cwverifyProperty"))'),"property key");
+    await ev(`(()=>{const e=[...document.querySelectorAll(".cw-property-row")].find(x=>x.textContent.includes("cwverifyProperty"));e.querySelector(".cw-icon").click()})()`);
+    await waitFor(()=>ev(`[...document.querySelectorAll("[data-nav-id]")].some(e=>e.dataset.navId==="property:cwverifyProperty\u0000child value")`),"property value");
+    const indent=await ev(`(()=>{const x=e=>e.querySelector(".cw-custom-icon").getBoundingClientRect().left,find=id=>[...document.querySelectorAll("[data-nav-id]")].find(e=>e.dataset.navId===id);return {tags:[x(document.querySelector('[data-section=tags]')),x(find("tag:#cwverify")),x(find("tag:#cwverify/child")),x(find("tag:#cwverify/child/deep"))],props:[x(document.querySelector('[data-section=properties]')),x(find("property:cwverifyProperty")),x(find("property:cwverifyProperty\u0000child value"))]};})()`);
+    for(const positions of Object.values(indent))for(let j=1;j<positions.length;j++)assert(Math.abs(positions[j]-positions[j-1]-16)<=1,"parent-child indent "+JSON.stringify(indent));
+    await mkdir(join(vault,"Real tree","Child","Empty"),{recursive:true});await writeFile(join(vault,"Real tree","Child","Actual.md"),"# Actual\n");
+    await waitFor(()=>ev('!!app.vault.getFolderByPath("Real tree/Child/Empty")&&!!app.vault.getFileByPath("Real tree/Child/Actual.md")'),"physical folders exist");
+    await clickElement('[data-nav-id="physical:"]',profile);await waitFor(()=>ev('!!document.querySelector(".cw-physical-tree")'),"original directory tree");
+    assert(await ev(`!!document.querySelector('.cw-physical-row[data-path="Compressed Workspace"]')&&!!document.querySelector('.cw-physical-row[data-path="Real tree"]')`));
+    await clickElement('.cw-physical-row[data-path="Real tree"]',profile);
+    await waitFor(()=>ev(`!!document.querySelector('.cw-physical-row[data-path="Real tree/Child"]')`),"nested physical folder");
+    await clickElement('.cw-physical-row[data-path="Real tree/Child"]',profile);
+    await waitFor(()=>ev(`!!document.querySelector('.cw-physical-row[data-path="Real tree/Child/Actual.md"]')`),"nested physical file");
+    const real=await ev(`(()=>{const paths=["Real tree","Real tree/Child","Real tree/Child/Actual.md","Real tree/Child/Empty"];return paths.map(path=>{const e=[...document.querySelectorAll(".cw-physical-row")].find(e=>e.dataset.path===path);return {path,depth:Number(e.dataset.depth),x:e.querySelector(".cw-custom-icon").getBoundingClientRect().left,label:e.querySelector(".cw-nav-label").textContent};});})()`);
+    assert.deepEqual(real.map(r=>r.depth),[0,1,2,2]);assert.equal(real[2].label,"Actual.md");assert.equal(real[3].label,"Empty");
+    assert(Math.abs(real[1].x-real[0].x-16)<=1&&Math.abs(real[2].x-real[1].x-16)<=1);
+    await clickElement('.cw-physical-row[data-path="Real tree/Child/Actual.md"]',profile);
+    await waitFor(()=>ev('app.workspace.getActiveFile()?.path==="Real tree/Child/Actual.md"'),"open actual file");
+    await navTo(f.project);
+  });
   await step("Organization appearance, shortcuts and view preferences persist",async()=>{
     const f=fixtures[0];await navTo(f.project);
     await ev('[...document.querySelectorAll(".cw-list-heading button")].find(b=>b.getAttribute("aria-label")==="Folder options").click()');

@@ -4,6 +4,8 @@ import { formatDefaults, loadFormatSettings, numberInRange, parseCustomOptions, 
 export interface EditorSettings {
   enabled: boolean;
   workspaceEnabled: boolean;
+  workspaceTwoColumnWidth: number;
+  workspaceCalendarPosition: "top" | "bottom";
   documentViewsEnabled: boolean;
   replaceSourceMode: boolean;
   toolbar: boolean;
@@ -19,6 +21,8 @@ export interface EditorSettings {
 export const defaults: EditorSettings = {
   enabled: true,
   workspaceEnabled: true,
+  workspaceTwoColumnWidth: 570,
+  workspaceCalendarPosition: "bottom",
   documentViewsEnabled: true,
   replaceSourceMode: false,
   toolbar: true,
@@ -46,6 +50,8 @@ export function loadSettings(data: unknown): EditorSettings {
     }
     if (values.mobileToolbarPosition === "header" || values.mobileToolbarPosition === "keyboard") settings.mobileToolbarPosition = values.mobileToolbarPosition;
     if (typeof values.workspaceEnabled === "boolean") settings.workspaceEnabled = values.workspaceEnabled;
+    if(typeof values.workspaceTwoColumnWidth==="number"&&numberInRange(values.workspaceTwoColumnWidth,360,2000)&&Number.isInteger(values.workspaceTwoColumnWidth))settings.workspaceTwoColumnWidth=values.workspaceTwoColumnWidth;
+    if(values.workspaceCalendarPosition==="top"||values.workspaceCalendarPosition==="bottom")settings.workspaceCalendarPosition=values.workspaceCalendarPosition;
     settings.format = loadFormatSettings(values.format);
     if (typeof values.exportFolder === "string" && validExportFolder(values.exportFolder)) {
       settings.exportFolder = values.exportFolder.trim();
@@ -141,6 +147,22 @@ export class EditorSettingsTab extends PluginSettingTab {
       name:tr("Replace file explorer","替换文件管理器"),
       desc:tr("Use virtual folders and projects. Existing files keep their paths. New notes have stable IDs and imported attachments are deduplicated. Disabling restores the native explorer without deleting data.","使用虚拟文件夹和项目。已有文件保留路径；新笔记使用稳定 ID，新导入附件去重。关闭后恢复原生文件管理器，不删除数据。"),
       render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().workspaceEnabled).onChange(workspaceEnabled=>this.persist({...this.readSettings(),workspaceEnabled}))),
+    },{
+      name:tr("Two-column minimum width","双列布局最小宽度"),
+      desc:tr("Switch to two columns when the available workspace pane width reaches this value (360–2000 CSS px).","工作台实际可用宽度达到该值时切换为双列，单位为 CSS 像素（360–2000）。"),
+      render:setting=>setting.addText(t=>{
+        t.inputEl.type="number";t.inputEl.min="360";t.inputEl.max="2000";t.inputEl.step="1";
+        t.setValue(String(this.readSettings().workspaceTwoColumnWidth));
+        t.inputEl.addEventListener("change",()=>{
+          const value=t.inputEl.valueAsNumber;
+          if(Number.isInteger(value)&&numberInRange(value,360,2000))void this.persist({...this.readSettings(),workspaceTwoColumnWidth:value});
+          else t.setValue(String(this.readSettings().workspaceTwoColumnWidth));
+        });
+      }),
+    },{
+      name:tr("Calendar position","日历位置"),
+      desc:tr("Place the expandable calendar at the top or bottom of workspace navigation.","选择可展开日历在工作台导航的顶部或底部。"),
+      render:setting=>setting.addDropdown(d=>d.addOption("top",tr("Top","顶部")).addOption("bottom",tr("Bottom","底部")).setValue(this.readSettings().workspaceCalendarPosition).onChange(value=>this.persist({...this.readSettings(),workspaceCalendarPosition:value==="top"?"top":"bottom"}))),
     }]}];
   }
 
@@ -253,7 +275,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {
           setting.addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
             .onClick(async () => {
-              await this.persist({ ...defaults, workspaceEnabled: this.readSettings().workspaceEnabled, format: { ...formatDefaults } });
+              await this.persist({ ...defaults, workspaceEnabled: this.readSettings().workspaceEnabled, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, format: { ...formatDefaults } });
               this.refreshSettings();
             }));
         }),

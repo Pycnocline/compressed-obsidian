@@ -796,3 +796,19 @@
 body .cw-logical-title.cw-title-editing{overflow:visible;cursor:text;}
 body .cw-logical-title>.cw-title-input{appearance:none;-webkit-appearance:none;display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;height:auto;min-height:0;padding:0!important;margin:0!important;border:0!important;border-radius:0!important;outline:0!important;background:transparent!important;box-shadow:none!important;color:inherit;font:inherit;line-height:inherit;letter-spacing:inherit;text-align:inherit;}
 body .view-header-title.cw-title-editing{flex:1;min-width:0;}
+
+
+/* MDX tooltips render inside a clipped editor surface, but the toolbar
+   itself lives in the native header. Anchor a body-level, theme-aware tooltip to the toolbar instead. */
+.compressed-toolbar button > [class*="_tooltipTrigger_"],.compressed-toolbar button > [class*="_tooltipTrigger_"] *{pointer-events:none!important;}
+body .compressed-toolbar button:is(:disabled,[data-disabled]){
+  color:var(--icon-color)!important;opacity:.4!important;box-shadow:none!important;
+}
+body .compressed-toolbar button:is(:disabled,[data-disabled]) :is(.compressed-editor-icon,svg){color:inherit!important;}
+body .compressed-toolbar button{box-shadow:none!important;text-shadow:none!important;}
+body .compressed-toolbar .compressed-choice-label{
+  display:flex;align-items:center;align-self:center;line-height:1;
+  padding-block-start:2px;box-sizing:border-box;
+}
+
+.compressed-toolbar-tooltip{position:fixed;z-index:10000;pointer-events:none;max-width:calc(100vw - 12px);padding:5px 9px;border-radius:var(--radius-s,4px);background:var(--tooltip-background,var(--text-normal));color:var(--tooltip-color,var(--background-primary));font-family:var(--font-interface);font-size:var(--font-ui-smaller,12px);line-height:1.4;white-space:normal;overflow-wrap:anywhere;box-shadow:var(--shadow-s);box-sizing:border-box;}

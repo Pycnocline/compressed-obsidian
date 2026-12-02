@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { InlinePanel, InlinePicker } from "./inline-panel";
 import {
   BoldItalicUnderlineToggles, ButtonWithTooltip, CodeToggle,
@@ -372,6 +373,45 @@ interface RichEditorProps {
 }
 
 export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, toolbarLabelId, onChange, onError }: RichEditorProps) {
+  useEffect(()=>{
+    const doc=toolbarHost.ownerDocument,win=doc.defaultView;
+    if(!win)return;
+    let timer:number|undefined,anchor:HTMLElement|undefined,tooltip:HTMLElement|undefined;
+    const hide=()=>{
+      if(timer!==undefined)win.clearTimeout(timer);
+      timer=undefined;anchor=undefined;tooltip?.remove();tooltip=undefined;
+    };
+    const target=(event:Event)=>event.target instanceof Element?event.target.closest<HTMLElement>(".compressed-toolbar button[aria-label]"):null;
+    const show=(button:HTMLElement)=>{
+      if(!button.isConnected||!toolbarHost.contains(button)||button.matches(":disabled,[data-disabled]"))return;
+      const label=button.getAttribute("aria-label");if(!label)return;
+      tooltip=doc.createElement("div");tooltip.className="compressed-toolbar-tooltip";tooltip.textContent=label;
+      tooltip.setAttribute("aria-hidden","true");
+      // Append to the window body rather than the clipped editor viewport.
+      doc.body.append(tooltip);
+      const r=button.getBoundingClientRect(),t=tooltip.getBoundingClientRect(),vv=win.visualViewport;
+      const left=(vv?.offsetLeft??0)+6,right=Math.min(win.innerWidth,vv?vv.offsetLeft+vv.width:win.innerWidth)-6;
+      const top=(vv?.offsetTop??0)+6,bottom=Math.min(win.innerHeight,vv?vv.offsetTop+vv.height:win.innerHeight)-6;
+      const x=Math.max(left,Math.min((r.left+r.right-t.width)/2,right-t.width));
+      const y=r.bottom+t.height+8<=bottom?r.bottom+8:Math.max(top,r.top-t.height-8);
+      tooltip.style.left=x+"px";tooltip.style.top=y+"px";
+    };
+    const schedule=(button:HTMLElement)=>{
+      if(anchor===button)return;
+      hide();anchor=button;timer=win.setTimeout(()=>{timer=undefined;show(button);},350);
+    };
+    const over=(event:PointerEvent)=>{if(event.pointerType!=="mouse")return;const button=target(event);if(button)schedule(button);};
+    const out=(event:PointerEvent)=>{if(anchor&&!(event.relatedTarget instanceof Node&&anchor.contains(event.relatedTarget)))hide();};
+    const focus=(event:FocusEvent)=>{const button=target(event);if(button?.matches(":focus-visible"))schedule(button);};
+    toolbarHost.addEventListener("pointerover",over);
+    toolbarHost.addEventListener("pointerout",out);
+    toolbarHost.addEventListener("focusin",focus);
+    toolbarHost.addEventListener("focusout",hide);
+    toolbarHost.addEventListener("pointerdown",hide,true);
+    doc.addEventListener("scroll",hide,true);doc.addEventListener("keydown",hide,true);
+    win.addEventListener("resize",hide);win.visualViewport?.addEventListener("resize",hide);win.visualViewport?.addEventListener("scroll",hide);
+    return()=>{hide();toolbarHost.removeEventListener("pointerover",over);toolbarHost.removeEventListener("pointerout",out);toolbarHost.removeEventListener("focusin",focus);toolbarHost.removeEventListener("focusout",hide);toolbarHost.removeEventListener("pointerdown",hide,true);doc.removeEventListener("scroll",hide,true);doc.removeEventListener("keydown",hide,true);win.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("scroll",hide);};
+  },[toolbarHost]);
   const note = useMemo(() => ({ app, view, path }), [app, path, view]);
   const plugins = useMemo(() => {
     const openLink = (url: string) => {

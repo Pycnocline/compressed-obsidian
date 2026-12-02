@@ -1,4 +1,4 @@
-import { ItemView, Notice, setIcon, type WorkspaceMobileDrawer, type App, type Plugin, type WorkspaceLeaf } from "obsidian";
+import { ItemView, Modal, Notice, setIcon, type WorkspaceMobileDrawer, type App, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { tr } from "./settings";
 import { installSwipeBack } from "./swipe-back";
 
@@ -52,6 +52,7 @@ export class InlinePanel {
   private observer?:MutationObserver;
   private previous?:HTMLElement;
   private ownedLeaf?:WorkspaceLeaf;
+  private desktopModal?:Modal;
   private drawer?:WorkspaceMobileDrawer;
   private drawerEl?:HTMLElement;
   private wasCollapsed=false;
@@ -81,6 +82,16 @@ export class InlinePanel {
   private async openSurface(){
     const workspace=this.app.workspace;
     const right=workspace.rightSplit;
+    if(!isMobileDrawer(right)){
+      // Use the host's own focus trap, escape and backdrop handling on
+      // desktop. Keep the same action page content and editor selection.
+      const panel=this;
+      const modal=new class extends Modal {
+        onOpen(){this.modalEl.addClass("cw-desktop-action-modal");this.titleEl.hide();panel.mount(this.contentEl);}
+        onClose(){panel.desktopModal=undefined;panel.close();this.contentEl.empty();}
+      }(this.app);
+      this.desktopModal=modal;modal.shouldRestoreSelection=false;modal.open();return;
+    }
     if(this.surface==="editor"&&isMobileDrawer(right)){
       this.drawer=right;this.wasCollapsed=right.collapsed;
       workspace.iterateAllLeaves(leaf=>{
@@ -134,6 +145,7 @@ export class InlinePanel {
     this.observer?.disconnect();this.observer=undefined;this.swipeCleanup?.();this.swipeCleanup=undefined;
     this.modalEl.removeEventListener("keydown",this.key);this.modalEl.remove();
     this.host?.classList.remove("cw-has-action");
+    const modal=this.desktopModal;this.desktopModal=undefined;modal?.close();
     if(this.mounted){this.mounted=false;this.onClose();}
     const leaf=this.ownedLeaf,drawer=this.drawer;
     this.ownedLeaf=undefined;this.drawer=undefined;

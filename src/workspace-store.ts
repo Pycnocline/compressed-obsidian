@@ -1,6 +1,6 @@
 import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView } from "obsidian";
 import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type QueryRule, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
-import { tr } from "./settings";
+import { defaults, tr, type EditorSettings } from "./settings";
 
 const stores = new WeakMap<App, WorkspaceStore>();
 export const workspaceStore = (app:App) => stores.get(app);
@@ -48,6 +48,13 @@ export class WorkspaceStore extends Component {
   private recentIds:string[]=[];
   private activeScope = ROOT_SCOPE;
   enabled = true;
+  layoutWidth=defaults.workspaceTwoColumnWidth;
+  calendarPosition:EditorSettings["workspaceCalendarPosition"]=defaults.workspaceCalendarPosition;
+  setLayoutSettings(settings:EditorSettings){
+    if(this.layoutWidth!==settings.workspaceTwoColumnWidth||this.calendarPosition!==settings.workspaceCalendarPosition){
+      this.layoutWidth=settings.workspaceTwoColumnWidth;this.calendarPosition=settings.workspaceCalendarPosition;this.changed();
+    }
+  }
   readonly ready:Promise<void>;
 
   constructor(readonly app:App) {
@@ -91,6 +98,7 @@ export class WorkspaceStore extends Component {
     this.registerEvent(vault.on("create",file=>{
       if(file instanceof TFile&&!isMetadata(file.path)){this.indexFile(file);this.changed();}
       if(file instanceof TFile&&isMetadata(file.path))void this.reloadIndex();
+      if(file instanceof TFolder)this.changed();
     }));
     this.registerEvent(vault.on("modify",file=>{
       if(!(file instanceof TFile))return;
