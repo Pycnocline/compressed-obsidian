@@ -142,12 +142,15 @@ export class NoteEditor {
     return info instanceof MarkdownView ? info : undefined;
   }
 
-  applyCollaborativeEdit(previous: string, next: string): boolean {
+  applySyncedEdit(previous: string, next: string): boolean {
     const view = this.owner;
-    if (!view?.file || !this.collaborating(view.file.path) || view.getMode() !== "source" ||
+    if (!view?.file || this.collaborating(view.file.path) || view.getMode() !== "source" ||
       this.destroyed || this.cm.state.readOnly || this.cm.composing || this.cm.compositionStarted ||
-      this.host.classList.contains("compressed-editor-active") || this.cm.state.doc.toString() !== previous) return false;
+      (this.richActive && this.editorEngaged()) || this.cm.state.doc.toString() !== previous) return false;
     const changes = editorChanges(previous, next) ?? [textChange(previous, next)];
+    // Native CodeMirror maps its own selection through the patch. The idle
+    // rich editor remounts from the updated backing buffer; never remount it
+    // while a focused editor, nested editor or toolbar operation is active.
     this.cm.dispatch({ changes, annotations: Transaction.addToHistory.of(false) });
     return this.cm.state.doc.toString() === next;
   }

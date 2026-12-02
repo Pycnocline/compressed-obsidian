@@ -7,7 +7,7 @@ import {mergeNoteText} from "./sync-text.ts";
 import {RemoteChanged,WebDavRepository} from "./sync-remote.ts";
 export type Scope={config:boolean;plugins:boolean;profiles?:string[];profileData?:boolean};
 export type FileStamp={path:string;mtime:number;size:number;id?:string};
-export type Mutation={path:string;expected?:Entry;target?:Entry;data?:ArrayBuffer;indexBase?:ArrayBuffer;mergeIndex?:boolean;collaborate?:boolean};
+export type Mutation={path:string;expected?:Entry;target?:Entry;data?:ArrayBuffer;indexBase?:ArrayBuffer;mergeIndex?:boolean;collaborate?:boolean;refreshOpen?:boolean};
 export interface Source {
   /** Metadata only for ordinary vault files; enumeration of hidden config
    * is separate and strictly opt-in. No file contents are read here. */
@@ -411,7 +411,7 @@ export class SyncEngine {
         this.check();
         const mergeIndex=c.path===INDEX_KEY&&resolution?.path!==INDEX_KEY;
         const indexBase=mergeIndex?(mergeIndexBase??(c.local?await this.storage.get(c.local):undefined)):undefined;
-        if(await this.source.apply({path:c.path,expected:c.local,target:merged?.entry??c.remote,data,mergeIndex,indexBase,collaborate:collaborative(c.path)})){
+        if(await this.source.apply({path:c.path,expected:c.local,target:merged?.entry??c.remote,data,mergeIndex,indexBase,collaborate:collaborative(c.path),refreshOpen:true})){
           acknowledge(c.path,c.remote);this.mark(c.path);report.pulled++;if(merged)report.merged++;if(mergeIndex||merged)report.followup=true;if(report.pulled%16===0)await persistBase();
         }else report.deferred.push(c.path);
       }catch(e){report.errors.push(c.path+": "+String(e));}

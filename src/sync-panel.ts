@@ -353,6 +353,12 @@ export class SyncSettingsView {
     if(!this.live)return;
     const c=this.controller;this.status.empty();
     this.status.createEl("div",{text:c.message||tr("Idle","空闲")});
+    const mode=syncSchedule(c.settings);
+    this.status.createEl("div",{cls:"setting-item-description",text:tr("Saved sync mode: ","已生效的同步方式：")+(!c.settings.url?tr("Disabled","关闭"):mode==="live"?tr("Near real time","近实时"):mode==="scheduled"?tr("Scheduled","定时"):tr("Manual","手动"))});
+    if(c.settings.url&&mode==="live"){
+      this.status.createEl("div",{cls:"setting-item-description",text:tr("Last remote check: ","上次远端检查：")+(c.lastRemoteCheck?date(c.lastRemoteCheck):tr("Not checked yet","尚未检查"))});
+      this.status.createEl("div",{cls:"setting-item-description",text:tr("Last completed sync: ","上次完成同步：")+(c.lastCompletedSync?date(c.lastCompletedSync):tr("Not synchronized yet","尚未同步"))});
+    }
     if(this.unsaved)this.status.createEl("div",{cls:"setting-item-description",text:tr("Unsaved changes — save before running operations.","设置尚未保存，请保存后执行操作。")});
     if(c.total>0){const p=this.status.createEl("progress");p.max=c.total;p.value=c.done;this.status.createEl("small",{text:c.done+" / "+c.total});}
     if(c.error)this.status.createEl("p",{text:c.error,cls:"mod-warning"});
@@ -363,7 +369,7 @@ export class SyncSettingsView {
     const c=this.controller,r=c.report;if(!this.reportEl||this.renderedReport===r&&this.renderedBusy===c.busy&&this.renderedUnsaved===this.unsaved)return;this.renderedReport=r;this.renderedBusy=c.busy;this.renderedUnsaved=this.unsaved;this.reportEl.empty();if(!r)return;
     this.reportEl.createEl("p",{text:tr("Pushed / received / conflicts / deferred / errors: ","上传 / 接收 / 冲突 / 延后 / 错误：")+[r.pushed,r.pulled,r.conflicts.length,r.deferred.length,r.errors.length].join(" / ")});
     if(r.merged)this.reportEl.createEl("p",{text:tr("Automatically merged: ","自动合并：")+r.merged});
-    if(r.deferred.length)this.reportEl.createEl("p",{text:tr("Close these files or finish editing, then sync again: ","请关闭以下文件或完成编辑后再同步：")+r.deferred.join(", ")});
+    if(r.deferred.length)this.reportEl.createEl("p",{text:(syncSchedule(c.settings)==="live"?tr("Pending remote changes (automatically retried after editing ends or files close): ","待接收的远端修改（结束编辑或关闭文件后自动重试）："):tr("Finish editing or close these files, then sync again: ","请结束编辑或关闭以下文件后再同步："))+r.deferred.join(", ")});
     for(const e of r.errors.slice(0,30))this.reportEl.createEl("p",{text:e});
     for(const conflict of r.conflicts.slice(0,100)){
       const row=new Setting(this.reportEl).setName(conflict.path).setDesc(tr("Local: ","本地：")+(conflict.local?.hash.slice(0,12)??tr("deleted","已删除"))+tr(" • Remote: "," · 远端：")+(conflict.remote?.hash.slice(0,12)??tr("deleted","已删除"))+(conflict.reason?" · "+conflict.reason:""));

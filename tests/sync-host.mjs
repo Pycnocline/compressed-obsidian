@@ -20,7 +20,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true){
   const vault=join(root,name,"vault"),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid),debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -139,9 +139,28 @@ try{
     await settings(a,{profilePlugins:[],profileData:false});await settings(b,{profilePlugins:[],profileData:false});
   });
   await step("Automatic near-real-time transfer and idle remote polling in two real hosts",async()=>{
+    if(process.env.LIVE_ONLY==="1"){assertClean(await sync(a));assertClean(await sync(b));}
+
     for(const host of [a,b]){
       await host.ev(expression("const s="+controller+".source;window.__full=0;window.__delta=0;const all=s.list.bind(s),delta=s.listChanges.bind(s);s.list=(...x)=>{window.__full++;return all(...x)};s.listChanges=(...x)=>{window.__delta++;return delta(...x)}"));
-      await settings(host,{autoSync:true,liveSync:true,pollSeconds:2,syncMinutes:60});
+      await settings(host,{autoSync:false,liveSync:false,pollSeconds:2,syncMinutes:60});
+      // Change and save the actual settings page. Selecting a mode alone
+      // must never be mistaken for a persisted automatic-sync setting.
+      await host.ev(expression("app.setting.open();await app.setting.openTabById('compressed-obsidian')"));
+      const entry="[...app.setting.tabContentContainer.querySelectorAll('.setting-item.mod-navigable')].find(e=>['Sync and backup','同步与备份'].includes(e.querySelector('.setting-item-name')?.textContent))";
+      await wait(()=>host.ev("!!("+entry+")"),"sync settings navigation entry");
+      await host.ev("("+entry+").click()");
+      await wait(()=>host.ev("!!app.setting.tabContentContainer.querySelector('.compressed-sync-settings')"),"sync settings page",6000).catch(async e=>{
+        console.log("settings diagnostic",host===a?"desktop":"phone",await host.ev("JSON.stringify({active:app.setting.activeTab?.id,content:app.setting.tabContentContainer?.innerText?.slice(0,2500),pages:[...app.setting.tabContentContainer.querySelectorAll('.setting-page')].map(p=>p.innerText?.slice(0,500)),modals:[...app.setting.tabContentContainer.querySelectorAll('.modal')].map(p=>p.innerText?.slice(0,500))})"));
+        throw e;
+      });
+      await wait(()=>host.ev("!"+controller+".busy"),"sync settings idle");
+      await host.ev("(()=>{const row=[...app.setting.tabContentContainer.querySelectorAll('.compressed-sync-settings .setting-item')].find(e=>['When to sync','同步时机'].includes(e.querySelector('.setting-item-name')?.textContent));const select=row?.querySelector('select');if(!select)throw Error('sync mode selector missing');select.value='live';select.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+      assert.equal(await host.ev(controller+".settings.autoSync"),false,"editing draft must not silently activate auto sync");
+      await host.ev("(()=>{const button=[...app.setting.tabContentContainer.querySelectorAll('.compressed-sync-configuration button')].find(b=>['Save','保存'].includes(b.textContent.trim()));if(!button||button.disabled)throw Error('save button unavailable');button.click();return true})()");
+      await wait(()=>host.ev(controller+".settings.autoSync&&"+controller+".settings.liveSync&&!app.setting.tabContentContainer.querySelector('.compressed-sync-configuration')?.inert&&!"+controller+".busy"),"saved near-real-time settings");
+      await wait(()=>host.ev("app.setting.tabContentContainer.querySelector('.compressed-sync-status')?.textContent.match(/Saved sync mode: Near real time|已生效的同步方式：近实时/)"),"visible saved sync mode");
+      await host.ev("app.setting.close()");
     }
     await wait(()=>Promise.all([a.ev("window.__full>0&&!"+controller+".busy"),b.ev("window.__full>0&&!"+controller+".busy")]).then(x=>x.every(Boolean)),"initial scheduled scans",45000);
     await sleep(2500);
@@ -152,6 +171,34 @@ try{
     await modify(a,"Start.md","automatic live change\n");
     await wait(async()=>await disk(b,"Start.md")==="automatic live change\n","automatic propagation",30000);
     assert.equal(await b.ev("window.__full"),before.full);assert(await b.ev("window.__delta")>before.delta);
+    const note="Start.md",rich='document.querySelector(".workspace-leaf.mod-active .compressed-note-content")';
+    const open=async mode=>{
+      await b.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath('Start.md'),{state:{mode:"+JSON.stringify(mode)+",source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});document.activeElement?.blur()"));
+    };
+    await open("source");
+    await wait(()=>b.ev("!!("+rich+")"),"opened rich editor ready");
+    await b.ev("document.activeElement?.blur()");
+    assert.equal(await b.ev(controller+".source.noteViews('Start.md').unknown"),false,"native sidebars must not fence open notes");
+    await modify(a,note,"automatic open rich refresh\n");
+    await wait(async()=> (await disk(b,note)).includes("automatic open rich refresh")&&await b.ev("("+rich+")?.textContent.includes('automatic open rich refresh')"),"open rich note receives remote edit without closing",20000).catch(async e=>{
+      console.log("open note diagnostic",await b.ev("JSON.stringify({report:"+controller+".report,focus:document.activeElement?.outerHTML?.slice(0,180),view:[...app.workspace.getLeavesOfType('markdown')].map(l=>({file:l.view.file?.path,mode:l.view.getMode(),state:l.getViewState()})),views:"+controller+".source.noteViews(\"Start.md\").unknown,leaves:(()=>{const r=[];app.workspace.iterateAllLeaves(l=>{if(l.getViewState()?.state?.file===\"Start.md\")r.push({type:l.view.getViewType(),deferred:l.isDeferred,file:l.view.file?.path})});return r})(),checked:"+controller+".lastRemoteCheck,doc:app.workspace.activeLeaf?.view?.editor?.getValue(),rich:("+rich+")?.textContent,editors:[..."+appPlugin+".editors].map(n=>({file:n.owner?.file?.path,rich:n.richActive,engaged:n.editorEngaged(),composing:n.cm.composing,compositionStarted:n.cm.compositionStarted,readOnly:n.cm.state.readOnly,doc:n.cm.state.doc.toString()}))})"));
+      throw e;
+    });
+    assert(await b.ev("app.workspace.getActiveFile()?.path==='Start.md'"));
+    await b.ev("("+rich+").focus()");
+    await wait(()=>b.ev("("+rich+").contains(document.activeElement)"),"editor focused");
+    await modify(a,note,"protected while editing\n");
+    await wait(()=>b.ev(controller+".report?.deferred.includes('vault/Start.md')"),"focused rich editor defers incoming content",20000);
+    assert((await disk(b,note)).includes("automatic open rich refresh"));
+    await b.ev("document.activeElement?.blur()");
+    await wait(async()=> (await disk(b,note)).includes("protected while editing")&&await b.ev("("+rich+")?.textContent.includes('protected while editing')"),"deferred note automatically refreshes on blur",20000);
+    await open("preview");
+    await wait(()=>b.ev("app.workspace.activeLeaf.view.getMode()==='preview'"),"native reading view ready");
+    await modify(a,note,"automatic reading view refresh\n");
+    await wait(async()=> (await disk(b,note)).includes("automatic reading view refresh")&&await b.ev("document.querySelector('.workspace-leaf.mod-active .markdown-preview-view')?.textContent.includes('automatic reading view refresh')"),"open reading view refresh",20000);
+    await close(b,note);
+    console.log("PASS open rich note refresh, focused edit protection, blur retry and reading view refresh");
+
   });
   await step("Rich-text CRDT collaboration converges concurrent character edits, formatting and presence",async()=>{
     const file="Start.md",base="alpha center omega 😀\n";

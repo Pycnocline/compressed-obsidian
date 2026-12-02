@@ -73,11 +73,13 @@ export class SyncController extends Component{
   done=0;total=0;
   report?:SyncReport;
   error="";
+  lastRemoteCheck=0;
+  lastCompletedSync=0;
   constructor(private app:App,initial:SyncConfig,workspace:()=>WorkspaceStore|undefined,editor:(view:MarkdownView)=>NoteEditor|undefined){
     super();this.config={...initial};
     const check=()=>{if(this.disposed||this.cancelled)throw Error("Job cancelled");};
     this.source=new ObsidianSyncSource(app,workspace,check,()=>({ids:this.config.profilePlugins,data:this.config.profileData}),
-      (view,previous,next)=>this.isCollaborating(view.file?.path??"")&&!!editor(view)?.applyCollaborativeEdit(previous,next),()=>limitBytes(this.config.maxFileMiB));
+      (view,previous,next)=>!this.isCollaborating(view.file?.path??"")&&!!editor(view)?.applySyncedEdit(previous,next),()=>limitBytes(this.config.maxFileMiB));
     // No file reads, hashing, directory creation, network or checkpoint load
     // in construction or onload. The feature is opt-in and lazy.
     this.engine=new SyncEngine(this.source,new SnapshotRepository(app.vault.adapter,app.vault.configDir+"/plugins/compressed-obsidian/sync-store"),(message,done=0,total=0)=>{this.message=message;this.done=done;this.total=total;this.emit();},check,()=>this.config);
@@ -168,6 +170,10 @@ export class SyncController extends Component{
     }));
     this.registerEvent(this.app.workspace.on("layout-change",()=>{if(this.report?.deferred.length)this.queueChange();}));
     this.registerEvent(this.app.workspace.on("file-open",()=>{if(this.report?.deferred.length)this.queueChange();}));
+    this.registerDomEvent(document,"focusout",()=>{if(this.report?.deferred.length)this.queueChange();});
+    this.registerDomEvent(document,"visibilitychange",()=>{
+      if(document.visibilityState==="visible"&&this.liveSync){this.nextPoll=Math.max(this.graceUntil,Date.now(),this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);this.reschedule();}
+    });
     this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);void this.startPeerHosts();});
   }
   onunload(){this.disposed=true;this.cancelled=true;if(this.timer!==undefined)clearTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();}
@@ -175,7 +181,7 @@ export class SyncController extends Component{
     const changed=JSON.stringify(config)!==JSON.stringify(this.config);
     if(!changed)return;
     const old=this.config;this.config={...config};
-    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region||old.s3AddressStyle!==config.s3AddressStyle||old.p2pTopology!==config.p2pTopology||old.p2pRole!==config.p2pRole||old.p2pStun!==config.p2pStun||old.p2pRelayOnly!==config.p2pRelayOnly){this.closePeer("sync");this.remotes.delete("sync");this.report=undefined;}
+    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region||old.s3AddressStyle!==config.s3AddressStyle||old.p2pTopology!==config.p2pTopology||old.p2pRole!==config.p2pRole||old.p2pStun!==config.p2pStun||old.p2pRelayOnly!==config.p2pRelayOnly){this.closePeer("sync");this.remotes.delete("sync");this.report=undefined;this.lastRemoteCheck=0;this.lastCompletedSync=0;}
     if(old.backupUrl!==config.backupUrl||old.backupUsername!==config.backupUsername||old.allowHttp!==config.allowHttp||old.backupBackend!==config.backupBackend||old.backupS3Region!==config.backupS3Region||old.backupS3AddressStyle!==config.backupS3AddressStyle||old.backupP2pTopology!==config.backupP2pTopology||old.backupP2pRole!==config.backupP2pRole||old.backupP2pStun!==config.backupP2pStun||old.backupP2pRelayOnly!==config.backupP2pRelayOnly){this.closePeer("backup");this.remotes.delete("backup");}
     if(old.collaborationMode!==config.collaborationMode||old.collaborationUrl!==config.collaborationUrl||old.collaborationUsername!==config.collaborationUsername||old.collaborationName!==config.collaborationName||old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp){
       for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();
@@ -242,7 +248,10 @@ export class SyncController extends Component{
         let remoteChanged=false;
         if(this.liveSync&&now>=this.nextPoll){
           this.nextPoll=now+this.config.pollSeconds*1000;
-          if(!due&&!local&&!retry&&!this.busy)remoteChanged=await (await this.remote()).changed();
+          if(!due&&!local&&!retry&&!this.busy){
+            remoteChanged=await (await this.remote()).changed();
+            this.lastRemoteCheck=Date.now();this.emit();
+          }
         }
         if(!this.disposed&&!this.busy&&this.config.autoSync&&this.config.url&&(due||local||retry||remoteChanged)){
           this.nextSync=now+interval;
@@ -503,7 +512,7 @@ export class SyncController extends Component{
           await remote.garbageCollect(config.remoteHistoryKeep,()=>this.checkCancelled());
         }catch(error){if(!(error instanceof RemoteChanged))report.errors.push(tr("Remote cleanup failed: ","远端清理失败：")+String(error));}
       }
-      this.report=report;return report;
+      this.lastRemoteCheck=Date.now();this.lastCompletedSync=this.lastRemoteCheck;this.report=report;return report;
     });
   }
   async garbageCollect(){

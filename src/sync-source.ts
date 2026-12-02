@@ -8,6 +8,9 @@ import {PluginProfiles} from "./sync-plugins";
 import {pluginKey} from "./sync-plugin-model";
 import type {WorkspaceStore} from "./workspace-store";
 const yieldNow=()=>new Promise<void>(r=>setTimeout(r,0));
+// Native auxiliary panels track the active file in their view state but
+// never own an editable Markdown buffer. They must not fence file updates.
+const passiveViews=new Set(["backlink","outgoing-link","outline"]);
 /** Native vault events and writes, not filesystem Node APIs: works on mobile. */
 export class ObsidianSyncSource implements Source{
   readonly profiles:PluginProfiles;
@@ -91,7 +94,7 @@ export class ObsidianSyncSource implements Source{
   }
   private open(path:string){
     let found=false;
-    this.app.workspace.iterateAllLeaves(leaf=>{const state=leaf.getViewState()?.state;if(state?.file===path)found=true;});
+    this.app.workspace.iterateAllLeaves(leaf=>{const state=leaf.getViewState()?.state;if(state?.file===path&&!passiveViews.has(leaf.view.getViewType()))found=true;});
     return found;
   }
   private async ensureFolder(path:string,config:boolean){
@@ -129,6 +132,15 @@ export class ObsidianSyncSource implements Source{
     }
     return true;
   }
+  private noteViews(path:string){
+    const views:MarkdownView[]=[];let unknown=false;
+    this.app.workspace.iterateAllLeaves(leaf=>{
+      if(leaf.getViewState()?.state?.file!==path||leaf.isDeferred||passiveViews.has(leaf.view.getViewType()))return;
+      if(leaf.view instanceof MarkdownView&&leaf.view.file?.path===path)views.push(leaf.view);
+      else unknown=true;
+    });
+    return {views,unknown};
+  }
   private async applyOpenNote(path:string,key:string,expected:Entry,target:Entry,data:ArrayBuffer){
     const file=this.app.vault.getFileByPath(path);
     if(!file||file.extension.toLowerCase()!=="md")return false;
@@ -138,9 +150,26 @@ export class ObsidianSyncSource implements Source{
     const normalize=(text:string)=>text.replace(/\r\n?/g,"\n");
     const previous=normalize(decodeText(current.bytes)),incoming=decodeText(data),next=normalize(incoming);
     if(next.includes("\0")||previous.includes("\0"))return false;
-    const open=this.app.workspace.getLeavesOfType("markdown").filter(leaf=>leaf.view instanceof MarkdownView&&leaf.view.file===file&&leaf.view.getMode()==="source");
+    const currentViews=this.noteViews(path);
+    if(currentViews.unknown)return false;
+    const open=currentViews.views.filter(view=>view.getMode()==="source");
+    if(open.length===0){
+      // Reading mode may be displayed in multiple panes. A native process
+      // notification refreshes those views, with a final CAS against disk.
+      // If an editable pane appears before the write, defer instead.
+      let applied=false;
+      const oldText=decodeText(current.bytes);
+      await this.app.vault.process(file,raw=>{
+        this.check();
+        const latest=this.noteViews(path);
+        if(raw!==oldText||latest.unknown||latest.views.some(view=>view.getMode()!=="preview"))return raw;
+        applied=true;return incoming;
+      });
+      if(!applied)return false;
+      return await sha256((await this.read(key)).bytes)===target.hash;
+    }
     if(open.length!==1)return false;
-    const view=open[0]!.view as MarkdownView;
+    const view=open[0]!;
     this.check();
     if(!this.editOpen(view,previous,next))return false;
     // The editor has integrated the patch synchronously. If the user keeps
@@ -165,7 +194,7 @@ export class ObsidianSyncSource implements Source{
     if(target&&(!data||target.path!==key||target.size!==data.byteLength||await sha256(data)!==target.hash))throw Error("Incoming file verification failed");
     if(!target&&key===INDEX_KEY)throw Error("Cannot delete the workspace index by sync");
     if(!config&&this.open(path)){
-      if(change.collaborate&&target&&expected&&data&&Math.max(target.size,expected.size)<=1024*1024)
+      if(change.refreshOpen&&target&&expected&&data&&key!==INDEX_KEY&&Math.max(target.size,expected.size)<=1024*1024)
         return this.applyOpenNote(path,key,expected,target,data);
       return false;
     }
