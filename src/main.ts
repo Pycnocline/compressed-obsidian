@@ -5,6 +5,7 @@ import { formatMarkdownSpacing } from "./spacing";
 import { WorkspaceController } from "./workspace-controller";
 import { ROOT_SCOPE } from "./workspace-store";
 import { DocumentViews } from "./document-view";
+import ObsidianLinkService from "./link/main";
 import { registerInlinePanels } from "./inline-panel";
 
 export default class CompressedObsidian extends Plugin {
@@ -14,6 +15,7 @@ export default class CompressedObsidian extends Plugin {
   private settingsWrite = Promise.resolve();
   private workspaceController: WorkspaceController | undefined;
   private documentViews: DocumentViews | undefined;
+  private linkService?:ObsidianLinkService;
 
   async onload(): Promise<void> {
     this.editorSettings = this.savedSettings = loadSettings(await this.loadData());
@@ -21,6 +23,7 @@ export default class CompressedObsidian extends Plugin {
     this.documentViews=this.addChild(new DocumentViews(this,this.app,this.editorSettings.documentViewsEnabled));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.workspaceController.store.setLayoutSettings(this.editorSettings);
+    this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors));
     this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings)));
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
@@ -95,6 +98,7 @@ export default class CompressedObsidian extends Plugin {
     this.workspaceController?.setEnabled(settings.workspaceEnabled);
     this.workspaceController?.store.setLayoutSettings(settings);
     this.documentViews?.setEnabled(settings.documentViewsEnabled);
+    this.linkService?.setHideLinkExtension(settings.hideLinkExtension);
     this.refreshEditors();
     const write = this.settingsWrite.then(async () => {
       await this.saveData(settings);
@@ -109,6 +113,7 @@ export default class CompressedObsidian extends Plugin {
         this.workspaceController?.setEnabled(this.savedSettings.workspaceEnabled);
         this.workspaceController?.store.setLayoutSettings(this.savedSettings);
         this.documentViews?.setEnabled(this.savedSettings.documentViewsEnabled);
+        this.linkService?.setHideLinkExtension(this.savedSettings.hideLinkExtension);
         this.refreshEditors();
       }
       throw error;

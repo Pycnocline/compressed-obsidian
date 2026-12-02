@@ -74,6 +74,8 @@ try {
   await writeFile(join(vault,"preview.txt"),"Generic attachment");
   for(let i=0;i<profiles.length;i++){
     await writeFile(join(vault,"Blocks-"+i+".md"),Array.from({length:20},(_,j)=>"Paragraph "+j).join("\n\n")+"\n\nTable marker\n\nCode marker\n\nLast marker\n");
+    await writeFile(join(vault,"Gesture-"+i+".png"),image);
+    await writeFile(join(vault,"Gesture-"+i+".md"),"Before marker\n\n![[Gesture-"+i+".png|80]]\n\nMiddle marker\n\n![Original|80](Gesture-"+i+".png)\n\nAfter marker\n");
     await writeFile(join(vault,"Pictures-"+i+".md"),"![[image.png]]\n\n![Original](image.png)\n");
     await writeFile(join(vault,"Preview-"+i+".md"),"![[preview.webm]]\n\n![Audio](preview.wav)\n\n![[preview.pdf]]\n\n![[Target]]\n\n![[preview.canvas]]\n\n![[preview.base]]\n\n![[preview.txt]]\n");
   }
@@ -682,6 +684,88 @@ try {
       await waitFor(()=>ev('document.querySelectorAll(".markdown-preview-view img").length>=2 && [...document.querySelectorAll(".markdown-preview-view img")].every(i=>i.getAttribute("width")==="120"&&i.getAttribute("height")==="70")'),"native image attributes preserved");
       await assertMode("source",false,true);
     });
+    await step(profile.name+" image resize handles, move and automatic names",async()=>{
+      await updateSettings({autoImageNameFromRemark:true});
+      await open("Gesture-"+index+".md");
+      const wiki=".compressed-wiki-image",normal='[data-editor-block-type="image"]';
+      const root=".compressed-note-content";
+      const getPoint=async selector=>ev(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error("missing "+${JSON.stringify(selector)});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+      const pick=async selector=>{
+        await ev(`document.querySelector(${JSON.stringify(selector+" img")}).scrollIntoView({block:"center"})`);
+        await delay(150);const p=await getPoint(selector+" img");
+        if(profile.mobile){
+          await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[p]});
+          await delay(570);await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+        }else await send("Input.dispatchMouseEvent",{type:"mouseMoved",...p});
+        await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(selector+" .compressed-image-resize-overlay:not([hidden])")})`),"selected image has visible resize handles");
+        assert(await ev('!document.querySelector(".compressed-image-viewer-modal")'),"selection must not open image viewer");
+      };
+      const drag=async(a,b,hold=false,modifiers=0)=>{
+        if(profile.mobile){
+          await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[a]});
+          if(hold)await delay(570);
+          for(let i=1;i<=5;i++)await send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:a.x+(b.x-a.x)*i/5,y:a.y+(b.y-a.y)*i/5}]});
+          await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+        }else{
+          await send("Input.dispatchMouseEvent",{type:"mouseMoved",...a});
+          await send("Input.dispatchMouseEvent",{type:"mousePressed",...a,button:"left",buttons:1,clickCount:1,modifiers});
+          for(let i=1;i<=5;i++)await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:a.x+(b.x-a.x)*i/5,y:a.y+(b.y-a.y)*i/5,button:"left",buttons:1,modifiers});
+          await send("Input.dispatchMouseEvent",{type:"mouseReleased",...b,button:"left",buttons:0,clickCount:1,modifiers});
+        }
+      };
+      await waitFor(()=>ev('document.querySelectorAll(".compressed-image-resize-overlay").length===2'),"gesture overlays installed");
+      for(const selector of [wiki,normal]){
+        await pick(selector);
+        const handle=selector+' .compressed-image-resize-handle[data-corner="se"]';
+        const p=await getPoint(handle);
+        await drag(p,{x:p.x+28,y:p.y+28});
+        await waitFor(()=>ev(`Math.abs(document.querySelector(${JSON.stringify(selector+" img")}).getBoundingClientRect().width-108)<=2`),"locked image width");
+        const dims=await ev(`(()=>{const r=document.querySelector(${JSON.stringify(selector+" img")}).getBoundingClientRect();return [r.width,r.height]})()`);
+        assert(Math.abs(dims[0]-dims[1])<=2,JSON.stringify(dims));
+        await waitFor(async()=>(await value()).includes(selector===wiki?"|108]]":"Original|108"),"locked width saved in Markdown");
+        // New image DOM may have been produced by MarkdownRenderer.
+        await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(selector+" .compressed-image-resize-overlay:not([hidden])")})`),"handles retained after resize");
+        await clickElement(selector+" .compressed-image-ratio-toggle",profile);
+        assert(await ev(`document.querySelector(${JSON.stringify(selector+" .compressed-image-ratio-toggle")}).getAttribute("aria-pressed")==="false"`));
+        const q=await getPoint(handle);
+        await drag(q,{x:q.x+24,y:q.y+9});
+        await waitFor(async()=>(await value()).includes(selector===wiki?"|132x117]]":"Original|132x117"),"free dimensions saved");
+        const next=await ev(`(()=>{const r=document.querySelector(${JSON.stringify(selector+" img")}).getBoundingClientRect();return [r.width,r.height]})()`);
+        assert(Math.abs(next[0]-132)<=2&&Math.abs(next[1]-117)<=2,JSON.stringify(next));
+      }
+      const editRemark=async(selector,remark)=>{
+        await clickElement(selector+" .compressed-image-edit",profile);
+        await waitFor(()=>ev('!!document.querySelector(".compressed-image-properties")'),"image properties");
+        await ev(`(()=>{const panel=document.querySelector(".compressed-image-properties"),input=[...panel.querySelectorAll("input")].at(-1);input.value=${JSON.stringify(remark)};input.dispatchEvent(new Event("input",{bubbles:true}));[...panel.querySelectorAll("button")].find(b=>b.textContent==="Apply").click();})()`);
+        await waitFor(async()=>(await value()).includes(remark),"remark saved");
+      };
+      const resourceName=()=>ev(`app.plugins.plugins["compressed-obsidian"].workspaceController.store.resourceAt("Gesture-"+${index}+".png")?.title`);
+      await editRemark(wiki,"Gesture name "+index);
+      await waitFor(async()=>await resourceName()==="Gesture name "+index,"image display name follows remark");
+      assert(await ev(`!!app.vault.getFileByPath("Gesture-"+${index}+".png")`),"physical path unchanged");
+      await updateSettings({autoImageNameFromRemark:false});
+      await editRemark(normal,"Independent remark "+index);
+      await delay(250);assert.equal(await resourceName(),"Gesture name "+index,"disabled auto naming");
+      await updateSettings({autoImageNameFromRemark:true});
+      const before=await value(),target=async marker=>ev(`(()=>{const e=[...document.querySelectorAll(".compressed-note-content p")].find(x=>x.textContent===${JSON.stringify(marker)});e.scrollIntoView({block:"center"});const r=e.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(e);const text=range.getBoundingClientRect();return {x:text.right-2,y:text.y+text.height/2};})()`);
+      // Moving one existing node to a different text location preserves the
+      // other embed and source bytes instead of reimporting the dragged image.
+      const destination=await target("After marker"),from=await getPoint(wiki+" img");
+      await drag(from,destination,true);
+      const moved=await waitFor(async()=>{const v=await value();return v.indexOf("![[Gesture-"+index+".png")>v.indexOf("After mark")&&v;},"wiki image moved after marker");
+      assert.equal(moved.split("![[Gesture-"+index+".png").length-1,1,moved);
+      assert.equal(moved.split("](Gesture-"+index+".png)").length-1,1,moved);
+      await waitFor(()=>ev('document.querySelectorAll(".compressed-note-content img").length===2'),"no duplicate image nodes");
+      const first=await target("Before marker"),sourcePoint=await getPoint(normal+" img");
+      await drag(sourcePoint,first,true);
+      const movedNormal=await waitFor(async()=>{const v=await value();return v.indexOf("](Gesture-"+index+".png)")<v.indexOf("Middle marker")&&v;},"Markdown image moved to first paragraph");
+      assert.equal(movedNormal.split("](Gesture-"+index+".png)").length-1,1,movedNormal);
+      assert.equal(movedNormal.split("![[Gesture-"+index+".png").length-1,1,movedNormal);
+      assert(!movedNormal.includes("data:image")&&movedNormal.includes("Independent remark "+index+"|132x117"),movedNormal);
+      await ev("app.workspace.activeLeaf.view.save()");
+      assert.equal((await readFile(join(vault,"Gesture-"+index+".png"))).compare(image),0);
+      if(process.env.CW_CAPTURE){const shot=await send("Page.captureScreenshot",{format:"png"});await writeFile(process.env.CW_CAPTURE+"-image-gesture-"+index+".png",Buffer.from(shot.data,"base64"));}
+    });
     await step(profile.name+" native attachment previews",async()=>{
       await open("Preview-"+index+".md");
       await waitFor(()=>ev(`(()=>{const root=document.querySelector(".compressed-note-content");return !!root.querySelector("video[controls][playsinline]")&&!!root.querySelector("audio[controls]")&&!!root.querySelector(".pdf-embed")&&!!root.querySelector(".markdown-embed-content")&&!!root.querySelector(".compressed-canvas-overview svg rect")&&!!root.querySelector(".bases-embed")&&!!root.querySelector(".file-embed.mod-generic");})()`),"all registered embed renderers",30000);
@@ -781,6 +865,14 @@ try {
       const tag='[data-nav-id="tag:#cwdrag/nested"]',rootTag='[data-nav-id="tag:#cwdrag"]',target='.cw-resource[data-resource-id="'+fixture.otherId+'"]';
       await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(tag)})&&!!document.querySelector(${JSON.stringify(target)})`),"tag and target visible");
       await delay(230);
+      const controls=await ev(`(()=>{const all=[...document.querySelectorAll(".cw-list-tools select")],props=["backgroundColor","backgroundImage","borderRadius","boxShadow","borderTopWidth","appearance"],ref=document.createElement("select");ref.className="dropdown";ref.innerHTML="<option>Native</option>";document.body.append(ref);const style=e=>Object.fromEntries(props.map(k=>[k,getComputedStyle(e)[k]]));const result={native:style(ref),controls:all.map(e=>({style:style(e),opacity:getComputedStyle(e).opacity,rect:e.getBoundingClientRect().toJSON()})),menus:document.querySelectorAll(".cw-resource .cw-item-menu").length};ref.remove();return result;})()`);
+      assert.equal(controls.menus,0,"desktop resource rows have no ellipsis");
+      for(const c of controls.controls){assert.deepEqual(c.style,controls.native,"workspace dropdown uses native theme");assert.equal(c.opacity,"1");assert(c.rect.width>25&&c.rect.height>15);}
+      const r=await ev(`document.querySelector(${JSON.stringify(target)}).getBoundingClientRect().toJSON()`);
+      await send("Input.dispatchMouseEvent",{type:"mousePressed",button:"right",buttons:2,x:r.x+r.width/2,y:r.y+r.height/2,clickCount:1});
+      await send("Input.dispatchMouseEvent",{type:"mouseReleased",button:"right",buttons:0,x:r.x+r.width/2,y:r.y+r.height/2,clickCount:1});
+      await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Rename display name")'),"desktop resource right-click menu");
+      await send("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});await send("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
       const labels=await ev(`[...document.querySelectorAll(${JSON.stringify(rootTag+","+tag)})].map(e=>({label:e.querySelector(".cw-nav-label").textContent,draggable:e.draggable}))`);
       assert.deepEqual(labels,[{label:"cwdrag",draggable:true},{label:"nested",draggable:true}]);
       const data=await dragBetween(tag,target);
@@ -839,6 +931,69 @@ try {
       if(process.env.CW_CAPTURE){const shot=await send("Page.captureScreenshot",{format:"png"});await writeFile(process.env.CW_CAPTURE+"-tag-drag-divider.png",Buffer.from(shot.data,"base64"));}
       await updateSettings({workspaceTwoColumnWidth:570});
       await ev('app.workspace.leftSplit.setSize(300)');
+      await navTo(fixture.project);
+    });
+    await step(profile.name+" integrated interface shortcuts, native dropdowns and resource menus",async()=>{
+      await navTo(fixture.project);
+      await workspaceCall(`store.setView("collection:"+${JSON.stringify(fixture.project)},{mode:"list",kind:"all",filter:"",group:"none"});return true;`);
+      const plugin='app.plugins.plugins["compressed-obsidian"]',service=plugin+'.linkService';
+      const reg=await ev('app.viewRegistry.getTypeByExtension("link")');
+      assert.equal(reg,"obsidian-link-shortcut");
+      await clickElement('.cw-list-heading button[aria-label="Add resource"]',profile);
+      await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="New interface shortcut")'),"integrated creation menu");
+      await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="New interface shortcut").closest(".menu-item").click()');
+      await waitFor(()=>ev('!!document.querySelector(".cw-action-page .cw-picker-search")'),"shortcut target picker");
+      assert.equal(await ev('!!document.querySelector(".modal-container .cw-action-page")'),!profile.mobile);
+      await ev('[...document.querySelectorAll(".cw-action-page .cw-picker-item")].find(e=>e.textContent.includes("从 Vault 选择文件")).click()');
+      await waitFor(()=>ev('document.querySelector(".cw-action-page .cw-picker-search")?.placeholder.includes("Vault 内的文件路径")'),"file target picker");
+      await ev('[...document.querySelectorAll(".cw-action-page .cw-picker-item")].find(e=>e.textContent==="Target.md").click()');
+      await waitFor(()=>ev('!!document.querySelector(".obsidian-link-editor")'),"shortcut form");
+      const name="Interface "+i;
+      await ev(`(()=>{const input=document.querySelector(".obsidian-link-editor input[type=text]");input.value=${JSON.stringify(name)};input.dispatchEvent(new Event("input",{bubbles:true}));[...document.querySelectorAll(".obsidian-link-editor button")].find(e=>e.textContent==="选择图片").click();})()`);
+      await waitFor(()=>ev('!!document.querySelector(".cw-action-page .cw-picker-search")'),"cover picker");
+      await ev('[...document.querySelectorAll(".cw-action-page .cw-picker-item")].find(e=>e.textContent==="image.png").click()');
+      await waitFor(()=>ev('!!document.querySelector(".obsidian-link-cover-preview img")'),"cover preview");
+      await ev('[...document.querySelectorAll(".obsidian-link-editor button")].find(e=>e.textContent==="保存").click()');
+      const path="Compressed Workspace/links/"+name+".link";
+      const rid=await waitFor(()=>workspaceCall(`const r=store.resourceAt(${JSON.stringify(path)});return r&&store.collections.get(${JSON.stringify(fixture.project)}).members.includes(r.id)&&r.id;`),"shortcut created in current collection");
+      assert.deepEqual(JSON.parse(await readFile(join(vault,path),"utf8")),{format:"obsidian-link",version:1,target:{kind:"file",path:"Target.md"},cover:"image.png"});
+      await actionClosed();
+      await navTo(fixture.project);
+      const tile='.cw-resource[data-resource-id="'+rid+'"]';
+      await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(tile+" .cw-shortcut-thumbnail img")})`),"workspace shortcut cover");
+      assert(await ev(`document.querySelector(${JSON.stringify(tile+" .cw-resource-title")}).textContent===${JSON.stringify(name)}`));
+      await waitFor(()=>workspaceCall(`return store.references(store.resourceAt("image.png").id).some(r=>r.id===${JSON.stringify(rid)});`),"cover indexed as a reference");
+      assert.equal(await ev(`!!document.querySelector(${JSON.stringify(tile+" .cw-item-menu")})`),profile.mobile);
+      const dropdowns=await ev(`(()=>{const all=[...document.querySelectorAll(".cw-list-tools select")],ref=document.createElement("select");ref.className="dropdown";ref.innerHTML="<option>Native</option>";document.body.append(ref);const style=e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.borderRadius,s.backgroundImage,s.boxShadow,s.appearance,s.borderTopWidth]};const r={native:style(ref),controls:all.map(e=>({style:style(e),rect:e.getBoundingClientRect().toJSON(),opacity:getComputedStyle(e).opacity}))};ref.remove();return r;})()`);
+      for(const control of dropdowns.controls){assert.deepEqual(control.style,dropdowns.native,"native dropdown styling "+profile.name);assert.equal(control.opacity,"1");assert(control.rect.width>25);}
+      await updateSettings({hideLinkExtension:false});
+      await waitFor(()=>ev(`document.querySelector(${JSON.stringify(tile+" .cw-resource-title")})?.textContent===${JSON.stringify(name+".link")}`),"show extension setting");
+      await updateSettings({hideLinkExtension:true});
+      await clickElement(tile+" .cw-resource-open",profile);
+      await waitFor(()=>ev('app.workspace.getActiveFile()?.path==="Target.md"'),"shortcut opens target directly");
+      await navTo(fixture.project);
+      // Use a valid existing .link with a registered view and saved state.
+      // An upstream file fixture must work without the standalone plugin.
+      const viewPath="Saved-view-"+i+".link";
+      await writeFile(join(vault,viewPath),JSON.stringify({format:"obsidian-link",version:1,target:{kind:"view",viewType:"markdown",state:{file:"Target.md",mode:"preview"}}}));
+      await waitFor(()=>ev(`!!app.vault.getFileByPath(${JSON.stringify(viewPath)})`),"upstream shortcut indexed");
+      await ev(`app.workspace.getLeaf(false).openFile(app.vault.getFileByPath(${JSON.stringify(viewPath)}))`);
+      await waitFor(()=>ev('app.workspace.activeLeaf?.getViewState().type==="markdown"&&app.workspace.activeLeaf.getViewState().state.file==="Target.md"&&app.workspace.activeLeaf.getViewState().state.mode==="preview"'),"captured view state restored");
+      // Wait for the native reveal of the deferred target to finish.
+      await delay(500);
+      await navTo(fixture.project);
+      if(profile.mobile)await clickElement(tile+" .cw-item-menu",profile);else{
+        const r=await ev(`document.querySelector(${JSON.stringify(tile)}).getBoundingClientRect().toJSON()`);
+        await send("Input.dispatchMouseEvent",{type:"mousePressed",button:"right",buttons:2,x:r.x+r.width/2,y:r.y+r.height/2,clickCount:1});await send("Input.dispatchMouseEvent",{type:"mouseReleased",button:"right",buttons:0,x:r.x+r.width/2,y:r.y+r.height/2,clickCount:1});
+      }
+      await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Edit interface shortcut")'),"shortcut context menu");
+      await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Edit interface shortcut").closest(".menu-item").click()');
+      await waitFor(()=>ev('!!document.querySelector(".obsidian-link-cover-preview img")'),"editing existing shortcut");
+      await ev('[...document.querySelectorAll(".obsidian-link-editor button")].find(e=>e.textContent==="清除").click()');
+      await ev('[...document.querySelectorAll(".obsidian-link-editor button")].find(e=>e.textContent==="保存").click()');
+      await waitFor(async()=>!JSON.parse(await readFile(join(vault,path),"utf8")).cover,"cover removal saved");
+      await actionClosed();
+      await workspaceCall(`store.removeMember(${JSON.stringify(fixture.project)},${JSON.stringify(rid)});await store.flush();return true;`);
       await navTo(fixture.project);
     });
     if(i===0)await step("Desktop native collection modal follows theme and uses wide selects",async()=>{
@@ -1251,11 +1406,22 @@ try {
     await navTo(f.project);
     assert(index.scopes.find(c=>c.id==="all").view.shortcutIds.includes("collection:"+f.project));
   });
+  await step("Integrated shortcut executes a registered command exactly once",async()=>{
+    const commandId="compressed-obsidian:host-test-shortcut";
+    const path=await ev(`(async()=>{const p=app.plugins.plugins["compressed-obsidian"];window.__cwShortcutCalls=0;p.addCommand({id:"host-test-shortcut",name:"Host test shortcut",callback:()=>window.__cwShortcutCalls++});if(!p.linkService.discoverTargets().some(o=>o.target.kind==="command"&&o.target.commandId===${JSON.stringify(commandId)}))throw Error("command missing from target picker");return p.linkService.saveShortcut("Host test command","Compressed Workspace/links",{kind:"command",commandId:${JSON.stringify(commandId)}},null);})()`);
+    await ev(`app.workspace.getLeaf("tab").openFile(app.vault.getFileByPath(${JSON.stringify(path)}))`);
+    await waitFor(()=>ev("window.__cwShortcutCalls===1"),"shortcut command executed");
+    await delay(600);
+    assert.equal(await ev("window.__cwShortcutCalls"),1);
+    assert.equal(JSON.parse(await readFile(join(vault,path),"utf8")).target.commandId,commandId);
+  });
   await step("Existing vault migration rewrites links, deduplicates files and can restore backups",async()=>{
     const folder=join(vault,"Legacy project");await mkdir(folder,{recursive:true});await mkdir(join(folder,"Nested"),{recursive:true});
     const a='---\nrelated: "[[Legacy project/Nested/B]]"\n---\n# A\n\n[[Legacy project/Nested/B|B alias]]\n\n![[Legacy project/pic.png|100]]\n\n[Relative](Nested/B.md)\n\n![Image](pic-copy.png)\n\n`[[Keep code]]`\n';
     const b='# B\n\n[[Legacy project/A]]\n';
     const graph=JSON.stringify({nodes:[{id:"file",type:"file",file:"Legacy project/A.md",x:0,y:0,width:100,height:100}],edges:[]});
+    const shortcut=JSON.stringify({format:"obsidian-link",version:1,target:{kind:"file",path:"Legacy project/A.md"},cover:"Legacy project/pic.png"});
+    await writeFile(join(folder,"Launch.link"),shortcut);
     await writeFile(join(folder,"A.md"),a);await writeFile(join(folder,"Nested","B.md"),b);await writeFile(join(folder,"pic.png"),image);await writeFile(join(folder,"pic-copy.png"),image);await writeFile(join(folder,"Graph.canvas"),graph);
     await waitFor(()=>ev('app.metadataCache.getFileCache(app.vault.getFileByPath("Legacy project/A.md"))?.links?.length>0'),"legacy references indexed");
     const ids=await workspaceCall('return [store.resourceAt("Legacy project/A.md").id,store.resourceAt("Legacy project/Nested/B.md").id];');
@@ -1269,6 +1435,10 @@ try {
     await waitFor(()=>ev('!document.querySelector(".cw-action-page")'),"physical migration finished",60000).catch(async e=>{console.log("migration state",await ev('document.querySelector(".cw-action-page")?.textContent'),await ev('[...document.querySelectorAll(".notice")].map(n=>n.textContent)'));throw e;});
     const moved=await workspaceCall(`return [store.resources.get(${JSON.stringify(ids[0])}),store.resources.get(${JSON.stringify(ids[1])})];`);
     assert(moved.every(r=>r.path.startsWith("Compressed Workspace/notes/")));
+    const migratedShortcut=JSON.parse(await readFile(join(folder,"Launch.link"),"utf8"));
+    assert.equal(migratedShortcut.target.path,moved[0].path);
+    assert(migratedShortcut.cover.startsWith("Compressed Workspace/"));
+    assert((await readFile(join(vault,migratedShortcut.cover))).equals(image));
     const migrated=await readFile(join(vault,moved[0].path),"utf8");
     assert(migrated.includes("B alias")&&migrated.includes(moved[1].path.replace(/\.md$/,""))&&migrated.includes("`[[Keep code]]`")&&migrated.includes("compressed-id:"));
     assert(!(await readdir(folder)).includes("A.md"));
@@ -1284,7 +1454,7 @@ try {
     await ev('[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Restore").click()');
     await ev('[...document.querySelectorAll(".cw-action-page button")].find(b=>b.textContent==="Confirm rollback").click()');
     await waitFor(()=>ev('!document.querySelector(".cw-action-page")'),"migration rolled back",60000).catch(async e=>{console.log("rollback state",await ev('document.querySelector(".cw-action-page")?.textContent'),await ev('[...document.querySelectorAll(".notice")].map(n=>n.textContent)'));throw e;});
-    assert.equal(await readFile(join(folder,"A.md"),"utf8"),a);assert.equal(await readFile(join(folder,"Nested","B.md"),"utf8"),b);assert.equal(await readFile(join(folder,"Graph.canvas"),"utf8"),graph);assert((await readFile(join(folder,"pic-copy.png"))).equals(image));
+    assert.equal(await readFile(join(folder,"A.md"),"utf8"),a);assert.equal(await readFile(join(folder,"Nested","B.md"),"utf8"),b);assert.equal(await readFile(join(folder,"Graph.canvas"),"utf8"),graph);assert.equal(await readFile(join(folder,"Launch.link"),"utf8"),shortcut);assert((await readFile(join(folder,"pic-copy.png"))).equals(image));
   });
   await step("Integrated document previews and format-preserving edits",async()=>{
     await updateSettings({documentViewsEnabled:true});

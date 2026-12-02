@@ -5,6 +5,7 @@ import { parseNote, visitNote, applySourceEdits, type SourceEdit } from "./note-
 import { InlinePanel } from "./inline-panel";
 import { Setting, Notice } from "obsidian";
 import { tr } from "./settings";
+import { parseShortcut, serializeShortcut } from "./link/shortcut";
 
 const RECOVERY=".compressed-workspace-recovery";
 const safeBinary=/^(png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?|ico|pdf|docx|doc|xlsx|xls|pptx|ppt|rtf|epub|zip|7z|rar|mp[34]|wav|flac|m4[av]|ogg|ogv|opus|aac|mov|webm|mkv|woff2?|ttf|otf)$/i;
@@ -117,6 +118,15 @@ export async function prepareMigration(store:WorkspaceStore,physical:boolean,pro
     const text=await app.vault.read(file);
     for(const r of original){if(r.path!==file.path&&(text.includes(r.path)||text.includes(basename(r.path))))protectedPaths.add(r.path);}
   }
+  for(const file of files.filter(f=>f.extension==="link")){
+    try{
+      const doc=parseShortcut(await app.vault.read(file));
+      if(doc.target.kind==="view"){
+        const state=JSON.stringify(doc.target.state);
+        for(const r of original)if(state.includes(r.path)||state.includes(basename(r.path)))protectedPaths.add(r.path);
+      }
+    }catch{/* An invalid shortcut is retained without guessing its contents. */}
+  }
   for(const file of files.filter(f=>f.extension==="md"&&f.stat.size<=2*1024*1024)){
     const source=await app.vault.read(file);
     for(const match of source.matchAll(/<(?:img|a|video|audio|source|iframe)\b[^>]*(?:src|href)\s*=\s*["']([^"']+)["'][^>]*>/gi)){
@@ -147,7 +157,7 @@ export async function prepareMigration(store:WorkspaceStore,physical:boolean,pro
   const moved=new Map(plan.moves.map(m=>[m.oldPath,m])),unresolved=new Set<string>();
   // References in all notes, including existing managed notes, must be
   // rewritten before retiring duplicates. Canvas file nodes are also covered.
-  for(const [i,file] of files.filter(f=>f.extension==="md"||f.extension==="canvas").entries()){
+  for(const [i,file] of files.filter(f=>f.extension==="md"||f.extension==="canvas"||f.extension==="link").entries()){
     progress(tr("Checking links ","正在检查链接 ")+(i+1));
     const before=await app.vault.read(file),target=relocations.get(file.path)||file.path;
     const resolve:Resolver=raw=>{
@@ -156,7 +166,13 @@ export async function prepareMigration(store:WorkspaceStore,physical:boolean,pro
     };
     let after=before;const move=moved.get(file.path);
     if(file.extension==="md")after=rewriteMigrationMarkdown(before,file.path,target,resolve,relocations,unresolved,move?{id:move.id,title:move.title}:undefined);
-    else{
+    else if(file.extension==="link"){
+      try{
+        const doc=parseShortcut(before),cover=doc.cover?(relocations.get(doc.cover)||doc.cover):undefined;
+        const target=doc.target.kind==="file"?{...doc.target,path:relocations.get(doc.target.path)||doc.target.path}:doc.target;
+        if(cover!==doc.cover||target.kind==="file"&&doc.target.kind==="file"&&target.path!==doc.target.path)after=serializeShortcut(target,cover);
+      }catch{/* Retain invalid legacy files unchanged for the repair action. */}
+    }else{
       const canvas=JSON.parse(before) as {nodes?:{type?:string;file?:string;text?:string}[]};
       if(!Array.isArray(canvas.nodes))throw Error("Invalid canvas: "+file.path);
       let changed=false;

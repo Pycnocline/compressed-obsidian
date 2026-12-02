@@ -6,15 +6,16 @@ import {
 import { $applyNodeReplacement, $getNodeByKey, DecoratorNode, HISTORY_PUSH_TAG, SKIP_DOM_SELECTION_TAG, SKIP_SCROLL_INTO_VIEW_TAG, type LexicalEditor, type NodeKey, type SerializedLexicalNode } from "lexical";
 import { getLinkpath, type App, type MarkdownView } from "obsidian";
 import { workspaceStore } from "./workspace-store";
-import { createContext, useContext, type ReactElement } from "react";
+import { createContext, useContext, useRef, type ReactElement } from "react";
 import { AttachmentPreview, imagePath, nonImageAttachment } from "./attachment-preview";
 import type { Image } from "mdast";
 import { toMarkdown } from "mdast-util-to-markdown";
-import { ImageActionRow, ImagePropertiesModal } from "./image-properties";
+import { ImageActionRow, ImagePropertiesModal, renameImageFromRemark } from "./image-properties";
+import { useImageGestures } from "./image-gestures";
 import { parseImageAttributes, formatImageAttributes } from "./image-attributes";
 import { wikiFromMarkdown, wikiSyntax, wikiToMarkdown, type WikiLink } from "./wiki-syntax";
 
-export const NoteContext = createContext<{ app: App; view: MarkdownView; path: string } | null>(null);
+export const NoteContext = createContext<{ app: App; view: MarkdownView; path: string; autoImageNameFromRemark?:boolean } | null>(null);
 
 function WikiLinkView({ raw, editor, nodeKey }: { raw: string; editor: LexicalEditor; nodeKey: NodeKey }) {
   const context = useContext(NoteContext);
@@ -27,20 +28,21 @@ function WikiLinkView({ raw, editor, nodeKey }: { raw: string; editor: LexicalEd
   const display = label.join("|") || (store?.enabled&&resolved?store.titleFor(resolved):target);
   const isImage = embed && imagePath.test(target);
   const attrs = parseImageAttributes(label.join("|"));
-  const edit = () => {
-    if (!context) return;
-    new ImagePropertiesModal(context.app, attrs, next => {
-      editor.update(() => {
-        const node = $getNodeByKey(nodeKey);
-        if (node instanceof WikiLinkNode) {
-          const suffix = formatImageAttributes(next);
-          node.setRaw("![[" + link + (suffix ? "|" + suffix : "") + "]]");
-        }
-      }, {tag:[HISTORY_PUSH_TAG,SKIP_DOM_SELECTION_TAG,SKIP_SCROLL_INTO_VIEW_TAG]});
-    }).open();
+  const imageHost=useRef<HTMLSpanElement>(null);
+  const update=(next:import("./image-attributes").ImageAttributes)=>{
+    editor.update(()=>{
+      const node=$getNodeByKey(nodeKey);
+      if(node instanceof WikiLinkNode){
+        const suffix=formatImageAttributes(next);
+        node.setRaw("![["+link+(suffix?"|"+suffix:"")+"]]");
+      }
+    },{tag:[HISTORY_PUSH_TAG,SKIP_DOM_SELECTION_TAG,SKIP_SCROLL_INTO_VIEW_TAG]});
+    if(context&&next.remark!==attrs.remark)void renameImageFromRemark(context,target,next.remark);
   };
+  useImageGestures(imageHost,editor,nodeKey,el=>el,size=>update({...attrs,...size}));
+  const edit=()=>{if(context)new ImagePropertiesModal(context.app,attrs,update).open();};
 
-  if (embed) return isImage ? <span className="compressed-wiki-embed compressed-wiki-image" contentEditable={false}>
+  if (embed) return isImage ? <span ref={imageHost} className="compressed-wiki-embed compressed-wiki-image" contentEditable={false}>
     <AttachmentPreview markdown={raw} target={target} remark={attrs.remark} image/>
     <ImageActionRow remark={attrs.remark} onEdit={edit}
       onDelete={()=>editor.update(()=>{$getNodeByKey(nodeKey)?.remove();},{tag:SKIP_SCROLL_INTO_VIEW_TAG})}/>

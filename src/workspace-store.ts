@@ -1,5 +1,6 @@
 import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView } from "obsidian";
 import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultProject, readProject, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type QueryRule, type ProjectDetails, type ProjectTask, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
+import { parseShortcut } from "./link/shortcut";
 import { defaults, tr, type EditorSettings } from "./settings";
 
 const stores = new WeakMap<App, WorkspaceStore>();
@@ -26,6 +27,7 @@ export class WorkspaceStore extends Component {
   private readonly records = new Map<string,ResourceRecord>();
   private readonly scopes = new Map<string,ScopeRecord>();
   private readonly refs = new Map<string,Set<string>>();
+  private readonly shortcutReferenceReads=new Map<string,symbol>();
   private readonly parents = new Map<string,Set<string>>();
   private readonly listeners = new Set<()=>void>();
   private readonly summaries = new Map<string,{modified:number,text:string}>();
@@ -53,9 +55,10 @@ export class WorkspaceStore extends Component {
   layoutWidth=defaults.workspaceTwoColumnWidth;
   calendarPosition:EditorSettings["workspaceCalendarPosition"]=defaults.workspaceCalendarPosition;
   tagDragEnabled=defaults.workspaceTagDragEnabled;
+  hideLinkExtension=defaults.hideLinkExtension;
   setLayoutSettings(settings:EditorSettings){
-    if(this.layoutWidth!==settings.workspaceTwoColumnWidth||this.calendarPosition!==settings.workspaceCalendarPosition||this.tagDragEnabled!==settings.workspaceTagDragEnabled){
-      this.layoutWidth=settings.workspaceTwoColumnWidth;this.calendarPosition=settings.workspaceCalendarPosition;this.tagDragEnabled=settings.workspaceTagDragEnabled;this.changed();
+    if(this.layoutWidth!==settings.workspaceTwoColumnWidth||this.calendarPosition!==settings.workspaceCalendarPosition||this.tagDragEnabled!==settings.workspaceTagDragEnabled||this.hideLinkExtension!==settings.hideLinkExtension){
+      this.layoutWidth=settings.workspaceTwoColumnWidth;this.calendarPosition=settings.workspaceCalendarPosition;this.tagDragEnabled=settings.workspaceTagDragEnabled;this.hideLinkExtension=settings.hideLinkExtension;this.changed();
     }
   }
   readonly ready:Promise<void>;
@@ -99,14 +102,14 @@ export class WorkspaceStore extends Component {
   onload(){
     const {vault,metadataCache,workspace}=this.app;
     this.registerEvent(vault.on("create",file=>{
-      if(file instanceof TFile&&!isMetadata(file.path)){this.indexFile(file);this.changed();}
+      if(file instanceof TFile&&!isMetadata(file.path)){this.indexFile(file);if(file.extension==="link")void this.indexShortcutReferences(file);this.changed();}
       if(file instanceof TFile&&isMetadata(file.path))void this.reloadIndex();
       if(file instanceof TFolder)this.changed();
     }));
     this.registerEvent(vault.on("modify",file=>{
       if(!(file instanceof TFile))return;
       if(isMetadata(file.path)){void this.reloadIndex();return;}
-      const r=this.indexFile(file);this.changed();
+      const r=this.indexFile(file);if(file.extension==="link")void this.indexShortcutReferences(file);this.changed();
       if(r.hash&&this.records.has(r.id))void this.refreshHash(file,r.id).catch(error=>console.warn("Compressed Obsidian: cannot refresh attachment hash",error));
     }));
     this.registerEvent(vault.on("rename",(file,oldPath)=>{
@@ -236,7 +239,9 @@ export class WorkspaceStore extends Component {
   }
   resourceFor(file:TFile):Resource{return this.resources.get(this.paths.get(file.path)||"")??this.indexFile(file);}
   resourceAt(path:string):Resource|undefined{const id=this.paths.get(path);return id?this.resources.get(id):undefined;}
-  titleFor(file:TFile):string{return this.resourceFor(file).title||file.basename;}
+  titleFor(file:TFile):string{return this.displayTitle(this.resourceFor(file));}
+  displayTitle(r:Resource):string{const title=r.title||r.path;return r.extension==="link"&&this.hideLinkExtension?title.replace(/\.link$/i,""):title;}
+
   fileFor(id:string):TFile|null{const r=this.resources.get(id);return r?.available?this.app.vault.getFileByPath(r.path):null;}
   private saveResource(r:ResourceRecord){
     const record:ResourceRecord={id:r.id,path:r.path,title:r.title,names:r.names,derivedFrom:r.derivedFrom,hash:r.hash,icon:r.icon,color:r.color,backgroundColor:r.backgroundColor,hidden:r.hidden,updated:r.updated,deleted:r.deleted};
@@ -503,6 +508,26 @@ export class WorkspaceStore extends Component {
     for(const target of this.refs.get(id)||[]){const parents=this.parents.get(target);parents?.delete(id);if(!parents?.size)this.parents.delete(target);}
     this.refs.delete(id);
   }
+  private async indexShortcutReferences(file:TFile){
+    if(file.extension!=="link"||isMetadata(file.path))return;
+    const id=this.resourceFor(file).id,token=Symbol();this.shortcutReferenceReads.set(id,token);
+    const targets=new Set<string>();
+    try{
+      if(file.stat.size<=131072){
+        const doc=parseShortcut(await this.app.vault.cachedRead(file));
+        const paths=[doc.cover,doc.target.kind==="file"?doc.target.path:undefined,doc.target.kind==="view"&&typeof doc.target.state.file==="string"?doc.target.state.file:undefined];
+        for(const path of paths){const dest=path?this.app.vault.getFileByPath(path):null;if(dest&&!isMetadata(dest.path))targets.add(this.resourceFor(dest).id);}
+      }
+    }catch{/* Invalid shortcuts are displayed as repairable resources. */}
+    if(this.disposed||this.shortcutReferenceReads.get(id)!==token)return;
+    this.shortcutReferenceReads.delete(id);
+    if(this.fileFor(id)!==file)return;
+    this.setReferenceTargets(id,targets);this.changed();
+  }
+  private setReferenceTargets(source:string,targets:Set<string>){
+    this.clearReferences(source);this.refs.set(source,targets);
+    for(const target of targets){let parents=this.parents.get(target);if(!parents)this.parents.set(target,parents=new Set());parents.add(source);}
+  }
   private indexReferences(file:TFile){
     if(file.extension!=="md"||isMetadata(file.path))return;
     const source=this.resourceFor(file).id;
@@ -517,9 +542,7 @@ export class WorkspaceStore extends Component {
     for(const path of Object.keys(this.app.metadataCache.resolvedLinks[file.path]||{})){
       const dest=this.app.vault.getFileByPath(path);if(dest&&!isMetadata(path))targets.add(this.resourceFor(dest).id);
     }
-    this.clearReferences(source);
-    this.refs.set(source,targets);
-    for(const target of targets){let parents=this.parents.get(target);if(!parents)this.parents.set(target,parents=new Set());parents.add(source);}
+    this.setReferenceTargets(source,targets);
   }
   private async scanReferences(){
     const serial=++this.refScan;const files=this.app.vault.getMarkdownFiles();
@@ -528,6 +551,7 @@ export class WorkspaceStore extends Component {
       for(const f of files.slice(i,i+200))this.indexReferences(f);
       if(i+200<files.length)await new Promise<void>(r=>setTimeout(r,0));
     }
+    for(const file of this.app.vault.getFiles().filter(f=>f.extension==="link")){if(this.disposed||serial!==this.refScan)return;await this.indexShortcutReferences(file);}
     if(!this.disposed&&serial===this.refScan){this.refReady=files.every(f=>this.app.metadataCache.getFileCache(f)!==null);this.changed();}
   }
   children(id:string):Resource[]{return [...new Set([...(this.refs.get(id)||[]),...(this.derivedChildren.get(id)||[])])].map(x=>this.resources.get(x)).filter((r):r is Resource=>!!r?.available&&r.kind!=="note");}

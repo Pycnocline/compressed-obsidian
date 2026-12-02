@@ -171,7 +171,9 @@ class AttachmentModal extends InlinePanel {
       list.empty();const store=workspaceStore(this.app),query=search.value.toLocaleLowerCase().trim();
       const files=this.app.vault.getFiles().filter(f=>!isMetadata(f.path)&&validWikiPath(f)&&(this.kind!=="image"||imageExtensions.has(f.extension.toLowerCase()))).filter(f=>(store?.titleFor(f)||f.name).toLocaleLowerCase().includes(query)||f.path.toLocaleLowerCase().includes(query));
       for(const file of files.slice(0,limit)){
-        const button=list.createEl("button",{cls:"cw-picker-item",text:store?.titleFor(file)||file.name});
+        const title=store?.titleFor(file)||file.name;
+        const button=list.createEl("button",{cls:"cw-picker-item",text:title});
+        if(title!==file.name)button.createSpan({cls:"cw-picker-path",text:" · "+file.path});
         button.onclick=()=>{if(this.valid()){this.close();this.insert(wikiMarkup(this.app,file,this.path,true));}};
       }
       if(!files.length)list.createEl("p",{cls:"cw-empty-text",text:tr("No matching resources","暂无匹配资源")});
@@ -412,7 +414,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
     win.addEventListener("resize",hide);win.visualViewport?.addEventListener("resize",hide);win.visualViewport?.addEventListener("scroll",hide);
     return()=>{hide();toolbarHost.removeEventListener("pointerover",over);toolbarHost.removeEventListener("pointerout",out);toolbarHost.removeEventListener("focusin",focus);toolbarHost.removeEventListener("focusout",hide);toolbarHost.removeEventListener("pointerdown",hide,true);doc.removeEventListener("scroll",hide,true);doc.removeEventListener("keydown",hide,true);win.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("scroll",hide);};
   },[toolbarHost]);
-  const note = useMemo(() => ({ app, view, path }), [app, path, view]);
+  const note = useMemo(() => ({ app, view, path, autoImageNameFromRemark:settings.autoImageNameFromRemark }), [app, path, view,settings.autoImageNameFromRemark]);
   const plugins = useMemo(() => {
     const openLink = (url: string) => {
       if (/^(?:https?:|mailto:|tel:|obsidian:)/i.test(url)) {

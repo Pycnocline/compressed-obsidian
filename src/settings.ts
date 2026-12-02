@@ -7,6 +7,8 @@ export interface EditorSettings {
   workspaceTwoColumnWidth: number;
   workspaceCalendarPosition: "top" | "bottom";
   workspaceTagDragEnabled: boolean;
+  autoImageNameFromRemark: boolean;
+  hideLinkExtension:boolean;
   documentViewsEnabled: boolean;
   replaceSourceMode: boolean;
   toolbar: boolean;
@@ -25,6 +27,8 @@ export const defaults: EditorSettings = {
   workspaceTwoColumnWidth: 570,
   workspaceCalendarPosition: "bottom",
   workspaceTagDragEnabled: true,
+  autoImageNameFromRemark: true,
+  hideLinkExtension:true,
   documentViewsEnabled: true,
   replaceSourceMode: false,
   toolbar: true,
@@ -53,6 +57,8 @@ export function loadSettings(data: unknown): EditorSettings {
     if (values.mobileToolbarPosition === "header" || values.mobileToolbarPosition === "keyboard") settings.mobileToolbarPosition = values.mobileToolbarPosition;
     if (typeof values.workspaceEnabled === "boolean") settings.workspaceEnabled = values.workspaceEnabled;
     if(typeof values.workspaceTwoColumnWidth==="number"&&numberInRange(values.workspaceTwoColumnWidth,360,2000)&&Number.isInteger(values.workspaceTwoColumnWidth))settings.workspaceTwoColumnWidth=values.workspaceTwoColumnWidth;
+    if(typeof values.hideLinkExtension==="boolean")settings.hideLinkExtension=values.hideLinkExtension;
+    if(typeof values.autoImageNameFromRemark==="boolean")settings.autoImageNameFromRemark=values.autoImageNameFromRemark;
     if(typeof values.workspaceTagDragEnabled==="boolean")settings.workspaceTagDragEnabled=values.workspaceTagDragEnabled;
     if(values.workspaceCalendarPosition==="top"||values.workspaceCalendarPosition==="bottom")settings.workspaceCalendarPosition=values.workspaceCalendarPosition;
     settings.format = loadFormatSettings(values.format);
@@ -87,6 +93,7 @@ const options: [BooleanOption, Label, Label][] = [
     ["Limit the width of the editing area.", "限制编辑区域的最大宽度。"]],
   ["showFallbackNotice", ["Show compatibility messages", "显示兼容提示"],
     ["Explain when a note opens in the native editor.", "笔记切回原生编辑器时显示原因。"]],
+  ["autoImageNameFromRemark", ["Name images from remarks","根据图片备注自动命名"], ["Update the image's workspace display name when its remark changes. Keep the original physical path and shared references.","修改图片备注时同步更新资源的显示名称，保留真实文件路径和共享引用。"]],
 ];
 
 export class EditorSettingsTab extends PluginSettingTab {
@@ -163,6 +170,10 @@ export class EditorSettingsTab extends PluginSettingTab {
         });
       }),
     },{
+      name:tr("Hide shortcut extension","隐藏界面快捷方式后缀"),
+      desc:tr("Hide .link in workspace and Notebook Navigator labels without renaming the file.","仅隐藏工作台和 Notebook Navigator 中的 .link 后缀，不修改实际文件名。"),
+      render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().hideLinkExtension).onChange(hideLinkExtension=>this.persist({...this.readSettings(),hideLinkExtension}))),
+    },{
       name:tr("Drag tags onto notes","拖拽标签到笔记"),
       desc:tr("Drag an existing tag from workspace navigation onto a Markdown note to add it. Dragging notes onto tags remains available.","将工作台导航中的现有标签拖到 Markdown 笔记上，即可添加该标签。关闭不影响将笔记拖到标签上的操作。"),
       render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().workspaceTagDragEnabled).onChange(workspaceTagDragEnabled=>this.persist({...this.readSettings(),workspaceTagDragEnabled}))),
@@ -218,7 +229,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         });
       });
     return [
-      group(["Editing", "编辑行为"], ["enabled", "replaceSourceMode", "spellcheck", "showFallbackNotice", "documentViewsEnabled"]
+      group(["Editing", "编辑行为"], ["enabled", "replaceSourceMode", "spellcheck", "showFallbackNotice", "documentViewsEnabled","autoImageNameFromRemark"]
         .map(key => editorOptions.get(key as BooleanOption)!)),
       group(["Appearance", "界面与手机"], [
         editorOptions.get("toolbar")!,
@@ -282,7 +293,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {
           setting.addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
             .onClick(async () => {
-              await this.persist({ ...defaults, workspaceEnabled: this.readSettings().workspaceEnabled, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, format: { ...formatDefaults } });
+              await this.persist({ ...defaults, workspaceEnabled: this.readSettings().workspaceEnabled, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, hideLinkExtension:this.readSettings().hideLinkExtension, format: { ...formatDefaults } });
               this.refreshSettings();
             }));
         }),

@@ -1,5 +1,5 @@
 import { InlinePanel } from "./inline-panel";
-import { Notice, Setting, type App } from "obsidian";
+import { Notice, Setting, getLinkpath, type App } from "obsidian";
 import { useContext, useLayoutEffect, useRef } from "react";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import { $createImageNode, $isImageNode, addExportVisitor$, addImportVisitor$, realmPlugin, type LexicalExportVisitor, type MdastImportVisitor, type ImageNode } from "@mdxeditor/editor";
@@ -10,6 +10,23 @@ import { formatImageAttributes, parseImageAttributes, type ImageAttributes } fro
 import { ImageZoomModal } from "./image-zoom";
 import { EditorIcon } from "./editor-icons";
 import { tr } from "./settings";
+import { useImageGestures } from "./image-gestures";
+import { workspaceStore } from "./workspace-store";
+import { validTitle } from "./workspace-model";
+
+export async function renameImageFromRemark(note:{app:App;path:string;autoImageNameFromRemark?:boolean},source:string,remark:string){
+  if(!note.autoImageNameFromRemark||!validTitle(remark)||/^(?:[\w+.-]+:|\/\/)/.test(source))return;
+  let path=source;try{path=decodeURIComponent(source);}catch{}
+  const file=note.app.metadataCache.getFirstLinkpathDest(getLinkpath(path),note.path);
+  const store=workspaceStore(note.app);
+  if(!file||!store)return;
+  try{
+    const resource=store.resourceFor(file);
+    if(resource.kind!=="image")return;
+    const name=remark.trim();if(resource.title!==name)await store.renameResource(resource.id,name);
+  }catch(error){console.warn("Compressed Obsidian: image name update failed",error);new Notice(tr("Could not update the image name.","图片名称更新失败。"));}
+}
+
 
 export class ImagePropertiesModal extends InlinePanel {
   constructor(app: App, private attributes: ImageAttributes, private readonly save: (attrs: ImageAttributes) => void) {super(app,"editor");}
@@ -58,8 +75,8 @@ export function ImageActionRow({remark, onEdit, onDelete, onPreview}: {remark:st
   </span>;
 }
 
-export function NativeImageToolbar({nodeKey,alt,title,width,height,imageSource}:{
-  nodeKey:string; alt:string; title:string; imageSource:string; width?:number|"inherit";height?:number|"inherit";
+export function NativeImageToolbar({nodeKey,alt,title,width,height,imageSource,initialImagePath}:{
+  nodeKey:string; alt:string; title:string; imageSource:string; initialImagePath?:string; width?:number|"inherit";height?:number|"inherit";
 }) {
   const note=useContext(NoteContext);
   const [editor]=useLexicalComposerContext();
@@ -77,13 +94,19 @@ export function NativeImageToolbar({nodeKey,alt,title,width,height,imageSource}:
     img.addEventListener("click",preview);
     return ()=>img.removeEventListener("click",preview);
   },[note,imageSource,width,height,alt,title]);
-  const update=(attrs:ImageAttributes)=>editor.update(()=>{
-    const node=$getNodeByKey(nodeKey);
-    if($isImageNode(node)){
-      node.setAltText(attrs.remark);
-      node.setWidthAndHeight(attrs.width??"inherit",attrs.height??"inherit");
-    }
-  },{tag:[HISTORY_PUSH_TAG,SKIP_DOM_SELECTION_TAG,SKIP_SCROLL_INTO_VIEW_TAG]});
+  const update=(attrs:ImageAttributes)=>{
+    let source=initialImagePath||"";
+    editor.update(()=>{
+      const node=$getNodeByKey(nodeKey);
+      if($isImageNode(node)){
+        source=node.getSrc();
+        node.setAltText(attrs.remark);
+        node.setWidthAndHeight(attrs.width??"inherit",attrs.height??"inherit");
+      }
+    },{discrete:true,tag:[HISTORY_PUSH_TAG,SKIP_DOM_SELECTION_TAG,SKIP_SCROLL_INTO_VIEW_TAG]});
+    if(note&&attrs.remark!==alt&&source)void renameImageFromRemark(note,source,attrs.remark);
+  };
+  useImageGestures(actions,editor,nodeKey,el=>el.closest('[data-editor-block-type="image"]'),size=>update({remark:alt,...size}));
   return <span ref={actions} className="compressed-image-action-wrapper"><ImageActionRow remark={alt || title} onPreview={()=>{if(note)new ImageZoomModal(note.app,imageSource,alt||title).open();}} onEdit={()=>{
     if(note)new ImagePropertiesModal(note.app,{remark:alt||"",width:typeof width==="number"?width:undefined,height:typeof height==="number"?height:undefined},update).open();
   }} onDelete={()=>editor.update(()=>{$getNodeByKey(nodeKey)?.remove();},{tag:SKIP_SCROLL_INTO_VIEW_TAG})}/></span>;
