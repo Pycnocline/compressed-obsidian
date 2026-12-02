@@ -864,13 +864,13 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 .compressed-choice-menu .compressed-choice-option:focus-visible{outline:2px solid var(--interactive-accent);outline-offset:-2px;}
 
 /* Native Setting controls and a layout-only status area. */
-.compressed-sync-panel .setting-item{flex-wrap:wrap;gap:var(--size-4-2);}
-.compressed-sync-panel .setting-item-info{min-width:0;overflow-wrap:anywhere;}
-.compressed-sync-panel .setting-item-control{flex-wrap:wrap;min-width:0;max-width:100%;}
-.compressed-sync-panel .setting-item-control input{max-width:100%;min-width:0;}
-.compressed-sync-panel .compressed-sync-status{padding:var(--size-4-2) 0;overflow-wrap:anywhere;}
-.compressed-sync-panel .compressed-sync-status progress{display:block;width:100%;margin-block:var(--size-2-2);}
-.compressed-sync-panel p{overflow-wrap:anywhere;}
+.compressed-sync-settings .setting-item{flex-wrap:wrap;gap:var(--size-4-2);}
+.compressed-sync-settings .setting-item-info{min-width:0;overflow-wrap:anywhere;}
+.compressed-sync-settings .setting-item-control{flex-wrap:wrap;min-width:0;max-width:100%;}
+.compressed-sync-settings .setting-item-control input{max-width:100%;min-width:0;}
+.compressed-sync-settings .compressed-sync-status{padding:var(--size-4-2) 0;overflow-wrap:anywhere;}
+.compressed-sync-settings .compressed-sync-status progress{display:block;width:100%;margin-block:var(--size-2-2);}
+.compressed-sync-settings p{overflow-wrap:anywhere;}
 
 .compressed-conflict-preview{padding:var(--size-4-2) 0;overflow-wrap:anywhere;}
 .compressed-conflict-preview details{margin-block:var(--size-4-2);}

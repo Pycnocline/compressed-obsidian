@@ -1831,7 +1831,7 @@ try {
     await waitFor(()=>ev('!app.workspace.getLeavesOfType("compressed-document").length'),"native handling restored");
     await updateSettings({documentViewsEnabled:true});
   });
-  await step("Native backup and encrypted synchronization panel, file restore, and exact workspace index recovery",async()=>{
+  await step("Native sync settings, file restore, and exact workspace index recovery",async()=>{
     const p='app.plugins.plugins["compressed-obsidian"]',c=p+'.syncController';
     // Isolated remote server, with no real account credentials or user data.
     syncServer=createSyncServer({root:join(root,"sync-remote"),username:"host-test",password:"synthetic-password"});
@@ -1912,22 +1912,22 @@ try {
     await ev(`${c}.verify(${JSON.stringify(imported.id)})`);
 
     // Native settings and commands are available on the phone viewport.
-    await command("sync-backup");await waitFor(()=>ev('!!document.querySelector(".compressed-sync-panel")'),"sync panel opens");
+    await command("sync-backup");await waitFor(()=>ev('!!document.querySelector(".compressed-sync-settings")'),"sync panel opens");
     await waitFor(()=>ev(`!${c}.busy`),"history read");
-    assert(await ev('document.querySelector(".compressed-sync-panel").textContent.includes("WebDAV")'));
-    const credentials=await ev('[...document.querySelectorAll(".compressed-sync-panel input[type=password]")].map(input=>({label:input.closest(".setting-item").querySelector(".setting-item-name").textContent,value:input.value}))');
+    assert(await ev('document.querySelector(".compressed-sync-settings").textContent.includes("WebDAV")'));
+    const credentials=await ev('[...document.querySelectorAll(".compressed-sync-settings input[type=password]")].map(input=>({label:input.closest(".setting-item").querySelector(".setting-item-name").textContent,value:input.value}))');
     assert.deepEqual(credentials,[
       {label:"Backup password",value:""},
       {label:"Backup encryption passphrase",value:""},
       {label:"WebDAV password",value:""},
       {label:"Encryption passphrase",value:""},
     ]);
-    await waitFor(()=>ev('(()=>{const e=document.querySelector(".compressed-sync-panel");if(!e)return false;const r=e.getBoundingClientRect();return r.width>100&&r.left>=-1&&r.right<=innerWidth+1})()'),"sync surface stable");
-    const bounds=await ev(`(()=>{const e=document.querySelector(".compressed-sync-panel"),r=e.getBoundingClientRect();return {w:e.clientWidth,scroll:e.scrollWidth,left:r.left,right:r.right}})()`);
+    await waitFor(()=>ev('(()=>{const e=document.querySelector(".compressed-sync-settings");if(!e)return false;const r=e.getBoundingClientRect();return r.width>100&&r.left>=-1&&r.right<=innerWidth+1})()'),"sync surface stable");
+    const bounds=await ev(`(()=>{const e=document.querySelector(".compressed-sync-settings"),r=e.getBoundingClientRect();return {w:e.clientWidth,scroll:e.scrollWidth,left:r.left,right:r.right}})()`);
     assert(bounds.scroll<=bounds.w+2&&bounds.left>=-1&&bounds.right<=await ev("innerWidth")+1,JSON.stringify(bounds));
-    assert(await ev('!!document.querySelector(".compressed-sync-panel").closest(".cw-action-page")'));
-    await ev('(()=>{const e=document.querySelector(".compressed-sync-panel");(e.closest(".cw-in-drawer")?.querySelector(".cw-action-back")||e.closest(".modal")?.querySelector(".modal-close-button,.modal-header-button"))?.click()})()');
-    await waitFor(()=>ev('!document.querySelector(".compressed-sync-panel")'),"sync panel closed");
+    assert(await ev('app.setting.tabContentContainer.contains(document.querySelector(".compressed-sync-settings")) && !document.querySelector(".compressed-sync-settings").closest(".cw-action-page")'));
+    await ev("app.setting.close()");
+    await waitFor(()=>ev('!document.querySelector(".compressed-sync-settings")'),"sync settings closed");
     // Reload the plugin and prove even a populated cache is not read until
     // an explicit job. Enable automatic scheduling, then disable within grace.
     await ev(`(async()=>{const p=${p};await p.updateSettings({...p.editorSettings,sync:{...p.editorSettings.sync,autoBackup:true}});await app.plugins.disablePlugin("compressed-obsidian");await app.plugins.enablePlugin("compressed-obsidian");})()`);

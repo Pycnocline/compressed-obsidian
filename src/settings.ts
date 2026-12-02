@@ -1,6 +1,6 @@
 import {readSyncConfig,syncDefaults,type SyncConfig} from "./sync-model";
 import { NAV_ACTIONS, LIST_ACTIONS, actionLabels, defaultToolbar, readToolbar, type ToolbarPreferences } from "./workspace-toolbar";
-import { App, Notice, PluginSettingTab, Setting, getLanguage, type Plugin, type SettingDefinitionItem } from "obsidian";
+import { App, Notice, PluginSettingTab, Setting, SettingPage, getLanguage, type Plugin, type SettingDefinitionItem } from "obsidian";
 import { formatDefaults, loadFormatSettings, numberInRange, parseCustomOptions, type FormatSettings } from "./format-settings";
 
 export interface EditorSettings {
@@ -104,50 +104,61 @@ const options: [BooleanOption, Label, Label][] = [
   ["autoImageNameFromRemark", ["Name images from remarks","根据图片备注自动命名"], ["Update the image's workspace display name when its remark changes. Keep the original physical path and shared references.","修改图片备注时同步更新资源的显示名称，保留真实文件路径和共享引用。"]],
 ];
 
+const syncTitle = () => tr("Sync and backup", "同步与备份");
+const syncDescription = () => tr("Versioned backups, encrypted WebDAV synchronization and recovery.", "版本备份、加密 WebDAV 同步及恢复。");
+type LegacyPage = "editor" | "workspace" | "sync";
+
 export class EditorSettingsTab extends PluginSettingTab {
-  private legacyEditor = false;
-  private legacyWorkspace = false;
+  private legacyPage?: LegacyPage;
+  private disposeLegacySync?: () => void;
 
   constructor(
     app: App,
     plugin: Plugin,
     private readonly readSettings: () => EditorSettings,
     private readonly saveSettings: (settings: EditorSettings) => Promise<void>,
-    private readonly openSync:()=>void,
+    private readonly mountSync: (container: HTMLElement) => () => void,
   ) {
     super(app, plugin);
   }
 
   display(): void {
+    this.disposeLegacySync?.();
+    this.disposeLegacySync = undefined;
     this.containerEl.empty();
-    if (this.legacyWorkspace) {
-      new Setting(this.containerEl).setName(tr("Resource workspace", "资源工作台")).setHeading()
-        .addButton(b=>b.setButtonText(tr("Back","返回")).onClick(()=>{this.legacyWorkspace=false;this.display();}));
-      for(const group of this.workspaceGroups()){new Setting(this.containerEl).setName(group.heading).setHeading();for(const row of group.items)row.render(new Setting(this.containerEl).setName(row.name).setDesc(row.desc));}
+    const navigate = (page?: LegacyPage) => {
+      this.legacyPage = page;
+      this.display();
+    };
+    const title = this.legacyPage === "workspace" ? tr("Resource workspace", "资源工作台") :
+      this.legacyPage === "editor" ? tr("Editor", "编辑器") : syncTitle();
+    if (this.legacyPage) {
+      new Setting(this.containerEl).setName(title).setHeading()
+        .addButton(button => button.setButtonText(tr("Back", "返回")).onClick(() => navigate()));
+      if (this.legacyPage === "sync") {
+        this.disposeLegacySync = this.mountSync(this.containerEl.createDiv());
+        return;
+      }
+      const groups = this.legacyPage === "workspace" ? this.workspaceGroups() : this.editorGroups();
+      for (const group of groups) {
+        new Setting(this.containerEl).setName(group.heading).setHeading();
+        for (const row of group.items) row.render(new Setting(this.containerEl).setName(row.name).setDesc(row.desc));
+      }
       return;
     }
-    if (!this.legacyEditor) {
-      new Setting(this.containerEl).setName(tr("Editor", "编辑器"))
-        .setDesc(tr("Editing, formatting and note exports.", "编辑、自动格式化与笔记导出。"))
-        .addButton(button => button.setButtonText(tr("Open", "打开")).onClick(() => {
-          this.legacyEditor = true;
-          this.display();
-        }));
-      new Setting(this.containerEl).setName(tr("Resource workspace","资源工作台"))
-        .setDesc(tr("Virtual organization and content-addressed attachment storage.","虚拟组织与内容寻址附件存储。"))
-        .addButton(button=>button.setButtonText(tr("Open","打开")).onClick(()=>{this.legacyWorkspace=true;this.display();}));
-      new Setting(this.containerEl).setName(tr("Sync and backup","同步与备份")).setDesc(tr("Versioned backups, encrypted WebDAV synchronization and recovery.","版本备份、加密 WebDAV 同步及恢复。")).addButton(b=>b.setButtonText(tr("Open","打开")).onClick(this.openSync));
-      return;
-    }
-    new Setting(this.containerEl).setName(tr("Editor", "编辑器")).setHeading()
-      .addButton(button => button.setButtonText(tr("Back", "返回")).onClick(() => {
-        this.legacyEditor = false;
-        this.display();
-      }));
-    for (const group of this.editorGroups()) {
-      new Setting(this.containerEl).setName(group.heading).setHeading();
-      for (const row of group.items) row.render(new Setting(this.containerEl).setName(row.name).setDesc(row.desc));
-    }
+    const addPage = (page: LegacyPage, name: string, description: string) => new Setting(this.containerEl)
+      .setName(name).setDesc(description)
+      .addButton(button => button.setButtonText(tr("Open", "打开")).onClick(() => navigate(page)));
+    addPage("editor", tr("Editor", "编辑器"), tr("Editing, formatting and note exports.", "编辑、自动格式化与笔记导出。"));
+    addPage("workspace", tr("Resource workspace", "资源工作台"), tr("Virtual organization and content-addressed attachment storage.", "虚拟组织与内容寻址附件存储。"));
+    addPage("sync", syncTitle(), syncDescription());
+  }
+
+  hide(): void {
+    this.disposeLegacySync?.();
+    this.disposeLegacySync = undefined;
+    this.legacyPage = undefined;
+    super.hide();
   }
 
   getSettingDefinitions(): SettingDefinitionItem[] {
@@ -160,9 +171,48 @@ export class EditorSettingsTab extends PluginSettingTab {
       desc:tr("Virtual organization and content-addressed attachment storage.","虚拟组织与内容寻址附件存储。"),
       items:this.workspaceGroups(),
     },{
-      name:tr("Sync and backup","同步与备份"),desc:tr("Versioned backups, encrypted WebDAV synchronization and recovery.","版本备份、加密 WebDAV 同步及恢复。"),
-      render:setting=>{setting.addButton(b=>b.setButtonText(tr("Open","打开")).onClick(this.openSync));}
+      type: "page", name: syncTitle(), desc: syncDescription(),
+      page: () => this.createSyncPage(),
     }];
+  }
+
+  private createSyncPage(): SettingPage {
+    const mount = this.mountSync;
+    // The factory runs only on hosts that provide the native settings page API.
+    return new class extends SettingPage {
+      title = syncTitle();
+      private dispose?: () => void;
+
+      display(): void {
+        this.dispose?.();
+        this.containerEl.empty();
+        this.dispose = mount(this.containerEl.createDiv());
+      }
+
+      hide(): void {
+        this.dispose?.();
+        this.dispose = undefined;
+        super.hide();
+      }
+    }();
+  }
+
+  async openSyncSettings(pluginId: string): Promise<void> {
+    const settings = (this.app as App & {
+      setting?: { open(): void; openTabById(id: string): unknown; tabContentContainer?: HTMLElement };
+    }).setting;
+    if (!settings) return;
+    settings.open();
+    await settings.openTabById(pluginId);
+    if (typeof SettingPage !== "function") {
+      this.legacyPage = "sync";
+      this.display();
+      return;
+    }
+    const container = settings.tabContentContainer ?? this.containerEl;
+    const entry = Array.from(container.querySelectorAll<HTMLElement>(".setting-item.mod-navigable"))
+      .find(row => row.querySelector(".setting-item-name")?.textContent === syncTitle());
+    entry?.click();
   }
 
   private workspaceGroups(): Group[] {

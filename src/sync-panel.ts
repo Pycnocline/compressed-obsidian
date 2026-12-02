@@ -1,8 +1,7 @@
 import {Modal,Notice,Setting,type App} from "obsidian";
-import {InlinePanel} from "./inline-panel";
-import {SyncController} from "./sync-controller";
+import type {SyncController} from "./sync-controller";
 import {tr,type EditorSettings} from "./settings";
-import {archiveUrl,normalizeRemoteUrl,readSyncConfig,INDEX_KEY,type SyncConfig,type Snapshot,type Change} from "./sync-model";
+import {archiveUrl,normalizeRemoteUrl,readSyncConfig,INDEX_KEY,type SyncConfig,type Snapshot} from "./sync-model";
 import {pluginKey,profileIds,validPluginId} from "./sync-plugin-model";
 import {deliveryFile,prepareDelivery,type Delivery} from "./file-delivery";
 type BackupRow={id:string;created:number;reason:string;count:number;bytes:number};
@@ -14,7 +13,7 @@ function confirm(app:App,title:string,body:string,action:()=>Promise<unknown>){
   new Setting(modal.contentEl).addButton(b=>b.setButtonText(tr("Cancel","取消")).onClick(()=>modal.close())).addButton(b=>b.setButtonText(tr("Confirm","确认")).setWarning().onClick(()=>{modal.close();void action().catch(e=>new Notice(message(e),8000));}));
   modal.open();
 }
-export class SyncPanel extends InlinePanel {
+export class SyncSettingsView {
   private unsubscribe?:()=>void;
   private statusFrame?:number;
   private status!:HTMLElement;
@@ -34,7 +33,13 @@ export class SyncPanel extends InlinePanel {
   private renderedBusy?:boolean;
   private previews=new Map<string,Awaited<ReturnType<SyncController["conflictVersions"]>>>();
   private draft:SyncConfig;
-  constructor(app:App,private controller:SyncController,private read:()=>EditorSettings,private save:(settings:EditorSettings)=>Promise<void>){super(app,"editor");this.draft=controller.settings;}
+  constructor(
+    private readonly app:App,
+    private readonly controller:SyncController,
+    private readonly read:()=>EditorSettings,
+    private readonly save:(settings:EditorSettings)=>Promise<void>,
+    private readonly contentEl:HTMLElement,
+  ){this.draft=controller.settings;}
   private async run<T>(task:()=>Promise<T>,after?:(value:T)=>void|Promise<void>){
     try{const result=await task();if(this.live)await after?.(result);}
     catch(e){new Notice(message(e),8000);}
@@ -42,8 +47,8 @@ export class SyncPanel extends InlinePanel {
   private button(setting:Setting,title:string,action:()=>void,cta=false){
     setting.addButton(b=>{b.setButtonText(title);if(cta)b.setCta();b.onClick(action);this.actions.push(b.buttonEl);});
   }
-  onOpen(){
-    this.live=true;this.setTitle(tr("Sync and backup","同步与备份"));this.contentEl.addClass("compressed-sync-panel");
+  mount(){
+    this.live=true;this.contentEl.addClass("compressed-sync-settings");
     this.contentEl.empty();this.actions=[];const root=this.contentEl;
     this.status=root.createDiv({cls:"compressed-sync-status",attr:{role:"status","aria-live":"polite"}});
     new Setting(root).setName(tr("Local versioned backups","本地版本备份")).setHeading();
@@ -109,7 +114,8 @@ export class SyncPanel extends InlinePanel {
         if(!persisted)new Notice(tr("Backup credentials are available in this session only.","备份凭证仅在本次会话有效。"));
       }
       password="";passphrase="";backupPassword="";backupPhrase="";root.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(input=>input.value="");
-      this.draft=this.controller.settings;this.renderBackups();
+      this.draft=this.controller.settings;
+      if(this.live)this.renderBackups();
       new Notice(tr("Settings saved","设置已保存"));
     }),true);
     const job=new Setting(root).setName(tr("Backup and sync actions","备份与同步操作"));
@@ -249,8 +255,10 @@ export class SyncPanel extends InlinePanel {
         new Notice(tr("Encrypted backup uploaded.","加密备份已上传。"));
       }));
       this.button(row,tr("Export ZIP","导出 ZIP"),()=>void this.run(()=>this.controller.exportData(s.id),async data=>{
-        await this.delivery?.dispose();this.delivery=await prepareDelivery([deliveryFile("compressed-backup-"+s.id+".zip",data)],this.contentEl.ownerDocument);
-        if(!this.live){await this.delivery.dispose();return;}
+        await this.delivery?.dispose();
+        const delivery=await prepareDelivery([deliveryFile("compressed-backup-"+s.id+".zip",data)],this.contentEl.ownerDocument);
+        if(!this.live){await delivery.dispose();return;}
+        this.delivery=delivery;
         const host=this.deliveryEl;host.empty();
         const row=new Setting(host).setName(tr("Backup ZIP ready","备份 ZIP 已准备"));
         row.addButton(b=>b.setButtonText(tr("Download","下载")).setCta().onClick(()=>this.delivery?.download()));
@@ -283,5 +291,15 @@ export class SyncPanel extends InlinePanel {
     // Keep search above the results, rather than below a potentially long list.
     host.append(list);draw("");host.scrollIntoView({block:"nearest"});
   }
-  onClose(){this.live=false;this.previews.clear();if(this.statusFrame!==undefined)cancelAnimationFrame(this.statusFrame);this.statusFrame=undefined;this.unsubscribe?.();this.unsubscribe=undefined;void this.delivery?.dispose();this.contentEl.empty();}
+  dispose(){
+    this.live=false;
+    this.previews.clear();
+    if(this.statusFrame!==undefined)cancelAnimationFrame(this.statusFrame);
+    this.statusFrame=undefined;
+    this.unsubscribe?.();
+    this.unsubscribe=undefined;
+    void this.delivery?.dispose();
+    this.delivery=undefined;
+    this.contentEl.remove();
+  }
 }

@@ -215,6 +215,34 @@ try{
     assert.equal(await disk(b,"Archive-only.md"),content);
     await settings(a,{autoBackup:false});
   });
+  await step("Sync and backup uses a native settings subpage on desktop and mobile",async()=>{
+    const entry='[...app.setting.tabContentContainer.querySelectorAll(".setting-item.mod-navigable")].find(row=>row.querySelector(".setting-item-name")?.textContent==="Sync and backup")';
+    const page='app.setting.tabContentContainer.querySelector(".compressed-sync-settings")';
+    const button=(text)=>'[...('+page+').querySelectorAll("button")].find(button=>button.textContent==='+JSON.stringify(text)+')';
+    for(const [host,rootEntry] of [[a,true],[b,false]]){
+      const before=await host.ev(controller+".listeners.size");
+      if(rootEntry){
+        await host.ev(expression("app.setting.open();await app.setting.openTabById('compressed-obsidian')"));
+        await wait(()=>host.ev("!!("+entry+")"),"native sync entry in the plugin settings");
+        assert(!await host.ev("!!("+page+")"));
+        await host.ev("("+entry+").click()");
+      }else{
+        assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:sync-backup')"));
+      }
+      await wait(()=>host.ev("!!("+page+")&&!("+page+").closest('.cw-action-page')&&!"+controller+".busy"),"native sync settings mounted");
+      assert.equal(await host.ev(controller+".listeners.size"),before+1);
+      assert.equal(await host.ev("("+page+").querySelectorAll('input[type=password]').length"),4);
+      await host.ev(expression("const input=[...("+page+").querySelectorAll('.setting-item')].find(row=>row.querySelector('.setting-item-name')?.textContent==='Backup interval (minutes)').querySelector('input');input.value='73';input.dispatchEvent(new Event('input',{bubbles:true}));("+button("Save")+").click()"));
+      await wait(()=>host.ev(controller+".settings.backupMinutes===73"),"saved the backup interval in settings");
+      const restoreButtons='[...('+page+').querySelectorAll("button")].filter(button=>button.textContent==="Browse / restore").length';
+      const backups=await host.ev(restoreButtons);
+      await wait(()=>host.ev("!("+button("Backup now")+").disabled"),"settings backup action ready");
+      await host.ev("("+button("Backup now")+").click()");
+      await wait(()=>host.ev(restoreButtons+"==="+(backups+1)),"new local backup appears in the settings history");
+      await host.ev("app.setting.close()");
+      await wait(()=>host.ev("!document.querySelector('.compressed-sync-settings')&&"+controller+".listeners.size==="+before),"settings exit releases the listener");
+    }
+  });
   console.log("PASS "+count+" two-host synchronization checks (desktop and emulated phone).");
 }catch(e){console.error(e);for(const host of hosts)console.error(host.logs.join("").slice(-3000));process.exitCode=1;}
 finally{

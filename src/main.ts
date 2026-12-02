@@ -1,4 +1,5 @@
 import {SyncController} from "./sync-controller";
+import {SyncSettingsView} from "./sync-panel";
 import { MarkdownView, Notice, Plugin, TFile } from "obsidian";
 import { editorExtension, type NoteEditor } from "./obsidian-editor";
 import { EditorSettingsTab, defaults, loadSettings, tr, type EditorSettings } from "./settings";
@@ -27,10 +28,15 @@ export default class CompressedObsidian extends Plugin {
     this.documentViews=this.addChild(new DocumentViews(this,this.app,this.editorSettings.documentViewsEnabled));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.workspaceController.store.setLayoutSettings(this.editorSettings);
-    this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view)));
+    const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view)));
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false));
-    this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings),()=>void this.openSync(true)));
+    const settingsTab = new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings), container => {
+      const view = new SyncSettingsView(this.app, syncController, () => this.editorSettings, settings => this.updateSettings(settings), container);
+      view.mount();
+      return () => view.dispose();
+    });
+    this.addSettingTab(settingsTab);
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("layout-change", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("active-leaf-change", this.refreshEditors));
@@ -49,7 +55,7 @@ export default class CompressedObsidian extends Plugin {
       }
     }));
 
-    this.addCommand({id:"sync-backup",name:tr("Sync and backup","同步与备份"),callback:()=>void this.openSync()});
+    this.addCommand({id:"sync-backup",name:tr("Sync and backup","同步与备份"),callback:()=>void settingsTab.openSyncSettings(this.manifest.id)});
     this.addCommand({
       id:"collaborate-note",
       name:tr("Join or leave collaboration for this note","加入或退出当前笔记的协作"),
@@ -118,11 +124,6 @@ export default class CompressedObsidian extends Plugin {
     for (const editor of this.editors) editor.schedule();
   };
 
-  private async openSync(fromSettings=false){
-    if(fromSettings)(this.app as unknown as {setting?:{close:()=>void}}).setting?.close();
-    if(!this.syncController)return;
-    const {SyncPanel}=await import("./sync-panel");new SyncPanel(this.app,this.syncController,()=>this.editorSettings,s=>this.updateSettings(s)).open();
-  }
   private async openExport(file: TFile): Promise<void> {
     const { openResourceExport } = await import("./export-note");
     openResourceExport(this.app,[file],this.workspaceController?.store.scope||ROOT_SCOPE,"editor");
