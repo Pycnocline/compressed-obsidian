@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ASSET_ROOT, NOTE_ROOT, INDEX_PATH, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, groupKey, legacyId, managedAssetHash, managedId, matchesRule, matchesSearch, hiddenMatch, readAppearance, mergeIndex, readIndex, readView, resourceKind, safeName, validPath, visibleResources, wouldCycle, type CollectionRecord, type Resource } from "../src/workspace-model.ts";
+import { ASSET_ROOT, NOTE_ROOT, INDEX_PATH, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, groupKey, legacyId, managedAssetHash, managedId, matchesRule, matchesSearch, hiddenMatch, readAppearance, readProject, survivingCollection, mergeIndex, readIndex, readView, resourceKind, safeName, validPath, visibleResources, wouldCycle, type CollectionRecord, type Resource } from "../src/workspace-model.ts";
 
 function resource(id:string,title:string,properties:Record<string,unknown>={},tags:string[]=[]):Resource {
   return {id,title,path:title+".md",kind:"note",extension:"md",created:1,modified:2,size:10,tags,properties,available:true,updated:1};
@@ -113,4 +113,28 @@ test("hidden patterns respect literal punctuation and explicit visibility",()=>{
   assert(hiddenMatch({...b,hidden:true},""));
   assert.deepEqual(visibleResources([a,b],{...defaultView(),hiddenPattern:"*draft*"}).map(r=>r.id),["b"]);
   assert.equal(visibleResources([a,b],{...defaultView(),hiddenPattern:"*draft*",showHidden:true}).length,2);
+});
+
+test("project metadata defaults, validates and survives index roundtrip",()=>{
+  const project=folder("project",{kind:"project",project:readProject({goal:"Learn",status:"active",due:"2027-01-20",tasks:[{id:"1",title:"Review",done:true},{id:"1",title:"duplicate"},{id:"2",title:""}],plan:"plan"})});
+  const index=readIndex(JSON.stringify({...emptyIndex(),collections:[project,folder("legacy",{kind:"project"}),folder("folder")]}));
+  assert.deepEqual(index.collections[0]?.project,project.project);
+  assert.deepEqual(index.collections[1]?.project,{goal:"",status:"planned",due:"",tasks:[]});
+  assert.equal(index.collections[2]?.project,undefined);
+  assert.equal(readProject({due:"2026-02-30",status:"invalid"}).due,"");
+});
+test("deleted logical scope resolves nearest live ancestor, unrelated and surviving children stay",()=>{
+  const rows=[folder("parent"),folder("removed",{parent:"parent",deleted:true}),folder("nested",{parent:"removed",deleted:true}),folder("child",{parent:"parent"}),folder("other")];
+  const map=new Map(rows.map(c=>[c.id,c]));
+  assert.equal(survivingCollection("nested",map),"parent");
+  assert.equal(survivingCollection("removed",map),"parent");
+  assert.equal(survivingCollection("child",map),"child");
+  assert.equal(survivingCollection("other",map),"other");
+  assert.equal(survivingCollection("missing",map),undefined);
+});
+test("independent background and foreground colors validate and survive roundtrip",()=>{
+  const c=folder("a",{color:"#345678",backgroundColor:"#abcdef"});
+  assert.deepEqual(readAppearance(c),{icon:undefined,color:"#345678",backgroundColor:"#abcdef",hidden:false});
+  assert.equal(readAppearance({backgroundColor:"url(x)"}).backgroundColor,undefined);
+  assert.equal(readIndex(JSON.stringify({...emptyIndex(),collections:[c]})).collections[0]?.backgroundColor,"#abcdef");
 });

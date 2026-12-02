@@ -48,6 +48,7 @@ export class InlinePanel {
   readonly modalEl:HTMLElement;
   readonly contentEl:HTMLElement;
   private titleEl:HTMLElement;
+  private headerEl:HTMLElement;
   private host?:HTMLElement;
   private observer?:MutationObserver;
   private previous?:HTMLElement;
@@ -63,12 +64,12 @@ export class InlinePanel {
   private key=(e:KeyboardEvent)=>{if(e.key==="Escape"&&!e.isComposing){e.preventDefault();e.stopPropagation();this.close();}};
   constructor(readonly app:App,private surface:Surface="workspace"){
     this.modalEl=document.createElement("section");this.modalEl.className="cw-action-page";
-    const header=this.modalEl.createDiv({cls:"cw-action-header"});
+    const header=this.headerEl=this.modalEl.createDiv({cls:"cw-action-header"});
     const back=header.createEl("button",{cls:"cw-action-back",attr:{"aria-label":tr("Back","返回"),type:"button"}});setIcon(back,"chevron-left");back.onclick=()=>this.close();
     this.titleEl=header.createEl("h3");
     this.contentEl=this.modalEl.createDiv({cls:"cw-action-content"});
   }
-  setTitle(title:string){this.titleEl.textContent=title;}
+  setTitle(title:string){this.titleEl.textContent=title;this.desktopModal?.setTitle(title);}
   open(){
     if(!this.closed)return;
     activePanels.get(this.app)?.close(false);
@@ -87,7 +88,12 @@ export class InlinePanel {
       // desktop. Keep the same action page content and editor selection.
       const panel=this;
       const modal=new class extends Modal {
-        onOpen(){this.modalEl.addClass("cw-desktop-action-modal");this.titleEl.hide();panel.mount(this.contentEl);}
+        onOpen(){
+          this.modalEl.addClass("cw-desktop-action-modal");
+          panel.modalEl.classList.add("cw-desktop-panel");panel.headerEl.hidden=true;
+          this.setTitle(panel.titleEl.textContent||tr("Resource actions","资源操作"));
+          panel.mount(this.contentEl);
+        }
         onClose(){panel.desktopModal=undefined;panel.close();this.contentEl.empty();}
       }(this.app);
       this.desktopModal=modal;modal.shouldRestoreSelection=false;modal.open();return;
@@ -127,9 +133,9 @@ export class InlinePanel {
     this.host=host;this.mounted=true;
     this.drawerEl=host.closest<HTMLElement>(".workspace-drawer")||undefined;
     // Preserve the original view and its scroll/selection beneath the page.
-    host.classList.add("cw-has-action");host.append(this.modalEl);
+    if(!this.desktopModal)host.classList.add("cw-has-action");host.append(this.modalEl);
     this.modalEl.classList.toggle("cw-in-drawer",!!this.drawerEl);
-    this.modalEl.addEventListener("keydown",this.key);
+    if(!this.desktopModal)this.modalEl.addEventListener("keydown",this.key);
     if(this.drawerEl)this.swipeCleanup=installSwipeBack(this.modalEl,()=>!this.closed,()=>this.close());
     this.observer=new MutationObserver(()=>{
       if(!this.modalEl.isConnected||!host.isConnected||this.drawer?.collapsed||this.drawerEl?.style.display==="none")this.close(false);

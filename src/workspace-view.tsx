@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent, type PointerEvent, type ReactNode } from "react";
 import { EditorIcon } from "./editor-icons";
 import { tr } from "./settings";
-import { groupKey, VIEW_MODES, visibleResources, validTitle, isMetadata, type CollectionRecord, type GroupMode, type Resource, type SortMode, type ViewConfig, type ViewMode } from "./workspace-model";
+import { groupKey, VIEW_MODES, visibleResources, validTitle, isMetadata, survivingCollection, defaultProject, PROJECT_STATUSES, type ProjectStatus, type CollectionRecord, type GroupMode, type Resource, type SortMode, type ViewConfig, type ViewMode } from "./workspace-model";
 import { ARCHIVED_SCOPE, COLLECTION_SCOPE, PHYSICAL_SCOPE, PROPERTY_SCOPE, RECENT_SCOPE, ROOT_SCOPE, TAG_SCOPE, UNREFERENCED_SCOPE, RESOURCE_DRAG_TYPE, SHORTCUT_SCOPE, UNTAGGED_SCOPE, WorkspaceStore } from "./workspace-store";
 import { AppearancePanel, ViewOptionsPanel, CollectionEditor, CollectionPicker, ConfirmPrompt, kindLabel, kinds, ResourcePicker, runWorkspace } from "./workspace-dialogs";
 
@@ -77,7 +77,7 @@ function ResourceTile({store,r,mode,view,onOpen,onMenu,depth=0,expanded,onExpand
   const image=mode==="gallery"||mode==="cards"||(mode==="summary"&&view.showImages&&(r.kind==="image"||store.children(r.id).some(x=>x.kind==="image")));
   const children=r.kind==="note"?store.children(r.id).length:0;
   return <div className={"cw-resource cw-resource-"+mode+(selected?" is-active":"")} data-resource-id={r.id} data-resource-kind={r.kind}
-    style={{"--cw-depth":depth,"--cw-custom-color":r.color,"--cw-title-lines":view.titleLines,"--cw-preview-lines":view.previewLines} as CSSProperties} draggable={!Platform.isMobile}
+    style={{"--cw-depth":depth,"--cw-custom-color":r.color,"--cw-custom-background":r.backgroundColor,"--cw-title-lines":view.titleLines,"--cw-preview-lines":view.previewLines} as CSSProperties} draggable={!Platform.isMobile}
     onDragStart={event=>{event.dataTransfer.setData(dragType,r.id);event.dataTransfer.effectAllowed="link";}}>
     {onExpand&&children>0&&<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} onClick={onExpand}/>}
     {edit?<div className="cw-resource-open cw-resource-editing"><span className="cw-custom-icon"><EditorIcon name={r.icon||typeIcons[r.kind]}/></span><InlineField edit={edit} close={closeEdit} compact/></div>:<button className="cw-resource-open" title={r.title||r.path} onClick={onOpen}>
@@ -159,10 +159,59 @@ function CanvasView({resources,view,update,render}:{
     </div>
   </div>;
 }
+function useTreeMotion(ref: {current:HTMLElement|null},selector:string){
+  type Snapshot={rect:DOMRect;clone:HTMLElement};
+  const pending=useRef<Map<string,Snapshot>|null>(null);
+  const running=useRef<Animation[]>([]);
+  const ghosts=useRef<HTMLElement[]>([]);
+  const clear=()=>{for(const a of running.current)a.cancel();running.current=[];for(const e of ghosts.current)e.remove();ghosts.current=[];};
+  const capture=()=>{
+    const root=ref.current;if(!root||root.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+    clear();
+    const bounds=root.getBoundingClientRect(),rows=new Map<string,Snapshot>();
+    for(const el of root.querySelectorAll<HTMLElement>(selector)){
+      const rect=el.getBoundingClientRect(),key=el.dataset.motionKey||el.dataset.collectionId||el.dataset.navId||el.dataset.path||el.dataset.shortcutId||el.dataset.section;
+      if(!key||!rect.height||rect.bottom<bounds.top||rect.top>bounds.bottom)continue;
+      rows.set(key,{rect,clone:el.cloneNode(true) as HTMLElement});
+    }
+    pending.current=rows;
+  };
+  useLayoutEffect(()=>{
+    const old=pending.current,root=ref.current;pending.current=null;if(!old||!root)return;
+    const bounds=root.getBoundingClientRect(),options={duration:180,easing:"cubic-bezier(.2,.75,.25,1)"};
+    for(const el of root.querySelectorAll<HTMLElement>(selector)){
+      const key=el.dataset.motionKey||el.dataset.collectionId||el.dataset.navId||el.dataset.path||el.dataset.shortcutId||el.dataset.section;
+      const rect=el.getBoundingClientRect();if(!key||!rect.height)continue;
+      const before=old.get(key);old.delete(key);
+      if(rect.bottom<bounds.top||rect.top>bounds.bottom)continue;
+      if(before){const dy=before.rect.top-rect.top;if(Math.abs(dy)>1)running.current.push(el.animate([{transform:`translateY(${dy}px)`},{transform:"translateY(0)"}],options));}
+      else running.current.push(el.animate([{opacity:0,transform:"translateY(-5px)"},{opacity:1,transform:"translateY(0)"}],options));
+    }
+    for(const {rect,clone} of old.values()){
+      // Clamp to the scrolling viewport. A removed row never covers the
+      // calendar, toolbar or other pane and cannot receive input.
+      const top=Math.max(bounds.top,rect.top),bottom=Math.min(bounds.bottom,rect.bottom);
+      if(bottom<=top)continue;
+      const layer=root.ownerDocument.createElement("div");layer.className="cw-tree-exit-ghost";
+      layer.inert=true;layer.setAttribute("aria-hidden","true");
+      Object.assign(layer.style,{position:"absolute",top:(top-bounds.top+root.scrollTop)+"px",left:(rect.left-bounds.left+root.scrollLeft)+"px",width:rect.width+"px",height:(bottom-top)+"px",overflow:"hidden",pointerEvents:"none",zIndex:"20"});
+      Object.assign(clone.style,{position:"absolute",top:(rect.top-top)+"px",width:"100%",height:rect.height+"px"});
+      // Append in the themed workspace root so row CSS and tokens apply.
+      for(const e of [clone,...clone.querySelectorAll<HTMLElement>("*")]){for(const k of ["data-motion-key","data-collection-id","data-nav-id","data-path","data-shortcut-id","data-section","id","aria-label"])e.removeAttribute(k);}
+      layer.append(clone);root.append(layer);ghosts.current.push(layer);
+      const animation=layer.animate([{opacity:1,transform:"translateY(0)"},{opacity:0,transform:"translateY(-6px)"}],options);
+      running.current.push(animation);animation.finished.then(()=>layer.remove()).catch(()=>layer.remove());
+    }
+  });
+  useEffect(()=>clear,[]);
+  return capture;
+}
 /** Browse the actual vault tree, including empty folders and managed
  * storage. Logical titles, membership, attachment grouping and resource
  * filters are deliberately not involved in this view. */
 function PhysicalDirectory({store,open,initialPath,revision}:{store:WorkspaceStore;open:(file:TFile)=>void;initialPath:string;revision:number}){
+  const motionRef=useRef<HTMLDivElement>(null);
+  const capture=useTreeMotion(motionRef,".cw-physical-row[data-path]");
   const [expanded,setExpanded]=useState<Set<string>>(()=>new Set(initialPath.split("/").filter(Boolean).map((_,i,parts)=>parts.slice(0,i+1).join("/"))));
   const rows=useMemo(()=>{
     const items:{file:TFile|TFolder;depth:number}[]=[];
@@ -177,10 +226,10 @@ function PhysicalDirectory({store,open,initialPath,revision}:{store:WorkspaceSto
     };
     walk(store.app.vault.getRoot(),0);return items;
   },[store,expanded,revision]);
-  const toggle=(path:string)=>setExpanded(old=>{const next=new Set(old);if(next.has(path))next.delete(path);else next.add(path);return next;});
+  const toggle=(path:string)=>{capture();setExpanded(old=>{const next=new Set(old);if(next.has(path))next.delete(path);else next.add(path);return next;});};
   return <div className="cw-physical-tree" aria-label={tr("Original directory tree","原始目录树")}>
-    <div className="cw-physical-heading"><span>{tr("Vault root","仓库根目录")} /</span><IconButton icon="list-tree" label={tr("Expand all folders","展开全部目录")} onClick={()=>setExpanded(new Set(store.app.vault.getAllLoadedFiles().filter(f=>f instanceof TFolder).map(f=>f.path)))}/><IconButton icon="fold-vertical" label={tr("Collapse all folders","折叠全部目录")} onClick={()=>setExpanded(new Set())}/></div>
-    <div className="cw-physical-scroll" role="tree">
+    <div className="cw-physical-heading"><span>{tr("Vault root","仓库根目录")} /</span><IconButton icon="list-tree" label={tr("Expand all folders","展开全部目录")} onClick={()=>{capture();setExpanded(new Set(store.app.vault.getAllLoadedFiles().filter(f=>f instanceof TFolder).map(f=>f.path)));}}/><IconButton icon="fold-vertical" label={tr("Collapse all folders","折叠全部目录")} onClick={()=>{capture();setExpanded(new Set());}}/></div>
+    <div ref={motionRef} className="cw-physical-scroll" role="tree">
       {rows.map(({file,depth})=>{
         const folder=file instanceof TFolder;
         const isOpen=folder&&expanded.has(file.path);
@@ -191,6 +240,26 @@ function PhysicalDirectory({store,open,initialPath,revision}:{store:WorkspaceSto
       })}
       {!rows.length&&<div className="cw-empty">{tr("Empty vault","空仓库")}</div>}
     </div>
+  </div>;
+}
+function ProjectOverview({store,project,open}:{store:WorkspaceStore;project:CollectionRecord;open:(r:Resource)=>void}){
+  const details=project.project||defaultProject(),[show,setShow]=useState(false),[task,setTask]=useState("");
+  const [goal,setGoal]=useState(details.goal);
+  useEffect(()=>setGoal(details.goal),[details.goal]);
+  const done=details.tasks.filter(t=>t.done).length;
+  const update=(patch:Partial<import("./workspace-model").ProjectDetails>)=>runWorkspace(()=>store.updateProject(project.id,patch));
+  const labels:Record<ProjectStatus,string>={planned:tr("Planned","待开始"),active:tr("Active","进行中"),paused:tr("Paused","暂停"),completed:tr("Completed","已完成")};
+  const createTask=()=>{if(!validTitle(task.trim()))return;runWorkspace(()=>{store.addProjectTask(project.id,task);setTask("");});};
+  return <div className="cw-project-overview" data-project-id={project.id}>
+    <button className="cw-project-heading" aria-expanded={show} onClick={()=>setShow(v=>!v)}><EditorIcon name="briefcase-business"/><span>{tr("Project overview","项目概览")}</span><span className="cw-project-status">{labels[details.status]} · {done}/{details.tasks.length}</span><EditorIcon name={show?"chevron-down":"chevron-right"}/></button>
+    <div className={"cw-disclosure"+(show?" is-open":"")} inert={!show}><div className="cw-disclosure-inner"><div className="cw-project-content">
+      <label>{tr("Goal","目标")}<textarea aria-label={tr("Project goal","项目目标")} rows={2} value={goal} onChange={e=>setGoal(e.currentTarget.value)} onBlur={()=>{if(goal!==details.goal)update({goal});}}/></label>
+      <div className="cw-project-fields"><label>{tr("Status","状态")}<select aria-label={tr("Project status","项目状态")} value={details.status} onChange={e=>update({status:e.currentTarget.value as ProjectStatus})}>{PROJECT_STATUSES.map(status=><option key={status} value={status}>{labels[status]}</option>)}</select></label><label>{tr("Due date","截止日期")}<input type="date" aria-label={tr("Project due date","项目截止日期")} value={details.due} onChange={e=>update({due:e.currentTarget.value})}/></label></div>
+      <div className="cw-project-plan"><button onClick={()=>runWorkspace(async()=>{const file=await store.openProjectPlan(project.id);open(store.resourceFor(file));})}><EditorIcon name="file-text"/>{details.plan&&store.fileFor(details.plan)?tr("Open plan","打开计划"):tr("Create plan","创建计划")}</button><button onClick={()=>runWorkspace(()=>store.restoreSession(COLLECTION_SCOPE+project.id))}>{tr("Restore session","恢复会话")}</button></div>
+      <div className="cw-project-progress"><span>{tr("Tasks","任务")} · {done}/{details.tasks.length}</span><progress max={Math.max(1,details.tasks.length)} value={done}/></div>
+      <div className="cw-project-tasks">{details.tasks.map(t=><div className="cw-project-task" key={t.id}><input type="checkbox" checked={t.done} aria-label={t.title} onChange={e=>runWorkspace(()=>store.updateProjectTask(project.id,t.id,{done:e.currentTarget.checked}))}/><span className={t.done?"is-done":""}>{t.title}</span><IconButton icon="x" label={tr("Remove task","移除任务")} onClick={()=>runWorkspace(()=>store.updateProjectTask(project.id,t.id,null))}/></div>)}</div>
+      <div className="cw-project-add"><input value={task} aria-label={tr("New project task","新建项目任务")} placeholder={tr("Add a task","添加任务")} onChange={e=>setTask(e.currentTarget.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing){e.preventDefault();createTask();}}}/><button disabled={!validTitle(task.trim())} onClick={createTask}>{tr("Add","添加")}</button></div>
+    </div></div></div>
   </div>;
 }
 export class ResourceWorkspaceView extends ItemView {
@@ -225,11 +294,13 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
   const [ref,size]=useSize<HTMLDivElement>();
   const [listRef,listSize]=useSize<HTMLDivElement>();
   const [expanded,setExpanded]=useState<Set<string>>(new Set());
+  const navMotionRef=useRef<HTMLDivElement>(null);
+  const captureNavigation=useTreeMotion(navMotionRef,".cw-collection-row[data-collection-id],.cw-nav-row[data-nav-id]:not(.cw-shortcut-row .cw-nav-row),.cw-section[data-section],.cw-shortcut-row[data-shortcut-id]");
   const rootView=store.view(ROOT_SCOPE);
   const closed=useMemo(()=>new Set(rootView.navClosed),[rootView.navClosed]);
   const section=useMemo(()=>new Set(rootView.navSections),[rootView.navSections]);
-  const setClosed=(fn:(old:Set<string>)=>Set<string>)=>runWorkspace(()=>store.setView(ROOT_SCOPE,{navClosed:[...fn(new Set(store.view(ROOT_SCOPE).navClosed))]}));
-  const setSection=(fn:(old:Set<string>)=>Set<string>)=>runWorkspace(()=>store.setView(ROOT_SCOPE,{navSections:[...fn(new Set(store.view(ROOT_SCOPE).navSections))]}));
+  const setClosed=(fn:(old:Set<string>)=>Set<string>)=>{captureNavigation();runWorkspace(()=>store.setView(ROOT_SCOPE,{navClosed:[...fn(new Set(store.view(ROOT_SCOPE).navClosed))]}));};
+  const setSection=(fn:(old:Set<string>)=>Set<string>)=>{captureNavigation();runWorkspace(()=>store.setView(ROOT_SCOPE,{navSections:[...fn(new Set(store.view(ROOT_SCOPE).navSections))]}));};
   const [selection,setSelection]=useState<Set<string>>(new Set());
   const [selecting,setSelecting]=useState(false);
   const [editing,setEditing]=useState<InlineEdit|null>(null);
@@ -243,11 +314,39 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
 
   const [calendar,setCalendar]=useState(false);
   const [month,setMonth]=useState(()=>new Date(new Date().getFullYear(),new Date().getMonth(),1));
+  const monthDirection=useRef(1),calendarRef=useRef<HTMLDivElement>(null),monthGrid=useRef<HTMLDivElement>(null),outgoingMonth=useRef<HTMLElement|null>(null);
+  const shiftMonth=(direction:number)=>{
+    outgoingMonth.current?.remove();outgoingMonth.current=null;
+    const grid=monthGrid.current;
+    if(grid&&!grid.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches){
+      const clone=grid.cloneNode(true) as HTMLElement;
+      clone.classList.add("cw-calendar-outgoing");clone.inert=true;clone.setAttribute("aria-hidden","true");
+      grid.parentElement?.append(clone);outgoingMonth.current=clone;
+    }
+    monthDirection.current=direction;setMonth(m=>new Date(m.getFullYear(),m.getMonth()+direction,1));
+  };
+  useLayoutEffect(()=>{
+    const root=calendarRef.current;if(!root||!calendar)return;
+    return installSwipeBack(root,()=>true,direction=>shiftMonth(direction==="left"?1:-1));
+  },[calendar,store.calendarPosition]);
+  const lastMonth=useRef(+month);
+  useLayoutEffect(()=>{
+    if(lastMonth.current===+month)return;lastMonth.current=+month;
+    const grid=monthGrid.current;if(!grid||grid.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+    const direction=monthDirection.current,options={duration:220,easing:"cubic-bezier(.2,.75,.25,1)"};
+    const a=grid.animate([{transform:`translateX(${direction*100}%)`},{transform:"translateX(0)"}],options);
+    const outgoing=outgoingMonth.current;
+    const exit=outgoing?.animate([{transform:"translateX(0)"},{transform:`translateX(${-direction*100}%)`}],options);
+    const cleanup=()=>{outgoing?.remove();if(outgoingMonth.current===outgoing)outgoingMonth.current=null;};
+    exit?.finished.then(cleanup).catch(cleanup);
+    return()=>{a.cancel();exit?.cancel();cleanup();};
+  },[month]);
   const history=useRef<string[]>([]);
   const historyIndex=useRef(-1);
   const scrollRef=useRef(0);
   const scrollTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const input=useRef<HTMLInputElement>(null);
+  const mobile=!!ref.current?.ownerDocument.body.classList.contains("is-mobile");
   const wide=size.width>=store.layoutWidth;
   const physicalScope=scope.startsWith(PHYSICAL_SCOPE);
   const c=store.collection(scope),view=store.view(scope);
@@ -260,7 +359,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
   const units=useMemo(()=>makeUnits(resources,mode,view,columns,store,expanded),[resources,mode,view,columns,store,expanded]);
   useEffect(()=>{store.setScope(scope);scrollRef.current=store.view(scope).scroll;onNavigate(scope,pane);},[scope,pane]);
   const update=(patch:Partial<ViewConfig>)=>runWorkspace(()=>store.setView(scope,patch));
-  const rememberScroll=()=>{clearTimeout(scrollTimer.current);if(scrollRef.current!==store.view(scope).scroll&&!store.storageBlocked)update({scroll:scrollRef.current});};
+  const rememberScroll=()=>{clearTimeout(scrollTimer.current);if(scope.startsWith(COLLECTION_SCOPE)&&!store.collection(scope))return;if(scrollRef.current!==store.view(scope).scroll&&!store.storageBlocked)update({scroll:scrollRef.current});};
   useEffect(()=>()=>{clearTimeout(scrollTimer.current);},[]);
   const onScrollPosition=(y:number)=>{
     scrollRef.current=y;clearTimeout(scrollTimer.current);
@@ -296,7 +395,16 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
     if(!store.storageBlocked)store.setView(targetScope,{selected:r.id,session:[r.id,...current.session.filter(x=>x!==r.id)].slice(0,40)});
     const target=store.app.workspace.getLeaf(false);await openDocumentResource(store.app,file,target);store.app.workspace.setActiveLeaf(target,{focus:false});
   };
-  const stepHistory=(direction:number)=>{const index=historyIndex.current+direction;if(index>=0&&index<history.current.length){historyIndex.current=index;navigate(history.current[index]!,"list",false);}};
+  const recoverScope=(value:string)=>{
+    if(!value.startsWith(COLLECTION_SCOPE))return value;
+    const id=survivingCollection(value.slice(COLLECTION_SCOPE.length),store.collections);
+    return id?COLLECTION_SCOPE+id:ROOT_SCOPE;
+  };
+  useEffect(()=>{
+    const recovered=recoverScope(scope);
+    if(recovered!==scope){clearTimeout(scrollTimer.current);setScope(recovered);store.setScope(recovered);onNavigate(recovered,pane);}
+  },[revision,scope,pane]);
+  const stepHistory=(direction:number)=>{let index=historyIndex.current+direction;while(index>=0&&index<history.current.length){const target=recoverScope(history.current[index]!);if(target!==scope){historyIndex.current=index;navigate(target,"list",false);return;}index+=direction;}};
   const createNote=(targetScope=scope,body="")=>editField(tr("New note","新建笔记"),"",async name=>{
     const file=await store.createNote(name,targetScope,body);await openFile(store.resourceFor(file),targetScope);
   });
@@ -361,20 +469,20 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
     if(folder.home)addMenu(menu,tr("Clear homepage","取消首页"),"x",()=>store.setHome(folder.id,undefined));
     addMenu(menu,tr("Link another project or folder","关联其他项目或文件夹"),"link",()=>new CollectionPicker(store,other=>store.updateCollection(folder.id,{related:[...new Set([...folder.related,other.id])]}),folder.id).open());
     if(folder.related.length)addMenu(menu,tr("Clear linked projects","清除关联项目"),"unlink",()=>store.updateCollection(folder.id,{related:[]}));
-    addMenu(menu,tr("Save editor session","保存编辑器会话"),"save",()=>store.captureSession(COLLECTION_SCOPE+folder.id));
+    if(folder.kind==="project"){addMenu(menu,tr("Save editor session","保存编辑器会话"),"save",()=>store.captureSession(COLLECTION_SCOPE+folder.id));
     addMenu(menu,tr("Restore editor session","恢复编辑器会话"),"panels-top-left",async()=>{
       navigate(COLLECTION_SCOPE+folder.id);store.setScope(COLLECTION_SCOPE+folder.id);
       await store.restoreSession(COLLECTION_SCOPE+folder.id);
-    });
-    addMenu(menu,folder.archived?tr("Restore project","恢复项目"):tr("Archive project","归档项目"),folder.archived?"archive-restore":"archive",()=>{store.updateCollection(folder.id,{archived:!folder.archived});if(!folder.archived)navigate(ARCHIVED_SCOPE);});
-    addMenu(menu,tr("Remove virtual folder","移除虚拟文件夹"),"trash-2",()=>new ConfirmPrompt(store.app,tr("Remove folder","移除文件夹"),tr("Only the virtual organization is removed. All real files and subfolders are kept.","仅移除虚拟组织关系；实际文件及子文件夹全部保留。"),()=>{store.removeCollection(folder.id);navigate(ROOT_SCOPE);}).open());
+    });}
+    if(folder.kind==="project"||folder.archived)addMenu(menu,folder.archived?tr("Restore project","恢复项目"):tr("Archive project","归档项目"),folder.archived?"archive-restore":"archive",()=>{store.updateCollection(folder.id,{archived:!folder.archived});if(!folder.archived)navigate(ARCHIVED_SCOPE);});
+    addMenu(menu,tr("Remove virtual folder","移除虚拟文件夹"),"trash-2",()=>new ConfirmPrompt(store.app,tr("Remove folder","移除文件夹"),tr("Only the virtual organization is removed. All real files and subfolders are kept.","仅移除虚拟组织关系；实际文件及子文件夹全部保留。"),()=>{store.removeCollection(folder.id);}).open());
   });
   const toggleSelection=(id:string)=>setSelection(old=>{const next=new Set(old);if(next.has(id))next.delete(id);else next.add(id);return next;});
   const renderTile=(r:Resource,depth=0,override:ViewMode=mode)=><div className={"cw-tile-wrap"+(selecting?" cw-selecting":"")} onContextMenu={e=>{e.preventDefault();resourceMenu(r,e.currentTarget);}}>
     {selecting&&<input type="checkbox" checked={selection.has(r.id)} aria-label={r.title||r.path} onChange={()=>toggleSelection(r.id)}/>}<ResourceTile store={store} r={r} mode={override} depth={depth} view={view} edit={editing?.where==="resource"&&editing.id===r.id?editing:undefined} closeEdit={closeEdit} onOpen={()=>selecting?toggleSelection(r.id):runWorkspace(()=>openFile(r))} onMenu={el=>resourceMenu(r,el)}
     expanded={expanded.has(r.id)} onExpand={["list","tree","summary"].includes(override)?()=>setExpanded(old=>{const next=new Set(old);if(next.has(r.id))next.delete(r.id);else next.add(r.id);return next;}):undefined}/></div>;
-  const navigationRow=(id:string,label:string,icon:string,depth=0,shortcut=false)=> {const appearance=store.view(id);return <button key={id} data-nav-id={id} data-depth={depth} className={"cw-nav-row"+(scope===id?" is-active":"")} style={{"--cw-depth":Math.min(depth,12),"--cw-custom-color":appearance.color} as CSSProperties} onClick={()=>navigate(id)}
-    onContextMenu={e=>{e.preventDefault();showMenu(e.currentTarget,menu=>{addMenu(menu,tr("Icon and color","图标与颜色"),"palette",()=>new AppearancePanel(store.app,label,appearance,patch=>store.setView(id,patch)).open());if(id!==SHORTCUT_SCOPE)addMenu(menu,shortcut?tr("Remove shortcut","移除快捷入口"):tr("Toggle shortcut","切换快捷入口"),"bookmark",()=>store.toggleShortcut(id));addMenu(menu,tr("View preferences","视图偏好"),"sliders-horizontal",()=>new ViewOptionsPanel(store,id).open());});}}
+  const navigationRow=(id:string,label:string,icon:string,depth=0,shortcut=false)=> {const organization=store.collection(id),appearance=organization||store.view(id);return <button key={id} data-nav-id={id} data-depth={depth} className={"cw-nav-row"+(scope===id?" is-active":"")} style={{"--cw-depth":Math.min(depth,12),"--cw-custom-color":appearance.color,"--cw-custom-background":appearance.backgroundColor} as CSSProperties} onClick={()=>navigate(id)}
+    onContextMenu={e=>{e.preventDefault();showMenu(e.currentTarget,menu=>{addMenu(menu,tr("Icon and color","图标与颜色"),"palette",()=>new AppearancePanel(store.app,label,appearance,patch=>organization?store.updateCollection(organization.id,patch):store.setView(id,patch)).open());if(id!==SHORTCUT_SCOPE)addMenu(menu,shortcut?tr("Remove shortcut","移除快捷入口"):tr("Toggle shortcut","切换快捷入口"),"bookmark",()=>store.toggleShortcut(id));addMenu(menu,tr("View preferences","视图偏好"),"sliders-horizontal",()=>new ViewOptionsPanel(store,id).open());});}}
     onDragOver={e=>{if((id.startsWith(TAG_SCOPE)||id.startsWith(PROPERTY_SCOPE)||id===SHORTCUT_SCOPE)&&e.dataTransfer.types.includes(dragType)){e.preventDefault();e.dataTransfer.dropEffect="link";}}}
     onDrop={e=>{const rid=e.dataTransfer.getData(dragType);if(!rid)return;if(id.startsWith(TAG_SCOPE)){e.preventDefault();runWorkspace(()=>store.addTag(rid,id.slice(TAG_SCOPE.length)));}else if(id===SHORTCUT_SCOPE){e.preventDefault();runWorkspace(()=>{if(!rootView.shortcutIds.includes("resource:"+rid))store.toggleShortcut("resource:"+rid);});}else if(id.startsWith(PROPERTY_SCOPE)){const [key,value]=id.slice(PROPERTY_SCOPE.length).split("\u0000");const file=store.fileFor(rid);if(file?.extension==="md"&&key&&value!==undefined){e.preventDefault();runWorkspace(()=>store.setProperty(file,key,value));}}}}>
     <span className="cw-nav-disclosure"/><span className="cw-custom-icon"><EditorIcon name={appearance.icon||icon}/></span><span className="cw-nav-label">{label}</span></button>;};
@@ -397,7 +505,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
   const resizeNav=(e:PointerEvent<HTMLDivElement>)=>{const el=e.currentTarget,start=e.clientX,width=rootView.navWidth;el.setPointerCapture(e.pointerId);const move=(ev:globalThis.PointerEvent)=>{const w=Math.max(160,Math.min(500,width+ev.clientX-start));if(ref.current)ref.current.style.setProperty("--cw-nav-width",w+"px");};const end=(ev:globalThis.PointerEvent)=>{el.removeEventListener("pointermove",move);el.removeEventListener("pointerup",end);el.removeEventListener("pointercancel",end);runWorkspace(()=>store.setView(ROOT_SCOPE,{navWidth:Math.max(160,Math.min(500,width+ev.clientX-start))}));};el.addEventListener("pointermove",move);el.addEventListener("pointerup",end);el.addEventListener("pointercancel",end);};
   const onKeys=(e:import("react").KeyboardEvent<HTMLDivElement>)=>{const target=e.target as HTMLElement;if(target.matches("input,select,textarea,[contenteditable=true]"))return;const focused=target.closest(".cw-resource"),id=focused?.getAttribute("data-resource-id");const idx=resources.findIndex(r=>r.id===id);if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="a"){e.preventDefault();setSelecting(true);setSelection(new Set(resources.map(r=>r.id)));}else if(e.key==="F2"&&id){e.preventDefault();const r=store.resources.get(id);if(r)renameResource(r);}else if(["ArrowDown","ArrowUp","Home","End"].includes(e.key)){const buttons=[...e.currentTarget.querySelectorAll<HTMLElement>(".cw-resource-open,.cw-nav-row,.cw-collection-open")].filter(el=>el.getBoundingClientRect().height>0);const index=buttons.indexOf(target);const next=e.key==="Home"?0:e.key==="End"?buttons.length-1:Math.max(0,Math.min(buttons.length-1,index+(e.key==="ArrowDown"?1:-1)));if(buttons[next]){e.preventDefault();buttons[next]?.focus();}}else if(e.key==="ArrowLeft"&&!wide){e.preventDefault();navigate(scope,"nav");}else if(e.key==="ArrowRight"&&!wide&&pane==="nav"){e.preventDefault();navigate(scope,"list");}};
   const calendarNotes=useMemo(()=>calendar?new Set(store.all.filter(r=>r.kind==="note").flatMap(r=>[r.title,typeof r.properties.date==="string"?r.properties.date:""]).filter(Boolean)):new Set(),[store,revision,calendar]);
-  const calendarPanel=calendar&&<div className={"cw-calendar cw-calendar-"+store.calendarPosition}><div className="cw-calendar-heading"><IconButton icon="chevron-left" label={tr("Previous month","上个月")} onClick={()=>setMonth(m=>new Date(m.getFullYear(),m.getMonth()-1,1))}/><strong>{month.toLocaleDateString(undefined,{year:"numeric",month:"long"})}</strong><IconButton icon="chevron-right" label={tr("Next month","下个月")} onClick={()=>setMonth(m=>new Date(m.getFullYear(),m.getMonth()+1,1))}/></div><div className="cw-calendar-grid">{Array.from({length:42},(_,i)=>{const day=new Date(month.getFullYear(),month.getMonth(),i-(month.getDay()+6)%7+1);const key=dateKey(day);const has=calendarNotes.has(key);return <button key={key} className={(day.getMonth()===month.getMonth()?"":"cw-other-month ")+(key===dateKey(new Date())?"cw-today ":"")+(has?"cw-has-note":"")} onClick={()=>runWorkspace(()=>openDay(day))}>{day.getDate()}</button>;})}</div></div>;
+  const calendarPanel=<div className={"cw-disclosure cw-calendar-wrap"+(calendar?" is-open":"")} inert={!calendar}><div className="cw-disclosure-inner"><div ref={calendarRef} data-cw-no-swipe="" className={"cw-calendar cw-calendar-"+store.calendarPosition}><div className="cw-calendar-heading"><IconButton icon="chevron-left" label={tr("Previous month","上个月")} onClick={()=>shiftMonth(-1)}/><strong>{month.toLocaleDateString(undefined,{year:"numeric",month:"long"})}</strong><IconButton icon="chevron-right" label={tr("Next month","下个月")} onClick={()=>shiftMonth(1)}/></div><div className="cw-calendar-month-viewport"><div className="cw-calendar-grid" ref={monthGrid}>{Array.from({length:42},(_,i)=>{const day=new Date(month.getFullYear(),month.getMonth(),i-(month.getDay()+6)%7+1);const key=dateKey(day);const has=calendarNotes.has(key);return <button key={key} className={(day.getMonth()===month.getMonth()?"":"cw-other-month ")+(key===dateKey(new Date())?"cw-today ":"")+(has?"cw-has-note":"")} onClick={()=>runWorkspace(()=>openDay(day))}>{day.getDate()}</button>;})}</div></div></div></div></div>;
   return <div className={"cw-workspace"+(wide?" cw-wide":"")+(pane==="nav"?" cw-show-nav":" cw-show-list")} ref={ref} style={{"--cw-nav-width":rootView.navWidth+"px"} as CSSProperties} onKeyDown={onKeys}>
     <div className="cw-nav-pane">
       <div className="cw-pane-heading"><strong>{tr("Workspace","工作台")}</strong><IconButton icon="calendar-days" label={tr("Calendar","日历")} onClick={()=>setCalendar(!calendar)}/><button className="cw-icon" aria-label={tr("Workspace options","工作台操作")} onClick={e=>showMenu(e.currentTarget,menu=>{
@@ -407,7 +515,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
       })}><EditorIcon name="ellipsis"/></button><IconButton icon="folder-plus" label={tr("New folder or project","新建文件夹或项目")} onClick={()=>createCollection(undefined)} disabled={store.storageBlocked}/></div>
       {editing?.where==="pane"&&!wide&&pane==="nav"&&<InlineField key={editing.label} edit={editing} close={closeEdit}/>}
       {store.calendarPosition==="top"&&calendarPanel}
-      <div className="cw-nav-scroll">
+      <div ref={navMotionRef} className="cw-nav-scroll">
 
         <div className="cw-shortcuts" data-section="shortcuts">
           <div className="cw-shortcuts-heading">
@@ -417,7 +525,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
           {!closed.has("section:shortcuts")&&<div className="cw-shortcut-children">{rootView.shortcutIds.filter(id=>id!==SHORTCUT_SCOPE).map(id=>{
             if(id.startsWith("resource:")){
               const r=store.resources.get(id.slice(9));return r?.available?<div key={id} className="cw-shortcut-row" data-shortcut-id={id}>
-                <button className="cw-nav-row" data-depth={1} style={{"--cw-depth":1,"--cw-custom-color":r.color} as CSSProperties} title={r.title||r.path} onClick={()=>runWorkspace(()=>openFile(r))}><span className="cw-nav-disclosure"/><span className="cw-custom-icon"><EditorIcon name={r.icon||typeIcons[r.kind]}/></span><span className="cw-nav-label">{r.title||r.path}</span></button>
+                <button className="cw-nav-row" data-depth={1} style={{"--cw-depth":1,"--cw-custom-color":r.color,"--cw-custom-background":r.backgroundColor} as CSSProperties} title={r.title||r.path} onClick={()=>runWorkspace(()=>openFile(r))}><span className="cw-nav-disclosure"/><span className="cw-custom-icon"><EditorIcon name={r.icon||typeIcons[r.kind]}/></span><span className="cw-nav-label">{r.title||r.path}</span></button>
                 <IconButton icon="x" label={tr("Remove shortcut","移除快捷入口")} onClick={()=>runWorkspace(()=>store.toggleShortcut(id))}/>
               </div>:null;
             }
@@ -431,11 +539,11 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
         {navigationRow(RECENT_SCOPE,tr("Recent","最近打开"),"clock")}
         {navigationRow(UNREFERENCED_SCOPE,tr("Unreferenced attachments","未引用附件"),"paperclip")}
         <div className="cw-nav-divider">{tr("Organization","组织")}</div>
-        {tree.map(({folder,depth,children})=><div key={folder.id} className={"cw-collection-row"+(scope===COLLECTION_SCOPE+folder.id?" is-active":"")} style={{"--cw-depth":Math.min(depth,12),"--cw-custom-color":folder.color||activeCollections.find(c=>c.id===folder.parent)?.color} as CSSProperties}
-          data-collection-id={folder.id} data-depth={depth} onDragOver={e=>{if(e.dataTransfer.types.includes(dragType)){e.preventDefault();e.dataTransfer.dropEffect="link";}}} onDrop={e=>{const id=e.dataTransfer.getData(dragType);if(id){e.preventDefault();runWorkspace(()=>store.addMembers(folder.id,[id]));}}}>
+        {tree.map(({folder,depth,children})=><div key={folder.id} className={"cw-collection-row"+(scope===COLLECTION_SCOPE+folder.id?" is-active":"")} style={{"--cw-depth":Math.min(depth,12),"--cw-custom-color":folder.color||activeCollections.find(c=>c.id===folder.parent)?.color,"--cw-custom-background":folder.backgroundColor} as CSSProperties}
+          data-collection-id={folder.id} data-depth={depth} onContextMenu={e=>{e.preventDefault();collectionMenu(folder,e.currentTarget);}} onDragOver={e=>{if(e.dataTransfer.types.includes(dragType)){e.preventDefault();e.dataTransfer.dropEffect="link";}}} onDrop={e=>{const id=e.dataTransfer.getData(dragType);if(id){e.preventDefault();runWorkspace(()=>store.addMembers(folder.id,[id]));}}}>
           {children?<IconButton icon="chevron-right" extra="cw-tree-chevron" expanded={!closed.has(folder.id)} label={closed.has(folder.id)?tr("Expand folder","展开文件夹"):tr("Collapse folder","折叠文件夹")} onClick={()=>setClosed(old=>{const n=new Set(old);if(n.has(folder.id))n.delete(folder.id);else n.add(folder.id);return n;})}/>:<span className="cw-nav-spacer"/>}
-          {editing?.where==="collection"&&editing.id===folder.id&&(wide||pane==="nav")?<div className="cw-collection-open"><span className="cw-custom-icon"><EditorIcon name={collectionIcon(folder)}/></span><InlineField edit={editing} close={closeEdit} compact/></div>:<button className="cw-collection-open" onContextMenu={e=>{e.preventDefault();collectionMenu(folder,e.currentTarget);}} onClick={()=>navigate(COLLECTION_SCOPE+folder.id)}><span className="cw-custom-icon"><EditorIcon name={collectionIcon(folder)}/></span><span className="cw-nav-label">{folder.title}</span><span className="cw-nav-count">{folder.members.length||""}</span></button>}
-          <button className="clickable-icon cw-item-menu" aria-label={tr("Folder options","文件夹操作")} onClick={e=>collectionMenu(folder,e.currentTarget)}><EditorIcon name="ellipsis"/></button>
+          {editing?.where==="collection"&&editing.id===folder.id&&(wide||pane==="nav")?<div className="cw-collection-open"><span className="cw-custom-icon"><EditorIcon name={collectionIcon(folder)}/></span><InlineField edit={editing} close={closeEdit} compact/></div>:<button className="cw-collection-open" onClick={()=>navigate(COLLECTION_SCOPE+folder.id)}><span className="cw-custom-icon"><EditorIcon name={collectionIcon(folder)}/></span><span className="cw-nav-label">{folder.title}</span><span className="cw-nav-count">{folder.members.length||""}</span></button>}
+          {mobile&&<button className="clickable-icon cw-item-menu" aria-label={tr("Folder options","文件夹操作")} onClick={e=>collectionMenu(folder,e.currentTarget)}><EditorIcon name="ellipsis"/></button>}
         </div>)}
         {sectionHeader("tags",tr("Tags","标签"),"tags")}
         {section.has("tags")&&navigationRow(UNTAGGED_SCOPE,tr("Untagged","未标记"),"tag",1)}
@@ -449,13 +557,13 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
     </div>
     {wide&&<div role="separator" aria-label={tr("Resize navigation","调整导航宽度")} className="cw-resize-nav" onPointerDown={resizeNav}/>}
     <div className="cw-list-pane" ref={listRef}>
-      <div className="cw-pane-heading cw-list-heading">
+      <div className="cw-pane-heading cw-list-heading" onContextMenu={e=>{if(c){e.preventDefault();collectionMenu(c,e.currentTarget);}}}>
         {!wide&&<IconButton icon="chevron-left" label={tr("Back to navigation","返回导航")} onClick={backToNavigation}/>}
-        {editing?.where==="collection"&&c?.id===editing.id&&(!wide&&pane==="list"||!tree.some(x=>x.folder.id===editing.id))?<InlineField edit={editing} close={closeEdit} compact/>:<strong title={title}>{title}</strong>}
+        {editing?.where==="collection"&&c?.id===editing.id&&(!wide&&pane==="list"||!tree.some(x=>x.folder.id===editing.id))?<InlineField edit={editing} close={closeEdit} compact/>:<strong title={title} style={{color:c?.color||view.color}}>{title}</strong>}
         {wide&&<><IconButton icon="chevron-left" label={tr("Previous location","上一个位置")} disabled={historyIndex.current<=0} onClick={()=>stepHistory(-1)}/><IconButton icon="chevron-right" label={tr("Next location","下一个位置")} disabled={historyIndex.current>=history.current.length-1} onClick={()=>stepHistory(1)}/></>}
         {!physicalScope&&<><IconButton icon="sliders-horizontal" label={tr("View preferences","视图偏好")} onClick={()=>new ViewOptionsPanel(store,scope).open()}/>
         <IconButton icon="list-checks" label={tr("Select resources","选择资源")} onClick={()=>{setSelecting(!selecting);setSelection(new Set());}}/>
-        {c&&<button className="clickable-icon cw-icon" aria-label={tr("Folder options","文件夹操作")} onClick={e=>collectionMenu(c,e.currentTarget)}><EditorIcon name="ellipsis"/></button>}
+        {c&&mobile&&<button className="clickable-icon cw-icon" aria-label={tr("Folder options","文件夹操作")} onClick={e=>collectionMenu(c,e.currentTarget)}><EditorIcon name="ellipsis"/></button>}
         <button className="clickable-icon cw-icon" aria-label={tr("Add resource","添加资源")} disabled={store.storageBlocked} onClick={e=>showMenu(e.currentTarget,menu=>{
           addMenu(menu,tr("New note","新建笔记"),"file-plus",()=>createNote());
           addMenu(menu,tr("New folder or project","新建文件夹或项目"),"folder-plus",()=>createCollection(c?.id));
@@ -467,6 +575,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
       </div>
       {editing?.where==="pane"&&(wide||pane==="list")&&<InlineField key={editing.label} edit={editing} close={closeEdit}/>}
       {store.storageBlocked&&<div className="cw-warning">{tr("Workspace metadata could not be loaded. Files are read-only here until it is restored.","工作台元数据无法加载，恢复前此处仅浏览文件。")}</div>}
+      {c?.kind==="project"&&<ProjectOverview key={c.id} store={store} project={c} open={r=>runWorkspace(()=>openFile(r))}/>}
       {c?.home&&store.resources.get(c.home)?.available&&<button className="cw-home" onClick={()=>runWorkspace(()=>openFile(store.resources.get(c.home!)!))}><EditorIcon name="home"/><span>{store.resources.get(c.home)?.title}</span></button>}
       {c?.related.length? <div className="cw-related">{c.related.map(id=>store.collections.get(id)).filter((x):x is CollectionRecord=>!!x&&!x.deleted).map(other=><button key={other.id} onClick={()=>navigate(COLLECTION_SCOPE+other.id)}><EditorIcon name="link"/>{other.title}</button>)}</div>:null}
       {physicalScope?<PhysicalDirectory key={scope} store={store} revision={revision} initialPath={scope.slice(PHYSICAL_SCOPE.length)} open={file=>runWorkspace(async()=>{
@@ -474,7 +583,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,onNavigate}:{
         // Do not create an indexed ResourceRecord for those files.
         if(isMetadata(file.path)){await store.app.workspace.getLeaf(false).openFile(file);return;}
         await openFile(store.resourceFor(file));
-      })}/>:scope===ARCHIVED_SCOPE?<div className="cw-archive">{archiveCollections.map(folder=><div key={folder.id}><button onClick={()=>navigate(COLLECTION_SCOPE+folder.id)}><EditorIcon name={collectionIcon(folder)}/>{folder.title}</button><button className="clickable-icon" aria-label={tr("Folder options","文件夹操作")} onClick={e=>collectionMenu(folder,e.currentTarget)}><EditorIcon name="ellipsis"/></button></div>)}</div>:<>
+      })}/>:scope===ARCHIVED_SCOPE?<div className="cw-archive">{archiveCollections.map(folder=><div key={folder.id} className="cw-archived-row" style={{"--cw-custom-color":folder.color,"--cw-custom-background":folder.backgroundColor} as CSSProperties} onContextMenu={e=>{e.preventDefault();collectionMenu(folder,e.currentTarget);}}><button onClick={()=>navigate(COLLECTION_SCOPE+folder.id)}><EditorIcon name={collectionIcon(folder)}/>{folder.title}</button>{mobile&&<button className="clickable-icon" aria-label={tr("Folder options","文件夹操作")} onClick={e=>collectionMenu(folder,e.currentTarget)}><EditorIcon name="ellipsis"/></button>}</div>)}</div>:<>
       <div className="cw-search"><EditorIcon name="search"/><input aria-label={tr("Search resources","搜索资源")} placeholder={tr("Search resources","搜索资源")} value={view.filter} onChange={e=>update({filter:e.currentTarget.value})}/>{view.filter&&<IconButton icon="x" label={tr("Clear search","清除搜索")} onClick={()=>update({filter:""})}/>}</div>
       <div className="cw-list-tools">
         <FilterChoice label={tr("Display mode","展示方式")} short={mode==="list"?tr("List","列表"):mode==="summary"?tr("Summary","摘要"):tr(...viewLabels[mode])} icon="layout-list" value={mode} onChange={value=>{rememberScroll();update({mode:value as ViewMode,scroll:0});}}>{VIEW_MODES.map(m=><option key={m} value={m}>{tr(...viewLabels[m])}</option>)}</FilterChoice>

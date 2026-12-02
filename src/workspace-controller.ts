@@ -19,7 +19,9 @@ export class WorkspaceController extends Component {
   private observer:MutationObserver|undefined;
   private unsubscribe:()=>void=()=>{};
   private queued=false;
-  private replacing=false;
+  private ensuring:Promise<WorkspaceLeaf|undefined>|undefined;
+  private autoOpenPending=true;
+  private createdLeaves=new Set<WorkspaceLeaf>();
   private disposed=false;
   private enabled:boolean;
   constructor(private readonly plugin:Plugin,private readonly app:App,enabled:boolean){
@@ -55,45 +57,64 @@ export class WorkspaceController extends Component {
   setEnabled(enabled:boolean){
     if(this.enabled===enabled)return;
     this.enabled=enabled;this.store.enabled=enabled;
-    if(enabled)this.schedule();
-    else{this.restoreTitles();void this.restoreExplorers();}
+    if(enabled){this.autoOpenPending=true;this.schedule();}
+    else{this.autoOpenPending=false;this.restoreTitles();void this.restoreExplorers();}
   }
   private readonly schedule=()=>{
     if(this.disposed||this.queued||!this.enabled)return;
     this.queued=true;
-    requestAnimationFrame(()=>{this.queued=false;if(!this.disposed&&this.enabled){this.syncTitles();void this.replaceExplorers().catch(error=>console.warn("Compressed Obsidian: could not replace explorer",error));}});
-  };
-  private async replaceExplorers(){
-    if(this.replacing||!this.enabled||!this.app.workspace.layoutReady)return;
-    this.replacing=true;
-    try{
-      for(const leaf of this.app.workspace.getLeavesOfType("file-explorer")){
-        if(!this.enabled||this.disposed)break;
-        this.originals.set(leaf,leaf.getViewState());
-        await leaf.setViewState({type:WORKSPACE_VIEW,state:{scope:"all",pane:"nav"}});
+    requestAnimationFrame(()=>{
+      this.queued=false;if(this.disposed||!this.enabled)return;
+      this.syncTitles();
+      if(this.autoOpenPending&&this.app.workspace.layoutReady){
+        this.autoOpenPending=false;
+        void this.ensureWorkspace(true).catch(error=>console.warn("Compressed Obsidian: could not open workspace",error));
       }
-    }finally{this.replacing=false;}
+    });
+  };
+  private ensureWorkspace(revealNew:boolean):Promise<WorkspaceLeaf|undefined>{
+    if(this.ensuring)return this.ensuring;
+    const operation=async()=>{
+      if(this.disposed||!this.enabled||!this.app.workspace.layoutReady)return;
+      const workspace=this.app.workspace;
+      const existing=workspace.getLeavesOfType(WORKSPACE_VIEW)[0];
+      if(existing)return existing;
+      // Prefer the existing native file explorer in the left sidedock.
+      // Never replace unrelated tabs or move an existing workspace.
+      const explorer=workspace.getLeavesOfType("file-explorer").find(leaf=>{
+        let item:import("obsidian").WorkspaceItem|null=leaf;
+        while(item){if(item===workspace.leftSplit)return true;item=item.parent;}
+        return false;
+      });
+      const leaf=explorer||workspace.getLeftLeaf(false)||undefined;
+      if(!leaf)return;
+      if(explorer)this.originals.set(leaf,leaf.getViewState());
+      else this.createdLeaves.add(leaf);
+      await leaf.setViewState({type:WORKSPACE_VIEW,state:{scope:"all",pane:"nav"},active:false});
+      if(this.disposed||!this.enabled){await this.restoreExplorer(leaf);return;}
+      if(revealNew){await workspace.revealLeaf(leaf);await leaf.loadIfDeferred();}
+      return leaf;
+    };
+    const pending=operation();this.ensuring=pending;
+    void pending.finally(()=>{if(this.ensuring===pending)this.ensuring=undefined;}).catch(()=>{});
+    return pending;
   }
   async open(){
-    if(!this.enabled)return;
-    await this.replaceExplorers();
-    let leaf=this.app.workspace.getLeavesOfType(WORKSPACE_VIEW)[0];
-    if(!leaf){
-      leaf=this.app.workspace.getLeftLeaf(true)??undefined;
-      if(!leaf)return;
-      this.originals.set(leaf,leaf.getViewState());
-      await leaf.setViewState({type:WORKSPACE_VIEW,state:{scope:"all",pane:"nav"}});
-    }
-    await this.app.workspace.revealLeaf(leaf);
-    await leaf.loadIfDeferred();
+    if(!this.enabled||this.disposed)return;
+    const leaf=await this.ensureWorkspace(false);
+    if(!leaf||!this.enabled||this.disposed)return;
+    await this.app.workspace.revealLeaf(leaf);await leaf.loadIfDeferred();
+  }
+  private async restoreExplorer(leaf:WorkspaceLeaf){
+    const original=this.originals.get(leaf);
+    if(this.createdLeaves.delete(leaf)){leaf.detach();return;}
+    try{await leaf.setViewState(original&&original.type!==WORKSPACE_VIEW?original:{type:"file-explorer",state:{}});}
+    catch(error){console.warn("Compressed Obsidian: restore file explorer",error);}
+    this.originals.delete(leaf);
   }
   private async restoreExplorers(){
-    for(const leaf of this.app.workspace.getLeavesOfType(WORKSPACE_VIEW)){
-      const original=this.originals.get(leaf);
-      try{await leaf.setViewState(original&&original.type!==WORKSPACE_VIEW?original:{type:"file-explorer",state:{}});}
-      catch(error){console.warn("Compressed Obsidian: restore file explorer",error);}
-    }
-    this.originals.clear();
+    for(const leaf of this.app.workspace.getLeavesOfType(WORKSPACE_VIEW))await this.restoreExplorer(leaf);
+    this.originals.clear();this.createdLeaves.clear();
   }
   private desired(view:FileView):string|undefined{
     if(!view.file||isMetadata(view.file.path))return;

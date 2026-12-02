@@ -8,7 +8,7 @@ export type SortMode = "name" | "modified" | "created" | "type" | "manual";
 export type GroupMode = "none" | "type" | "date" | "status" | "tag" | "folder" | "property";
 export type CollectionKind = "folder" | "project" | "query";
 export type ResourceKind = "note" | "image" | "video" | "audio" | "pdf" | "other";
-export interface Appearance { icon?: string; color?: string; hidden?: boolean; }
+export interface Appearance { icon?: string; color?: string; backgroundColor?: string; hidden?: boolean; }
 export interface ResourceRecord extends Appearance {
   id: string; path: string; title?: string; names?: string[]; hash?: string; derivedFrom?: string[];
   updated: number; deleted?: boolean;
@@ -28,9 +28,15 @@ export interface ViewConfig extends Appearance {
   shortcutIds:string[]; recentIds:string[]; navOrder:string[]; navClosed:string[]; navSections:string[]; navWidth:number;
   session: string[]; sessionStates: Record<string, SessionState>; selected?: string;
 }
+export const PROJECT_STATUSES=["planned","active","paused","completed"] as const;
+export type ProjectStatus=typeof PROJECT_STATUSES[number];
+export interface ProjectTask {id:string;title:string;done:boolean;}
+export interface ProjectDetails {goal:string;status:ProjectStatus;due:string;tasks:ProjectTask[];plan?:string;}
+export const defaultProject=():ProjectDetails=>({goal:"",status:"planned",due:"",tasks:[]});
 export interface CollectionRecord extends Appearance {
   id: string; title: string; kind: CollectionKind; parent?: string;
   members: string[]; membership?: Record<string,{present:boolean;updated:number}>; query: QueryRule; view: ViewConfig; related: string[];
+  project?:ProjectDetails;
   home?: string; originalFolder?: string; template?: string; archived: boolean; updated: number; deleted?: boolean;
 }
 export interface WorkspaceIndex { version: 1; resources: ResourceRecord[]; collections: CollectionRecord[]; scopes: ScopeRecord[] }
@@ -65,7 +71,7 @@ export function validTitle(title:string):boolean{return title.trim().length>0&&t
 export function validPath(path:string):boolean{return !!path&&!path.startsWith("/")&&!path.split("/").some(p=>!p||p==="."||p==="..")&&!/[\\\x00-\x1f]/.test(path);}
 export function readAppearance(input:unknown):Appearance{
   const v=record(input);
-  return {icon:typeof v.icon==="string"&&/^[a-z0-9-]{1,80}$/.test(v.icon)?v.icon:undefined,color:typeof v.color==="string"&&/^#[0-9a-f]{6}$/i.test(v.color)?v.color:undefined,hidden:v.hidden===true};
+  return {icon:typeof v.icon==="string"&&/^[a-z0-9-]{1,80}$/.test(v.icon)?v.icon:undefined,color:typeof v.color==="string"&&/^#[0-9a-f]{6}$/i.test(v.color)?v.color:undefined,...(typeof v.backgroundColor==="string"&&/^#[0-9a-f]{6}$/i.test(v.backgroundColor)?{backgroundColor:v.backgroundColor}:{}),hidden:v.hidden===true};
 }
 const strings=(v:unknown):string[]=>Array.isArray(v)?[...new Set(v.filter((x):x is string=>typeof x==="string"))]:[];
 const record=(v:unknown):Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v)?v as Record<string,unknown>:{};
@@ -103,6 +109,30 @@ export function readQuery(input:unknown):QueryRule {
   if(["all","note","image","video","audio","pdf","other"].includes(String(q.kind)))base.kind=q.kind as QueryRule["kind"];
   return base;
 }
+export function readProject(input:unknown):ProjectDetails{
+  const v=record(input),base=defaultProject();
+  if(typeof v.goal==="string")base.goal=v.goal;
+  if(PROJECT_STATUSES.includes(v.status as ProjectStatus))base.status=v.status as ProjectStatus;
+  if(typeof v.due==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v.due)){
+    const time=Date.parse(v.due+"T00:00:00Z");if(Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===v.due)base.due=v.due;
+  }
+  if(typeof v.plan==="string"&&v.plan)base.plan=v.plan;
+  const seen=new Set<string>();
+  if(Array.isArray(v.tasks))for(const item of v.tasks){
+    const t=record(item);if(typeof t.id!=="string"||!t.id||seen.has(t.id)||typeof t.title!=="string"||!validTitle(t.title))continue;
+    seen.add(t.id);base.tasks.push({id:t.id,title:t.title,done:t.done===true});
+  }
+  return base;
+}
+/** Keep the active logical scope unless it was deleted; recover the
+ * nearest live ancestor even for tombstones received from another device. */
+export function survivingCollection(id:string,collections:ReadonlyMap<string,CollectionRecord>):string|undefined{
+  const seen=new Set<string>();let current:string|undefined=id;
+  while(current&&!seen.has(current)){
+    seen.add(current);const c=collections.get(current);if(!c)return;
+    if(!c.deleted)return c.id;current=c.parent;
+  }
+}
 export function readIndex(raw:string):WorkspaceIndex {
   const data=record(JSON.parse(raw));
   if(data.version!==1||!Array.isArray(data.resources)||!Array.isArray(data.collections)||!Array.isArray(data.scopes))throw Error("Unsupported or invalid workspace index");
@@ -117,7 +147,7 @@ export function readIndex(raw:string):WorkspaceIndex {
     if(typeof v.id!=="string"||typeof v.title!=="string"||!["folder","project","query"].includes(String(v.kind)))throw Error("Invalid collection record");
     return {...readAppearance(v),id:v.id,title:v.title,kind:v.kind as CollectionKind,parent:typeof v.parent==="string"?v.parent:undefined,members:strings(v.members),related:strings(v.related),
       membership:Object.fromEntries(Object.entries(record(v.membership)).flatMap(([id,x])=>{const m=record(x);return typeof m.present==="boolean"&&typeof m.updated==="number"&&Number.isFinite(m.updated)?[[id,{present:m.present,updated:m.updated}]]:[];})),
-      query:readQuery(v.query),view:readView(v.view),home:typeof v.home==="string"?v.home:undefined,originalFolder:typeof v.originalFolder==="string"?v.originalFolder:undefined,template:typeof v.template==="string"?v.template:undefined,archived:v.archived===true,updated:stamp(v),deleted:v.deleted===true};
+      project:v.kind==="project"||v.project!==undefined?readProject(v.project):undefined,query:readQuery(v.query),view:readView(v.view),home:typeof v.home==="string"?v.home:undefined,originalFolder:typeof v.originalFolder==="string"?v.originalFolder:undefined,template:typeof v.template==="string"?v.template:undefined,archived:v.archived===true,updated:stamp(v),deleted:v.deleted===true};
   });
   const scopes:ScopeRecord[]=data.scopes.map(item=>{
     const v=record(item);if(typeof v.id!=="string")throw Error("Invalid scope record");

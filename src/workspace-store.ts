@@ -1,5 +1,5 @@
 import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView } from "obsidian";
-import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type QueryRule, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
+import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultProject, readProject, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type QueryRule, type ProjectDetails, type ProjectTask, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
 import { defaults, tr, type EditorSettings } from "./settings";
 
 const stores = new WeakMap<App, WorkspaceStore>();
@@ -29,6 +29,7 @@ export class WorkspaceStore extends Component {
   private readonly listeners = new Set<()=>void>();
   private readonly summaries = new Map<string,{modified:number,text:string}>();
   private readonly pendingResources = new Map<string,ResourceRecord>();
+  private readonly pendingProjectPlans=new Map<string,Promise<TFile>>();
   private readonly pendingCollections = new Map<string,CollectionRecord>();
   private readonly pendingScopes = new Map<string,ScopeRecord>();
   private readonly imports = new Map<string,Promise<TFile>>();
@@ -236,7 +237,7 @@ export class WorkspaceStore extends Component {
   titleFor(file:TFile):string{return this.resourceFor(file).title||file.basename;}
   fileFor(id:string):TFile|null{const r=this.resources.get(id);return r?.available?this.app.vault.getFileByPath(r.path):null;}
   private saveResource(r:ResourceRecord){
-    const record:ResourceRecord={id:r.id,path:r.path,title:r.title,names:r.names,derivedFrom:r.derivedFrom,hash:r.hash,icon:r.icon,color:r.color,hidden:r.hidden,updated:r.updated,deleted:r.deleted};
+    const record:ResourceRecord={id:r.id,path:r.path,title:r.title,names:r.names,derivedFrom:r.derivedFrom,hash:r.hash,icon:r.icon,color:r.color,backgroundColor:r.backgroundColor,hidden:r.hidden,updated:r.updated,deleted:r.deleted};
     this.records.set(record.id,record);this.pendingResources.set(record.id,record);this.queueWrite();
   }
   private renamePath(oldPath:string,file:TFile,knownId?:string){
@@ -310,21 +311,51 @@ export class WorkspaceStore extends Component {
   createCollection(title:string,kind:CollectionKind,parent?:string):CollectionRecord{
     this.requireWritable();if(!validTitle(title))throw Error("Invalid title");
     if(parent&&!this.listCollections(true).some(c=>c.id===parent))throw Error("Invalid parent");
-    const c:CollectionRecord={id:newId(),title:title.trim(),kind,parent,members:[],query:defaultQuery(),view:defaultView(),related:[],archived:false,updated:this.tick()};
+    const c:CollectionRecord={id:newId(),title:title.trim(),kind,parent,members:[],query:defaultQuery(),view:defaultView(),related:[],project:kind==="project"?defaultProject():undefined,archived:false,updated:this.tick()};
     this.saveCollection(c);return c;
   }
   private saveCollection(c:CollectionRecord){this.collections.set(c.id,c);this.pendingCollections.set(c.id,c);this.queueWrite();this.changed();}
   updateCollection(id:string,patch:Partial<Omit<CollectionRecord,"id"|"updated">>){
     this.requireWritable();const current=this.collections.get(id);if(!current||current.deleted)throw Error("Unknown collection");
     const next={...current,...patch,updated:this.tick()};
+    if(next.kind==="project"&&!next.project)next.project=defaultProject();
     if(!validTitle(next.title)||wouldCycle(id,next.parent,this.listCollections(true)))throw Error(tr("Invalid name or circular folder relationship.","名称无效或文件夹关系形成循环。"));
     this.saveCollection(next);return next;
   }
   removeCollection(id:string){
+    this.requireWritable();
     const c=this.collections.get(id);if(!c||c.deleted)return;
     // Preserve descendants and resources. Only remove the logical container.
     for(const child of this.listCollections(true))if(child.parent===id)this.updateCollection(child.id,{parent:c.parent});
     this.updateCollection(id,{deleted:true});
+    const root=this.view(ROOT_SCOPE);
+    this.setView(ROOT_SCOPE,{shortcutIds:root.shortcutIds.filter(x=>x!==COLLECTION_SCOPE+id),navClosed:root.navClosed.filter(x=>x!==id),navOrder:root.navOrder.filter(x=>x!==id)});
+  }
+  updateProject(id:string,patch:Partial<ProjectDetails>){
+    const c=this.collection(COLLECTION_SCOPE+id);
+    if(c?.kind!=="project")throw Error(tr("Not a project","不是项目"));
+    return this.updateCollection(id,{project:readProject({...c.project||defaultProject(),...patch})});
+  }
+  addProjectTask(id:string,title:string){
+    const c=this.collection(COLLECTION_SCOPE+id);if(!validTitle(title))throw Error(tr("Enter a valid task name.","请输入有效任务名称。"));
+    const task:ProjectTask={id:newId(),title:title.trim(),done:false};this.updateProject(id,{tasks:[...c?.project?.tasks||[],task]});return task;
+  }
+  updateProjectTask(id:string,taskId:string,patch:Partial<Pick<ProjectTask,"title"|"done">>|null){
+    const c=this.collection(COLLECTION_SCOPE+id);
+    const tasks=c?.project?.tasks||[];if(!tasks.some(t=>t.id===taskId))return;
+    if(patch?.title!==undefined&&!validTitle(patch.title))throw Error(tr("Enter a valid task name.","请输入有效任务名称。"));
+    this.updateProject(id,{tasks:patch===null?tasks.filter(t=>t.id!==taskId):tasks.map(t=>t.id===taskId?{...t,...patch}:t)});
+  }
+  async openProjectPlan(id:string):Promise<TFile>{
+    const c=this.collection(COLLECTION_SCOPE+id);if(c?.kind!=="project")throw Error(tr("Not a project","不是项目"));
+    const existing=c.project?.plan?this.fileFor(c.project.plan):undefined;if(existing)return existing;
+    const pending=this.pendingProjectPlans.get(id);if(pending)return pending;
+    const operation=(async()=>{
+      const file=await this.createNote(c.title.slice(0,220)+" – "+tr("Plan","计划"),COLLECTION_SCOPE+id,tr("## Milestones\n\n## Next steps\n","## 里程碑\n\n## 下一步\n"));
+      this.updateProject(id,{plan:this.resourceFor(file).id});await this.flush();return file;
+    })();
+    this.pendingProjectPlans.set(id,operation);
+    try{return await operation;}finally{if(this.pendingProjectPlans.get(id)===operation)this.pendingProjectPlans.delete(id);}
   }
   addMembers(id:string,ids:string[]){
     const c=this.collections.get(id);if(!c||c.deleted)throw Error("Unknown collection");
@@ -337,7 +368,7 @@ export class WorkspaceStore extends Component {
   removeMember(id:string,rid:string){
     const c=this.collections.get(id);if(!c)return;
     const membership={...Object.fromEntries(c.members.map(id=>[id,{present:true,updated:c.updated}])),...c.membership,[rid]:{present:false,updated:this.tick()}};
-    this.updateCollection(id,{members:c.members.filter(x=>x!==rid),membership,home:c.home===rid?undefined:c.home});
+    this.updateCollection(id,{members:c.members.filter(x=>x!==rid),membership,home:c.home===rid?undefined:c.home,project:c.project?.plan===rid?{...c.project,plan:undefined}:c.project});
   }
   setHome(id:string,rid:string|undefined){
     if(rid){const r=this.resources.get(rid);if(r?.kind!=="note")throw Error("Homepage must be a note");this.addMembers(id,[rid]);}
@@ -542,7 +573,7 @@ export class WorkspaceStore extends Component {
     };
     for(const c of this.listCollections(true)){
       if(c.members.includes(from)){this.addMembers(c.id,[to]);this.removeMember(c.id,from);}
-      this.updateCollection(c.id,{view:view(this.view(COLLECTION_SCOPE+c.id)),home:c.home===from?to:c.home,template:c.template===from?to:c.template});
+      this.updateCollection(c.id,{view:view(this.view(COLLECTION_SCOPE+c.id)),home:c.home===from?to:c.home,template:c.template===from?to:c.template,project:c.project?.plan===from?{...c.project,plan:to}:c.project});
     }
     for(const scope of this.scopes.keys())this.setView(scope,view(this.view(scope)));
     for(const r of this.resources.values())if(r.derivedFrom?.includes(from)){const next={...r,derivedFrom:replace(r.derivedFrom),updated:this.tick()};this.setResource(next);this.saveResource(next);}

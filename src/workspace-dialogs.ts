@@ -46,7 +46,9 @@ export class CollectionEditor extends InlinePanel {
     this.setTitle(original?tr("Edit organization","编辑组织"):tr("New folder or project","新建文件夹或项目"));
     this.modalEl.classList.add("compressed-collection-dialog");
     new Setting(this.contentEl).setName(tr("Name","名称")).addText(t=>{t.setValue(title).onChange(v=>title=v);});
-    new Setting(this.contentEl).setName(tr("Kind","类型")).addDropdown(d=>d.addOption("folder",tr("Virtual folder","虚拟文件夹")).addOption("project",tr("Project","项目")).addOption("query",tr("Dynamic collection","动态集合")).setValue(kind).onChange(v=>kind=v as CollectionKind));
+    const description=()=>kind==="project"?tr("A work context with goals, status, due date, checklist, plan and saved sessions.","包含目标、状态、截止日期、任务清单、计划和编辑器会话的工作上下文。"):kind==="query"?tr("Collect resources using matching rules.","按规则自动收集资源。"):tr("Organize and browse shared resources without moving files.","组织和浏览共享资源，不移动真实文件。");
+    const kindSetting=new Setting(this.contentEl).setName(tr("Kind","类型")).setDesc(description());
+    kindSetting.addDropdown(d=>d.addOption("folder",tr("Virtual folder","虚拟文件夹")).addOption("project",tr("Project","项目")).addOption("query",tr("Dynamic collection","动态集合")).setValue(kind).onChange(v=>{kind=v as CollectionKind;kindSetting.setDesc(description());}));
     new Setting(this.contentEl).setName(tr("Parent","父级")).addDropdown(d=>{
       d.addOption("",tr("Root","根级"));for(const c of this.store.listCollections())if(c.id!==original?.id)d.addOption(c.id,c.title);
       d.setValue(parent).onChange(v=>parent=v);
@@ -74,13 +76,25 @@ export class AppearancePanel extends InlinePanel {
   constructor(app:App,private title:string,private initial:Appearance,private apply:(value:Appearance)=>unknown|Promise<unknown>){super(app);}
   onOpen(){
     this.setTitle(this.title);
-    let icon=this.initial.icon||"",color=this.initial.color||"";
+    let icon=this.initial.icon||"",color=this.initial.color||"",backgroundColor=this.initial.backgroundColor||"";
     const sample=this.contentEl.createDiv({cls:"cw-appearance-sample"});
-    const preview=()=>{sample.empty();const image=sample.createSpan();setIcon(image,icon||"folder");if(color)image.style.color=color;sample.createSpan({text:this.title});};
-    const colors=this.contentEl.createDiv({cls:"cw-swatches"});
+    const preview=()=>{sample.empty();const image=sample.createSpan();setIcon(image,icon||"folder");sample.style.color=color||"";sample.style.backgroundColor=backgroundColor||"";image.style.color=color||"";sample.createSpan({text:this.title});};
     const palette=["#64748b","#ef4444","#f97316","#eab308","#22c55e","#14b8a6","#3b82f6","#8b5cf6","#ec4899"];
-    const refreshColors=()=>{colors.empty();for(const value of ["",...palette]){const button=colors.createEl("button",{cls:"cw-swatch"+(value===color?" is-selected":""),attr:{type:"button","aria-label":value||tr("Default color","默认颜色")}});button.style.setProperty("--cw-swatch",value||"var(--background-modifier-border)");button.onclick=()=>{color=value;refreshColors();preview();};if(value===color)setIcon(button,"check");}};
-    refreshColors();new Setting(this.contentEl).setName(tr("Custom color","自定义颜色")).addColorPicker(p=>p.setValue(color||"#64748b").onChange(v=>{color=v;preview();refreshColors();}));
+    const paletteField=(background:boolean)=>{
+      const label=background?tr("Background color","背景颜色"):tr("Icon and text color","图标与文字颜色");
+      new Setting(this.contentEl).setName(label).setHeading();
+      const colors=this.contentEl.createDiv({cls:"cw-swatches",attr:{"aria-label":label}});
+      const current=()=>background?backgroundColor:color;
+      const set=(value:string)=>{if(background)backgroundColor=value;else color=value;refresh();preview();};
+      const refresh=()=>{
+        colors.empty();for(const value of ["",...palette]){
+          const button=colors.createEl("button",{cls:"cw-swatch"+(value===current()?" is-selected":""),attr:{type:"button","aria-label":background?(value?"Background "+value:tr("Default background","默认背景")):value||tr("Default color","默认颜色")}});
+          button.style.setProperty("--cw-swatch",value||"var(--background-modifier-border)");button.onclick=()=>set(value);if(value===current())setIcon(button,"check");
+        }
+      };
+      refresh();new Setting(this.contentEl).setName(background?tr("Custom background","自定义背景"):tr("Custom color","自定义颜色")).addColorPicker(p=>p.setValue(current()||"#64748b").onChange(set));
+    };
+    paletteField(false);paletteField(true);
     const search=this.contentEl.createEl("input",{cls:"cw-picker-search",attr:{type:"search",placeholder:tr("Search icons","搜索图标")}});
     const icons=this.contentEl.createDiv({cls:"cw-icon-grid"});
     const all=getIconIds();let limit=160;
@@ -91,7 +105,7 @@ export class AppearancePanel extends InlinePanel {
       if(filtered.length>limit){const button=icons.createEl("button",{text:tr("More","更多")});button.onclick=()=>{limit+=160;render();};}
     };
     search.oninput=()=>{limit=160;render();};render();preview();
-    new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Apply","应用")).setCta().onClick(()=>{runWorkspace(async()=>{await this.apply({icon:icon||undefined,color:color||undefined});this.close();});}));
+    new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Apply","应用")).setCta().onClick(()=>{runWorkspace(async()=>{await this.apply({icon:icon||undefined,color:color||undefined,backgroundColor:backgroundColor||undefined});this.close();});}));
   }
 }
 export class ViewOptionsPanel extends InlinePanel {
