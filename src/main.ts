@@ -4,6 +4,8 @@ import { EditorSettingsTab, defaults, loadSettings, tr, type EditorSettings } fr
 import { formatMarkdownSpacing } from "./spacing";
 import { WorkspaceController } from "./workspace-controller";
 import { ROOT_SCOPE } from "./workspace-store";
+import { isMetadata } from "./workspace-model";
+import { runWorkspace } from "./workspace-dialogs";
 import { DocumentViews } from "./document-view";
 import ObsidianLinkService from "./link/main";
 import { registerInlinePanels } from "./inline-panel";
@@ -34,6 +36,13 @@ export default class CompressedObsidian extends Plugin {
       if (file instanceof TFile) {
         menu.addItem(item => item.setTitle(tr("Export and share", "导出并共享")).setIcon("download")
           .onClick(() => this.openExport(file)));
+        const store=this.workspaceController?.store;
+        if(store?.enabled&&!isMetadata(file.path)){
+          const resource=store.resourceFor(file);
+          menu.addItem(item=>item.setTitle(resource.archived?tr("Restore from archive","取消归档"):resource.kind==="note"?tr("Archive note","归档笔记"):tr("Archive resource","归档资源"))
+            .setIcon(resource.archived?"archive-restore":"archive").setDisabled(store.storageBlocked)
+            .onClick(()=>runWorkspace(()=>store.setResourceArchived(resource.id,!resource.archived))));
+        }
       }
     }));
 

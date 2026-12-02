@@ -11,7 +11,7 @@ export type ResourceKind = "note" | "image" | "video" | "audio" | "pdf" | "other
 export interface Appearance { icon?: string; color?: string; backgroundColor?: string; hidden?: boolean; }
 export interface ResourceRecord extends Appearance {
   id: string; path: string; title?: string; names?: string[]; hash?: string; derivedFrom?: string[];
-  updated: number; deleted?: boolean;
+  updated: number; deleted?: boolean; archived?: boolean;
 }
 export interface Resource extends ResourceRecord {
   kind: ResourceKind; extension: string; created: number; modified: number;
@@ -140,7 +140,7 @@ export function readIndex(raw:string):WorkspaceIndex {
   const resources:ResourceRecord[]=data.resources.map(item=>{
     const v=record(item);
     if(typeof v.id!=="string"||typeof v.path!=="string"||!validPath(v.path)||isMetadata(v.path))throw Error("Invalid resource record");
-    return {...readAppearance(v),id:v.id,path:v.path,title:typeof v.title==="string"?v.title:undefined,names:strings(v.names),derivedFrom:strings(v.derivedFrom),hash:typeof v.hash==="string"?v.hash:undefined,updated:stamp(v),deleted:v.deleted===true};
+    return {...readAppearance(v),id:v.id,path:v.path,title:typeof v.title==="string"?v.title:undefined,names:strings(v.names),derivedFrom:strings(v.derivedFrom),hash:typeof v.hash==="string"?v.hash:undefined,updated:stamp(v),deleted:v.deleted===true,archived:v.archived===true};
   });
   const collections:CollectionRecord[]=data.collections.map(item=>{
     const v=record(item);

@@ -27,7 +27,7 @@ export class ConfirmPrompt extends InlinePanel {
 }
 export class ResourcePicker extends InlinePicker<Resource>{
   constructor(private readonly store:WorkspaceStore,private readonly choose:(r:Resource)=>unknown|Promise<unknown>,private readonly onlyNotes=false){super(store.app);this.setPlaceholder(tr("Find a resource","查找资源"));}
-  getItems(){return this.store.all.filter(r=>!this.onlyNotes||r.kind==="note");}
+  getItems(){return this.store.all.filter(r=>!r.archived&&(!this.onlyNotes||r.kind==="note"));}
   getItemText(r:Resource){return [r.title,r.path,...(r.names||[]),...r.tags].join(" · ");}
   onChooseItem(r:Resource){runWorkspace(()=>this.choose(r));}
 }

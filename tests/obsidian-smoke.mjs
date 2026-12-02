@@ -822,9 +822,25 @@ try {
     }else await ev(`[...document.querySelectorAll(".cw-collection-row")].find(e=>e.dataset.collectionId===${JSON.stringify(id)}).querySelector(".cw-collection-open").click()`);
     await waitFor(()=>workspaceCall(`return store.scope==="collection:"+${JSON.stringify(id)};`),"collection navigated");
   };
+  let workspaceProfile=profiles[0];
+  const pickMenu=async(label,profile=workspaceProfile,real=false)=>{
+    await waitFor(()=>ev(`[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent===${JSON.stringify(label)}&&!e.closest(".menu-item").classList.contains("is-label"))`),"native menu choice "+label);
+    if(real){
+      await ev(`(()=>{document.querySelectorAll("[data-cw-test-menu-choice]").forEach(e=>e.removeAttribute("data-cw-test-menu-choice"));const el=[...document.querySelectorAll(".menu-item-title")].reverse().find(e=>e.textContent===${JSON.stringify(label)}&&!e.closest(".menu-item").classList.contains("is-label"));el.closest(".menu-item").setAttribute("data-cw-test-menu-choice","true");})()`);
+      await clickElement('[data-cw-test-menu-choice="true"]',profile);
+    }else await ev(`[...document.querySelectorAll(".menu-item-title")].reverse().find(e=>e.textContent===${JSON.stringify(label)}&&!e.closest(".menu-item").classList.contains("is-label")).closest(".menu-item").click()`);
+  };
+  const openViewMenu=async(real=false)=>{
+    await waitFor(()=>ev('!document.querySelector(".cw-view-menu-marker")'),"previous view menu dismissed");
+    if(real)await clickElement(".cw-view-menu-button",workspaceProfile);
+    else await ev('document.querySelector(".cw-view-menu-button").click()');
+    await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Display mode")'),"native view menu");
+  };
   const changeSelect=async(label,value)=>{
-    await ev(`(()=>{const select=[...document.querySelectorAll(".cw-list-tools select")].find(e=>e.getAttribute("aria-label")===${JSON.stringify(label)});if(!select)throw Error("missing select "+${JSON.stringify(label)});select.value=${JSON.stringify(value)};select.dispatchEvent(new Event("change",{bubbles:true}));})()`);
-    await waitFor(()=>ev(`[...document.querySelectorAll(".cw-list-tools select")].find(e=>e.getAttribute("aria-label")===${JSON.stringify(label)})?.value===${JSON.stringify(value)}`),"select "+label);
+    const names={"Display mode":{tree:"Tree",list:"Compact list",summary:"Summary list",cards:"Cards",gallery:"Gallery",table:"Table",board:"Board",timeline:"Timeline",canvas:"Canvas"},"Sort resources":{name:"Name",manual:"Manual ordering",modified:"Modified",created:"Created",type:"Resource type"},"Group resources":{none:"No grouping",type:"Type",date:"Date",status:"Status",tag:"Tag",folder:"Folder",property:"Property"},"Filter type":{all:"All types",note:"Notes",image:"Images",video:"Videos",audio:"Audio",pdf:"PDF",other:"Other files"}};
+    const attr={"Display mode":"mode","Sort resources":"sort","Group resources":"group","Filter type":"kind"}[label];
+    await openViewMenu();await pickMenu(names[label][value]);
+    await waitFor(()=>ev(`document.querySelector(".cw-view-menu-button").dataset[${JSON.stringify(attr)}]===${JSON.stringify(value)}`),"menu "+label);
   };
   await updateSettings({workspaceEnabled:true});
   await waitFor(()=>ev('app.workspace.getLeavesOfType("compressed-workspace").length>0'),"workspace restored");
@@ -859,7 +875,7 @@ try {
       await ev("app.emulateMobile(true)");
       await waitFor(()=>ev('app.isMobile&&app.workspace.layoutReady&&!!app.plugins.plugins["compressed-obsidian"]'),"return mobile",30000);
     }
-    await size(profile);
+    await size(profile);workspaceProfile=profile;
     await updateSettings({workspaceEnabled:true,mobileToolbarPosition:"header"});
     const fixture=await workspaceCall(`
       const library=store.createCollection("Library "+${i},"folder");
@@ -877,6 +893,110 @@ try {
       return {library:library.id,project:project.id,sub:sub.id,dynamic:dynamic.id,note:note.path,other:other.path,id,otherId};
     `);
     fixtures.push(fixture);
+    await step(profile.name+" compact native menus, measured summaries, title icons, layout and archive",async()=>{
+      const f=await workspaceCall(`
+        const project=store.createCollection("Layout probe "+${i},"project");
+        const other=store.createCollection("Layout related "+${i},"folder");
+        const n=await store.createNote("Long title that occupies two lines in a narrow panel "+${i},"collection:"+project.id,"Summary text repeated for enough lines to expose wrapping. ".repeat(40)+"\\n");
+        const n2=await store.createNote("Next note "+${i},"collection:"+project.id,"Second summary. ".repeat(30)+"\\n");
+        const a=store.resourceFor(n),b=store.resourceFor(n2);
+        store.addMembers(other.id,[a.id]);store.setHome(project.id,b.id);store.updateCollection(project.id,{icon:"star",related:[other.id]});
+        await store.addTag(a.id,"cwlayout/long-tag");await store.addTag(a.id,"cwlayout/another-long-tag");
+        store.setView("collection:"+project.id,{mode:"summary",titleLines:2,previewLines:2,showImages:true,showDate:true,showTags:true});await store.flush();
+        return {project:project.id,other:other.id,id:a.id,otherId:b.id,path:n.path,home:n2.path};
+      `);
+      await navTo(f.project);await delay(250);
+      const icon=await ev('document.querySelector(".cw-list-title-icon svg")?.getAttribute("class")');
+      assert(icon?.includes("star"),"custom organization icon "+icon);
+      const related=await ev('document.querySelector(".cw-related button")?.innerHTML');assert(related?.includes("folder"),"related folder icon "+related);
+      await openViewMenu(true);await delay(850);
+      const menu=await ev(`(()=>{const t=[...document.querySelectorAll(".menu-item-title")].find(x=>x.textContent==="Summary list"),m=t.closest(".menu"),r=m.getBoundingClientRect(),item=t.closest(".menu-item");return {className:m.className,rect:r.toJSON(),item:item.outerHTML.slice(0,2500),headings:[...m.querySelectorAll(".menu-item-title")].map(e=>e.textContent),font:getComputedStyle(t).fontFamily};})()`);
+      assert(menu.rect.width>50&&menu.rect.height>80&&menu.rect.left>=-1&&menu.rect.right<=profile.width+1&&menu.rect.top>=-1&&menu.rect.bottom<=profile.height+1,JSON.stringify(menu));
+      for(const label of ["Display mode","Sort by","Group by","Filter by type","Manual ordering","View preferences"])assert(menu.headings.includes(label),label);
+      assert(menu.item.includes("check"),"selected menu item uses native checkmark "+menu.item);
+      if(process.env.CW_CAPTURE&&profile.phone){const shot=await send("Page.captureScreenshot",{format:"png"});await writeFile(process.env.CW_CAPTURE+"-menu-"+profile.width+".png",Buffer.from(shot.data,"base64"));}
+      await pickMenu("Summary list",profile,true);
+      const geometry=async()=>ev(`(()=>{const e=document.querySelector('.cw-resource[data-resource-id="${f.id}"]'),p=e.closest(".cw-virtual-unit"),b=e.querySelector(".cw-resource-open"),text=e.querySelector(".cw-resource-text"),r=p.getBoundingClientRect(),br=b.getBoundingClientRect(),tr=text.getBoundingClientRect();const parts=[...text.children].map(x=>({className:x.className,r:x.getBoundingClientRect().toJSON(),line:parseFloat(getComputedStyle(x).lineHeight),text:x.textContent}));return {row:r.toJSON(),button:br.toJSON(),text:tr.toJSON(),parts};})()`);
+      const checkRows=async(lines)=>{
+        await waitFor(async()=>{const g=await geometry();const s=g.parts.find(x=>x.className==="cw-summary");return s&&s.text.includes("Summary text")&&s.r.height>=s.line*lines-1;},"summary has all configured lines");
+        const g=await geometry();
+        assert(g.parts.every(x=>x.r.top>=g.button.top-1&&x.r.bottom<=g.button.bottom+1&&x.r.bottom<=g.text.bottom+1)&&g.button.top>=g.row.top-1&&g.button.bottom<=g.row.bottom+1,"no vertical clipping "+JSON.stringify(g));
+        return g;
+      };
+      await checkRows(2);
+      // Increase the theme font sizes and summary line count. ResizeObserver
+      // must invalidate virtual row allocation without unmounting the panel.
+      await workspaceCall(`store.setView("collection:"+${JSON.stringify(f.project)},{previewLines:5});return true;`);
+      await ev('(()=>{const e=document.querySelector(".cw-workspace");e.style.setProperty("--font-ui-small","19px");e.style.setProperty("--font-ui-smaller","17px");})()');
+      await checkRows(5);
+      const context=await ev(`(()=>{const el=document.querySelector(".cw-list-context"),rows=[...el.children].filter(e=>e.getBoundingClientRect().height>0),gaps=rows.slice(1).map((e,i)=>e.getBoundingClientRect().top-rows[i].getBoundingClientRect().bottom),h=el.querySelector(".cw-project-heading"),title=h.children[1],status=h.querySelector(".cw-project-status");return {gaps,expected:parseFloat(getComputedStyle(el).rowGap),titleEnd:title.getBoundingClientRect().right,statusStart:status.getBoundingClientRect().left,overflow:getComputedStyle(title).textOverflow};})()`);
+      assert(context.gaps.every(g=>Math.abs(g-context.expected)<1),"uniform context gaps "+JSON.stringify(context));
+      assert(context.titleEnd<=context.statusStart+1&&context.overflow==="ellipsis","project header text cannot overlap "+JSON.stringify(context));
+      await waitFor(()=>ev('!document.querySelector(".cw-view-menu-marker")'),"view menu fully dismissed");
+
+      if(process.env.CW_CAPTURE&&profile.phone){await ev('document.body.classList.add("theme-dark");document.body.classList.remove("theme-light")');const shot=await send("Page.captureScreenshot",{format:"png"});await writeFile(process.env.CW_CAPTURE+"-summary-"+profile.width+".png",Buffer.from(shot.data,"base64"));}
+      await ev('(()=>{const e=document.querySelector(".cw-workspace");e.style.removeProperty("--font-ui-small");e.style.removeProperty("--font-ui-smaller");})()');
+      await workspaceCall(`store.setView("collection:"+${JSON.stringify(f.project)},{previewLines:2,titleLines:1});return true;`);
+      await changeSelect("Display mode","cards");await checkRows(2);
+      await changeSelect("Display mode","list");
+      const chooseLayout=async(mode,title)=>{
+        const selector=await ev('document.querySelector(".cw-workspace").classList.contains("cw-wide")?".cw-nav-pane .cw-layout-toggle":document.querySelector(".cw-workspace").classList.contains("cw-show-list")?".cw-list-pane .cw-layout-toggle":".cw-nav-pane .cw-layout-toggle"');
+        await clickElement(selector,profile);await pickMenu(title,profile,true);
+        await waitFor(()=>ev(`document.querySelector(".cw-workspace").dataset.layoutMode===${JSON.stringify(mode)}&&app.workspace.getLeavesOfType("compressed-workspace")[0].view.getState().layout===${JSON.stringify(mode)}`),"layout persisted "+mode);
+      };
+      await chooseLayout("double","Two columns");
+      assert(await ev('document.querySelector(".cw-workspace").classList.contains("cw-wide")&&document.querySelector(".cw-list-pane").clientWidth>100&&document.querySelector(".cw-nav-pane").clientWidth>100'));
+      const headers=await ev(`[...document.querySelectorAll(".cw-pane-heading")].map(h=>({width:h.clientWidth,scroll:h.scrollWidth,children:[...h.children].filter(e=>e.getBoundingClientRect().width>0).map(e=>({r:e.getBoundingClientRect().toJSON(),label:e.getAttribute("aria-label")}))}))`);
+      assert(headers.every(h=>h.scroll<=h.width+2),"forced two-column header overflow "+JSON.stringify(headers));
+      await chooseLayout("single","Single column");assert(await ev('!document.querySelector(".cw-workspace").classList.contains("cw-wide")'));
+      await chooseLayout("auto","Automatic layout");await navTo(f.project);
+      // Native text input styling, not just a native-looking placeholder.
+      await clickElement(".cw-project-heading",profile);await delay(280);
+      const inputStyle=await ev(`(()=>{const actual=document.querySelector(".cw-project-add input"),native=document.createElement("input");native.type="text";document.body.append(native);const style=e=>{const cs=getComputedStyle(e);return [cs.backgroundColor,cs.borderTopWidth,cs.borderTopColor,cs.borderRadius,cs.fontFamily,cs.boxShadow,cs.height]};const result={actual:style(actual),native:style(native),type:actual.getAttribute("type"),rect:actual.getBoundingClientRect().toJSON(),button:actual.nextElementSibling.getBoundingClientRect().toJSON()};native.remove();return result;})()`);
+      assert.equal(inputStyle.type,"text");assert.deepEqual(inputStyle.actual,inputStyle.native,"native task input");assert(inputStyle.rect.width>20&&inputStyle.rect.right<=inputStyle.button.left+1);
+      await clickElement(".cw-project-heading",profile);
+      await delay(250);
+      const row='.cw-resource[data-resource-id="'+f.id+'"]';
+      if(profile.mobile)await clickElement(row+' .cw-item-menu',profile);
+      else await ev(`document.querySelector(${JSON.stringify(row)}).dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))`);
+      await pickMenu("Archive note",profile,true);
+      await waitFor(()=>workspaceCall(`return store.resources.get(${JSON.stringify(f.id)}).archived&&!store.entries("all").some(r=>r.id===${JSON.stringify(f.id)})&&!store.baseResources("collection:"+${JSON.stringify(f.other)}).some(r=>r.id===${JSON.stringify(f.id)})&&store.fileFor(${JSON.stringify(f.id)})?.path===${JSON.stringify(f.path)}&&store.collections.get(${JSON.stringify(f.other)}).members.includes(${JSON.stringify(f.id)});`),"note archive non-destructive");
+      await ev('(()=>{const root=document.querySelector(".cw-workspace");if(!root.classList.contains("cw-wide")&&root.classList.contains("cw-show-list"))root.querySelector(".cw-list-heading .cw-icon").click();})()');
+      await delay(220);await clickElement('[data-nav-id="archived"]',profile);
+      await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(row)})`),"archived note is discoverable");
+      if(profile.mobile)await clickElement(row+' .cw-item-menu',profile);
+      else await ev(`document.querySelector(${JSON.stringify(row)}).dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))`);
+      await pickMenu("Restore from archive",profile,true);
+      await waitFor(()=>workspaceCall(`return !store.resources.get(${JSON.stringify(f.id)}).archived&&store.baseResources("collection:"+${JSON.stringify(f.other)}).some(r=>r.id===${JSON.stringify(f.id)});`),"restore note");
+      // Archive a plain folder (not just projects) from its actual context menu.
+      await ev('(()=>{const root=document.querySelector(".cw-workspace");if(!root.classList.contains("cw-wide")&&root.classList.contains("cw-show-list"))root.querySelector(".cw-list-heading .cw-icon").click();})()');await delay(220);
+      const folderRow='.cw-collection-row[data-collection-id="'+f.other+'"]';
+      if(profile.mobile)await clickElement(folderRow+' .cw-item-menu',profile);
+      else await ev(`document.querySelector(${JSON.stringify(folderRow)}).dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))`);
+      await pickMenu("Archive organization",profile,true);
+      await waitFor(()=>workspaceCall(`return store.isArchived(${JSON.stringify(f.other)})&&store.scope==="archived";`),"plain folder archived");
+      await waitFor(()=>ev('!!document.querySelector(".cw-archive-organizations .cw-archived-row")'),"archived organization listed");
+      await ev(`[...document.querySelectorAll(".cw-archived-row")].find(e=>e.textContent==="Layout related "+${i}).querySelector('button[aria-label="Folder options"]').click()`);
+      await pickMenu("Restore organization",profile,true);
+      await waitFor(()=>workspaceCall(`return !store.isArchived(${JSON.stringify(f.other)});`),"plain folder restored");
+      await workspaceCall("await store.flush();return true;");
+      const disk=JSON.parse(await readFile(join(vault,"Compressed Workspace","index.json"),"utf8"));
+      assert.equal(disk.resources.find(r=>r.id===f.id).archived,false);
+      assert(disk.collections.find(c=>c.id===f.other).members.includes(f.id));
+      // Exercise the actual Markdown view's native more-options menu.
+      await open(f.path);await delay(300);
+      const more=await ev(`(()=>{const leaf=app.workspace.activeLeaf.containerEl;const a=[...leaf.querySelectorAll(".view-actions .clickable-icon,.view-actions .view-action")];const el=a.find(e=>/more options|more actions/i.test(e.getAttribute("aria-label")||e.getAttribute("title")||""))||a.find(e=>e.querySelector("svg.lucide-ellipsis,svg.lucide-more-horizontal"));if(!el)return {actions:a.map(e=>e.outerHTML.slice(0,300))};el.setAttribute("data-cw-test-native-more","true");return {found:true};})()`);
+      assert(more.found,"native note more options "+JSON.stringify(more));
+      await clickElement('[data-cw-test-native-more="true"]',profile);
+      await pickMenu("Archive note",profile,false);
+      await waitFor(()=>workspaceCall(`return store.resources.get(${JSON.stringify(f.id)}).archived;`),"note archived from native more menu");
+      await delay(350);
+      await clickElement('[data-cw-test-native-more="true"]',profile);
+      await pickMenu("Restore from archive",profile,false);
+      await waitFor(()=>workspaceCall(`return !store.resources.get(${JSON.stringify(f.id)}).archived;`),"note restored from native more menu");
+      await workspaceCall("await store.flush();return true;");
+
+    });
     await step(profile.name+" auto-open homepage and manually reorder folders, tags and content",async()=>{
       const testData=await workspaceCall(`
         const f=store.createCollection("Order test "+${i},"folder");
@@ -956,9 +1076,8 @@ try {
       const tag='[data-nav-id="tag:#cwdrag/nested"]',rootTag='[data-nav-id="tag:#cwdrag"]',target='.cw-resource[data-resource-id="'+fixture.otherId+'"]';
       await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(tag)})&&!!document.querySelector(${JSON.stringify(target)})`),"tag and target visible");
       await delay(230);
-      const controls=await ev(`(()=>{const all=[...document.querySelectorAll(".cw-list-tools select")],props=["backgroundColor","backgroundImage","borderRadius","boxShadow","borderTopWidth","appearance"],ref=document.createElement("select");ref.className="dropdown";ref.innerHTML="<option>Native</option>";document.body.append(ref);const style=e=>Object.fromEntries(props.map(k=>[k,getComputedStyle(e)[k]]));const result={native:style(ref),controls:all.map(e=>({style:style(e),opacity:getComputedStyle(e).opacity,rect:e.getBoundingClientRect().toJSON()})),menus:document.querySelectorAll(".cw-resource .cw-item-menu").length};ref.remove();return result;})()`);
-      assert.equal(controls.menus,0,"desktop resource rows have no ellipsis");
-      for(const c of controls.controls){assert.deepEqual(c.style,controls.native,"workspace dropdown uses native theme");assert.equal(c.opacity,"1");assert(c.rect.width>25&&c.rect.height>15);}
+      assert.equal(await ev('document.querySelectorAll(".cw-resource .cw-item-menu").length'),0,"desktop resource rows have no ellipsis");
+      assert(await ev('!document.querySelector(".cw-list-tools")&&!!document.querySelector(".cw-view-menu-button")'),"one compact menu button");
       const r=await ev(`document.querySelector(${JSON.stringify(target)}).getBoundingClientRect().toJSON()`);
       await send("Input.dispatchMouseEvent",{type:"mousePressed",button:"right",buttons:2,x:r.x+r.width/2,y:r.y+r.height/2,clickCount:1});
       await send("Input.dispatchMouseEvent",{type:"mouseReleased",button:"right",buttons:0,x:r.x+r.width/2,y:r.y+r.height/2,clickCount:1});
@@ -1055,8 +1174,7 @@ try {
       assert(await ev(`document.querySelector(${JSON.stringify(tile+" .cw-resource-title")}).textContent===${JSON.stringify(name)}`));
       await waitFor(()=>workspaceCall(`return store.references(store.resourceAt("image.png").id).some(r=>r.id===${JSON.stringify(rid)});`),"cover indexed as a reference");
       assert.equal(await ev(`!!document.querySelector(${JSON.stringify(tile+" .cw-item-menu")})`),profile.mobile);
-      const dropdowns=await ev(`(()=>{const all=[...document.querySelectorAll(".cw-list-tools select")],ref=document.createElement("select");ref.className="dropdown";ref.innerHTML="<option>Native</option>";document.body.append(ref);const style=e=>{const s=getComputedStyle(e);return [s.backgroundColor,s.borderRadius,s.backgroundImage,s.boxShadow,s.appearance,s.borderTopWidth]};const r={native:style(ref),controls:all.map(e=>({style:style(e),rect:e.getBoundingClientRect().toJSON(),opacity:getComputedStyle(e).opacity}))};ref.remove();return r;})()`);
-      for(const control of dropdowns.controls){assert.deepEqual(control.style,dropdowns.native,"native dropdown styling "+profile.name);assert.equal(control.opacity,"1");assert(control.rect.width>25);}
+      assert(await ev('!document.querySelector(".cw-list-tools")&&!!document.querySelector(".cw-view-menu-button")'),"compact native menu replaces selects");
       await updateSettings({hideLinkExtension:false});
       await waitFor(()=>ev(`document.querySelector(${JSON.stringify(tile+" .cw-resource-title")})?.textContent===${JSON.stringify(name+".link")}`),"show extension setting");
       await updateSettings({hideLinkExtension:true});
@@ -1125,9 +1243,9 @@ try {
         await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(selector)})`),"render "+mode);
       }
       await changeSelect("Display mode","list");
-      const geometry=await ev(`(()=>{const root=document.querySelector(".cw-workspace"),tools=root.querySelector(".cw-list-tools"),search=root.querySelector(".cw-search"),controls=[...tools.children].map(e=>e.getBoundingClientRect().toJSON());return {controls,tool:tools.getBoundingClientRect().toJSON(),search:search.getBoundingClientRect().toJSON(),tile:getComputedStyle(root.querySelector(".cw-resource-title")).backgroundColor}})()`);
-      assert(geometry.controls.every(c=>c.width>0&&c.left>=geometry.tool.left-1&&c.right<=geometry.tool.right+1&&Math.abs(c.top-geometry.controls[0].top)<=2),"single filter row "+JSON.stringify(geometry));
-      assert(geometry.search.bottom<=geometry.tool.top+1,"search and filters form two rows");
+      const geometry=await ev(`(()=>{const root=document.querySelector(".cw-workspace"),ctx=root.querySelector(".cw-list-context"),count=root.querySelector(".cw-count"),rows=[...ctx.children].map(e=>e.getBoundingClientRect().toJSON()),gap=parseFloat(getComputedStyle(ctx).gap);return {rows,gap,count:count.getBoundingClientRect().toJSON(),context:ctx.getBoundingClientRect().toJSON(),filters:root.querySelectorAll(".cw-view-menu-button").length};})()`);
+      assert(geometry.filters===1&&geometry.rows.length>=3&&geometry.rows.slice(1).every((r,i)=>Math.abs(r.top-geometry.rows[i].bottom-geometry.gap)<=1),"context gaps "+JSON.stringify(geometry));
+      assert(geometry.context.bottom<=geometry.count.top+1,"context above count");
       const rowStyle=await ev('(()=>{const b=document.querySelector(".cw-resource-open"),s=getComputedStyle(b);return {background:s.backgroundColor,radius:s.borderTopLeftRadius,shadow:s.boxShadow}})()');
       assert(rowStyle.background==="rgba(0, 0, 0, 0)"&&parseFloat(rowStyle.radius)<=7&&rowStyle.shadow==="none",JSON.stringify(rowStyle));
       if(process.env.CW_CAPTURE&&profile.phone){
@@ -1148,7 +1266,7 @@ try {
       await ev('document.body.classList.add("theme-dark");document.body.classList.remove("theme-light")');
       const rootBg=await ev(`(()=>{const root=document.querySelector(".cw-workspace"),drawer=root.closest(".workspace-drawer");return {root:getComputedStyle(root).backgroundColor,drawer:getComputedStyle(drawer).backgroundColor,heading:getComputedStyle(root.querySelector(".cw-pane-heading")).backgroundColor};})()`);
       assert.equal(rootBg.root,"rgba(0, 0, 0, 0)");assert.equal(rootBg.heading,"rgba(0, 0, 0, 0)");assert.notEqual(rootBg.drawer,"rgba(0, 0, 0, 0)");
-      await clickElement('.cw-list-heading button[aria-label="View preferences"]',profile);
+      await openViewMenu(true);await pickMenu("View preferences",profile,true);
       await waitFor(()=>ev('!!document.querySelector(".cw-stepper")'),"view preferences stepper");
       await delay(250);await actionGeometry(profile,"workspace");
       assert(await ev('!document.querySelector(".cw-action-page input[type=range]")'));
@@ -1294,7 +1412,7 @@ try {
     await clickElement('textarea[aria-label="Project goal"]',profile);
     await setField('textarea[aria-label="Project goal"]',"Pass the practical assessment");
     await ev(`document.querySelector('textarea[aria-label="Project goal"]').blur()`);
-    await ev(`(()=>{const e=document.querySelector('select[aria-label="Project status"]');e.value="active";e.dispatchEvent(new Event("change",{bubbles:true}));})()`);
+    await clickElement('button[aria-label="Project status"]',profile);await pickMenu("Active",profile,true);
     await setField('input[aria-label="Project due date"]',"2027-01-20");
     await setField('input[aria-label="New project task"]',"Review navigation");
     await waitFor(()=>ev('!document.querySelector(".cw-project-add button").disabled'),"task add enabled");

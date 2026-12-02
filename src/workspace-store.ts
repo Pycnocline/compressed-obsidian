@@ -244,7 +244,7 @@ export class WorkspaceStore extends Component {
 
   fileFor(id:string):TFile|null{const r=this.resources.get(id);return r?.available?this.app.vault.getFileByPath(r.path):null;}
   private saveResource(r:ResourceRecord){
-    const record:ResourceRecord={id:r.id,path:r.path,title:r.title,names:r.names,derivedFrom:r.derivedFrom,hash:r.hash,icon:r.icon,color:r.color,backgroundColor:r.backgroundColor,hidden:r.hidden,updated:r.updated,deleted:r.deleted};
+    const record:ResourceRecord={id:r.id,path:r.path,title:r.title,names:r.names,derivedFrom:r.derivedFrom,hash:r.hash,icon:r.icon,color:r.color,backgroundColor:r.backgroundColor,hidden:r.hidden,updated:r.updated,deleted:r.deleted,archived:r.archived};
     this.records.set(record.id,record);this.pendingResources.set(record.id,record);this.queueWrite();
   }
   private renamePath(oldPath:string,file:TFile,knownId?:string){
@@ -427,7 +427,8 @@ export class WorkspaceStore extends Component {
   }
   get all(){return [...this.resources.values()].filter(r=>r.available);}
   baseResources(scope:string):Resource[]{
-    const all=this.all;
+    if(scope===ARCHIVED_SCOPE)return this.all.filter(r=>r.archived);
+    const all=this.all.filter(r=>!r.archived);
     const c=this.collection(scope);
     if(c){
       const descendants=new Set([c.id]);
@@ -442,7 +443,6 @@ export class WorkspaceStore extends Component {
     if(scope===RECENT_SCOPE)return this.recentResources();
     if(scope===SHORTCUT_SCOPE){const ids=new Set(this.view(ROOT_SCOPE).shortcutIds.filter(x=>x.startsWith("resource:")).map(x=>x.slice(9)));return all.filter(r=>ids.has(r.id));}
     if(scope===UNTAGGED_SCOPE)return all.filter(r=>r.kind==="note"&&!r.tags.length);
-    if(scope===ARCHIVED_SCOPE)return [];
     if(scope.startsWith(PHYSICAL_SCOPE)){const path=scope.slice(PHYSICAL_SCOPE.length);return all.filter(r=>!path||r.path.startsWith(path+"/"));}
     if(scope.startsWith(TAG_SCOPE))return all.filter(r=>matchesRule(r,{...defaultQuery(),tag:scope.slice(TAG_SCOPE.length)}));
     if(scope.startsWith(PROPERTY_SCOPE)){
@@ -452,10 +452,10 @@ export class WorkspaceStore extends Component {
     return all;
   }
   entries(scope:string){
-    const view=this.view(scope),base=this.baseResources(scope);
+    const view=scope===ARCHIVED_SCOPE?{...this.view(scope),showHidden:true,hiddenPattern:""}:this.view(scope),base=this.baseResources(scope);
     const c=this.collection(scope);
     let candidates=base;
-    if(["tree","list","summary"].includes(view.mode)&&view.kind==="all"&&!view.filter){
+    if(scope!==ARCHIVED_SCOPE&&["tree","list","summary"].includes(view.mode)&&view.kind==="all"&&!view.filter){
       const notes=new Set(base.filter(r=>r.kind==="note").map(r=>r.id));
       const explicit=c?new Set(collectionResources(c,this.all).map(r=>r.id)):undefined;
       if(c||view.mode==="tree")candidates=base.filter(r=>r.kind==="note"||explicit?.has(r.id)||![...(this.parents.get(r.id)||[])].some(id=>notes.has(id)));
@@ -465,10 +465,15 @@ export class WorkspaceStore extends Component {
   recentResources():Resource[]{
     // Opening history is already bounded and ordered newest first. Use
     // resource IDs directly rather than scanning and sorting the vault.
-    return this.view(ROOT_SCOPE).recentIds.map(id=>this.resources.get(id)).filter((r):r is Resource=>!!r?.available);
+    return this.view(ROOT_SCOPE).recentIds.map(id=>this.resources.get(id)).filter((r):r is Resource=>!!r?.available&&!r.archived);
   }
-  tags():string[]{return unique(this.all.flatMap(r=>r.tags.flatMap(t=>{const parts=t.split("/");return parts.map((_,i)=>parts.slice(0,i+1).join("/"));}))).sort((a,b)=>a.localeCompare(b));}
-  propertyValues(key:string):string[]{return unique(this.all.flatMap(r=>{const value=r.properties[key];return value===undefined||value===null?[]:(Array.isArray(value)?value:[value]).filter(x=>typeof x==="string"||typeof x==="number"||typeof x==="boolean").map(String);})).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));}
+  tags():string[]{return unique(this.all.filter(r=>!r.archived).flatMap(r=>r.tags.flatMap(t=>{const parts=t.split("/");return parts.map((_,i)=>parts.slice(0,i+1).join("/"));}))).sort((a,b)=>a.localeCompare(b));}
+  propertyValues(key:string):string[]{return unique(this.all.filter(r=>!r.archived).flatMap(r=>{const value=r.properties[key];return value===undefined||value===null?[]:(Array.isArray(value)?value:[value]).filter(x=>typeof x==="string"||typeof x==="number"||typeof x==="boolean").map(String);})).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));}
+  async setResourceArchived(id:string,archived:boolean){
+    this.requireWritable();
+    const r=this.resources.get(id);if(!r?.available||!!r.archived===archived)return;
+    const next={...r,archived,updated:this.tick()};this.setResource(next);this.saveResource(next);this.changed();await this.flush();
+  }
   async resourceAppearance(id:string,patch:Appearance){
     this.requireWritable();const r=this.resources.get(id);if(!r)return;
     const next={...r,...patch,updated:this.tick()};this.setResource(next);this.saveResource(next);await this.flush();this.changed();
@@ -502,7 +507,7 @@ export class WorkspaceStore extends Component {
     }
     const c=this.collection(scope);if(c)this.addMembers(c.id,[id]);return file;
   }
-  propertyKeys():string[]{return unique(this.all.flatMap(r=>Object.keys(r.properties))).filter(k=>!["compressed-id","title","aliases","tags"].includes(k)).sort();}
+  propertyKeys():string[]{return unique(this.all.filter(r=>!r.archived).flatMap(r=>Object.keys(r.properties))).filter(k=>!["compressed-id","title","aliases","tags"].includes(k)).sort();}
   physicalFolders():string[]{return this.app.vault.getAllLoadedFiles().filter((f):f is TFolder=>f instanceof TFolder&&!f.isRoot()&&f.path!==WORKSPACE_ROOT&&!f.path.startsWith(WORKSPACE_ROOT+"/")).map(f=>f.path).sort();}
   private clearReferences(id:string){
     for(const target of this.refs.get(id)||[]){const parents=this.parents.get(target);parents?.delete(id);if(!parents?.size)this.parents.delete(target);}
@@ -566,7 +571,7 @@ export class WorkspaceStore extends Component {
     if(r.kind!=="note"||r.size>512*1024)return "";
     const cached=this.summaries.get(r.id);if(cached?.modified===r.modified)return cached.text;
     const file=this.fileFor(r.id);if(!file)return "";
-    const text=(await this.app.vault.cachedRead(file)).replace(/^---\s*\n[\s\S]*?\n---\s*(?:\n|$)/,"").replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g,"").replace(/^[#>*\s-]+/gm,"").replace(/\s+/g," ").trim().slice(0,160);
+    const text=(await this.app.vault.cachedRead(file)).replace(/^---\s*\n[\s\S]*?\n---\s*(?:\n|$)/,"").replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g,"").replace(/^[#>*\s-]+/gm,"").replace(/\s+/g," ").trim().slice(0,1024);
     this.summaries.set(r.id,{modified:r.modified,text});
     while(this.summaries.size>128)this.summaries.delete(this.summaries.keys().next().value!);
     return text;

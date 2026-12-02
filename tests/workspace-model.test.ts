@@ -1,3 +1,4 @@
+import { resourceRowHeight } from "../src/workspace-row-height.ts";
 import { orderedIds,replaceOrderSubset,treeOrder } from "../src/manual-order.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -152,4 +153,29 @@ test("manual tag sorting keeps each nested subtree with its parent",()=>{
   assert.deepEqual(treeOrder(tags,t=>t,parent,["#b","#a","#a/two","#a/one"]),["#b","#b/one","#b/two","#a","#a/two","#a/one","#c"]);
   const view=readView({...defaultView(),navOrder:["#b","#a","#a/two"],order:["c","a"]});
   assert.deepEqual(view.navOrder,["#b","#a","#a/two"]);assert.deepEqual(view.order,["c","a"]);
+});
+
+test("virtual row heights reserve all configured lines, metadata, thumbnail and padding",()=>{
+  const view={...defaultView(),titleLines:2,previewLines:5};
+  for(const m of [{title:19,preview:17,meta:18,control:28},{title:28,preview:25,meta:25,control:32}]){
+    assert(resourceRowHeight("summary",view,m)>=2*m.title+5*m.preview+m.meta+20);
+    assert(resourceRowHeight("cards",view,m)>=88+2*m.title+5*m.preview+m.meta+25);
+    assert(resourceRowHeight("gallery",view,m)>=96+2*m.title+25);
+    assert(resourceRowHeight("list",view,m,true)>=resourceRowHeight("list",view,m));
+    assert(resourceRowHeight("timeline",view,m)>=2*m.title+m.meta+20);
+  }
+  const compact={...defaultView(),previewLines:2};
+  assert(resourceRowHeight("summary",compact,{title:18,preview:17,meta:17,control:28})>=75);
+});
+test("logical resource archive roundtrip preserves identity and membership independently",()=>{
+  const r={...resource("note-id","Note"),archived:true};
+  const c=folder("group",{members:["note-id"]});
+  const index=readIndex(JSON.stringify({...emptyIndex(),resources:[r],collections:[c]}));
+  assert.equal(index.resources[0]?.archived,true);
+  assert.equal(index.resources[0]?.path,r.path);
+  assert.deepEqual(index.collections[0]?.members,["note-id"]);
+  const restored=mergeIndex(index,{...emptyIndex(),resources:[{...r,archived:false,updated:2}]});
+  assert.equal(restored.resources[0]?.archived,false);
+  assert.deepEqual(restored.collections[0]?.members,["note-id"]);
+  assert.equal(readIndex(JSON.stringify({...emptyIndex(),resources:[resource("old","Old")]})).resources[0]?.archived,false);
 });
