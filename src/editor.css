@@ -863,7 +863,7 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 .compressed-choice-menu .compressed-choice-option{font-family:var(--font-interface);font-size:var(--font-ui-small);border-radius:var(--radius-s);min-height:var(--input-height,30px);}
 .compressed-choice-menu .compressed-choice-option:focus-visible{outline:2px solid var(--interactive-accent);outline-offset:-2px;}
 
-/* Native Setting controls and a layout-only status area. */
+/* Native setting controls and a compact synchronization/backup status strip. */
 .compressed-sync-settings{container-type:inline-size;}
 .compressed-sync-settings .setting-item{gap:var(--size-4-2);}
 .compressed-sync-settings .setting-item-info{flex:1 1 auto;}
@@ -886,7 +886,24 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 .compressed-sync-settings .setting-item-info{min-width:0;overflow-wrap:anywhere;}
 .compressed-sync-settings .setting-item-control{flex-wrap:wrap;min-width:0;max-width:100%;}
 .compressed-sync-settings .setting-item-control input{max-width:100%;min-width:0;}
-.compressed-sync-settings .compressed-sync-status{padding:var(--size-4-2) 0;overflow-wrap:anywhere;}
+.compressed-sync-settings .compressed-sync-status{
+  display:flex;flex-direction:column;gap:var(--size-2-3);padding:var(--size-4-3);
+  margin-block:var(--size-4-2) var(--size-4-4);overflow-wrap:anywhere;
+  border:1px solid var(--background-modifier-border);border-radius:var(--radius-m);
+  background:var(--background-secondary);font-size:var(--font-ui-small);
+}
+.compressed-sync-status-line{display:flex;align-items:center;gap:var(--size-4-2);min-height:20px;}
+.compressed-sync-status-label{font-weight:var(--font-semibold);color:var(--text-normal);}
+.compressed-sync-status-dot{width:8px;height:8px;flex:none;border-radius:50%;background:var(--text-muted);}
+.compressed-sync-status[data-state="ready"] .compressed-sync-status-dot{background:var(--text-success);}
+.compressed-sync-status[data-state="running"] .compressed-sync-status-dot{background:var(--interactive-accent);}
+.compressed-sync-status[data-state="pending"] .compressed-sync-status-dot{background:var(--text-accent);}
+.compressed-sync-status[data-state="error"] .compressed-sync-status-dot{background:var(--text-error);}
+.compressed-sync-status-details{display:flex;flex-wrap:wrap;gap:var(--size-2-3) var(--size-4-4);color:var(--text-muted);line-height:1.5;font-size:var(--font-ui-smaller);}
+.compressed-sync-status-details>div{min-width:0;}
+.compressed-sync-plugin-scope{margin-block:var(--size-4-2);}
+.compressed-sync-settings .compressed-sync-status .mod-warning{margin:0;font-size:var(--font-ui-small);}
+
 .compressed-sync-settings .compressed-sync-status progress{display:block;width:100%;margin-block:var(--size-2-2);}
 .compressed-sync-settings p{overflow-wrap:anywhere;}
 

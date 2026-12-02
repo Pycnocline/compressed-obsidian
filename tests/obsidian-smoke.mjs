@@ -1936,8 +1936,8 @@ try {
     await waitFor(()=>ev(`!${c}.busy`),"history read");
     assert(await ev('document.querySelector(".compressed-sync-settings").textContent.includes("WebDAV")'));
     const credentials=await ev('[...document.querySelectorAll(".compressed-sync-settings input[type=password]")].map(input=>({label:input.closest(".setting-item").querySelector(".setting-item-name").textContent,value:input.value}))');
-    assert.equal(credentials.length,6,"sync, backup and independent collaboration credential fields");
-    assert.deepEqual(credentials.map(x=>x.label),Array.from({length:3},()=>["Password","Encryption passphrase"]).flat());
+    assert.equal(credentials.length,4,"sync and independent collaboration credential fields");
+    assert.deepEqual(credentials.map(x=>x.label),Array.from({length:2},()=>["Password","Encryption passphrase"]).flat());
     assert(credentials.every(x=>x.value===""),"stored secrets are never rendered into settings inputs");
     await waitFor(()=>ev('(()=>{const e=document.querySelector(".compressed-sync-settings");if(!e)return false;const r=e.getBoundingClientRect();return r.width>100&&r.left>=-1&&r.right<=innerWidth+1})()'),"sync surface stable");
     const bounds=await ev(`(()=>{const e=document.querySelector(".compressed-sync-settings"),r=e.getBoundingClientRect();return {w:e.clientWidth,scroll:e.scrollWidth,left:r.left,right:r.right}})()`);
@@ -1945,6 +1945,13 @@ try {
     assert(await ev('app.setting.tabContentContainer.contains(document.querySelector(".compressed-sync-settings")) && !document.querySelector(".compressed-sync-settings").closest(".cw-action-page")'));
     await ev("app.setting.close()");
     await waitFor(()=>ev('!document.querySelector(".compressed-sync-settings")'),"sync settings closed");
+    await command("backup-settings");
+    await waitFor(()=>ev('document.querySelector(".compressed-sync-settings")?.dataset.section==="backup"'),"independent backup page");
+    const backupCredentials=await ev('[...document.querySelectorAll(".compressed-sync-settings input[type=password]")].map(input=>input.value)');
+    assert.deepEqual(backupCredentials,["",""],"backup credential fields are independent and not populated");
+    assert(!await ev('document.querySelector(".compressed-sync-settings").textContent.includes("Collaboration service")'));
+    await ev("app.setting.close()");
+    await waitFor(()=>ev('!document.querySelector(".compressed-sync-settings")'),"backup settings closed");
     // Reload the plugin and prove even a populated cache is not read until
     // an explicit job. Enable automatic scheduling, then disable within grace.
     await ev(`(async()=>{const p=${p};await p.updateSettings({...p.editorSettings,sync:{...p.editorSettings.sync,autoBackup:true}});await app.plugins.disablePlugin("compressed-obsidian");await app.plugins.enablePlugin("compressed-obsidian");})()`);

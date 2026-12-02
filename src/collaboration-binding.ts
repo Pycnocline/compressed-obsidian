@@ -1,4 +1,4 @@
-import {realmPlugin,addTopAreaChild$,addTableCellEditorChild$,setMarkdown$,readOnly$,rootEditor$,useCellValue,usePublisher} from "@mdxeditor/editor";
+import {realmPlugin,addTopAreaChild$,addTableCellEditorChild$,setMarkdown$,readOnly$,rootEditor$,markdown$,useCellValue,usePublisher} from "@mdxeditor/editor";
 import {createBinding,createUndoManager,initLocalState,setLocalStateFocus,syncCursorPositions,syncLexicalUpdateToYjs,syncYjsChangesToLexical} from "@lexical/yjs";
 import {$createParagraphNode,$getRoot,FOCUS_COMMAND,BLUR_COMMAND,UNDO_COMMAND,REDO_COMMAND,CAN_UNDO_COMMAND,CAN_REDO_COMMAND,COMMAND_PRIORITY_CRITICAL,SKIP_COLLAB_TAG,type LexicalEditor} from "lexical";
 import {useEffect} from "react";
@@ -7,13 +7,13 @@ import {CollaborativeTableCell} from "./collaboration-nested";
 import {DecoratorBinding,decoratorExclusions} from "./collaboration-decorators";
 import type {CollaborationSession} from "./collaboration-session";
 
-type Options={session:CollaborationSession;source:string;overlay:HTMLElement;onError:(error:unknown)=>void};
+type Options={session:CollaborationSession;source:string;overlay:HTMLElement;onError:(error:unknown)=>void;onProjection:(markdown:string)=>void};
 export const collaborativeRichPlugin=realmPlugin<Options>({
   init(realm,options){
-    if(options){realm.pub(addTopAreaChild$,()=>CollaborationMount(options));realm.pub(addTableCellEditorChild$,CollaborativeTableCell);}
+    if(options){realm.pub(addTopAreaChild$,()=>CollaborationMount(options,()=>realm.getValue(markdown$)));realm.pub(addTableCellEditorChild$,CollaborativeTableCell);}
   }
 });
-function CollaborationMount(options:Options){
+function CollaborationMount(options:Options,currentMarkdown:()=>string){
   const editor=useCellValue(rootEditor$);
   const setMarkdown=usePublisher(setMarkdown$);
   const setReadOnly=usePublisher(readOnly$);
@@ -90,14 +90,18 @@ function CollaborationMount(options:Options){
         const release=editor.registerUpdateListener(()=>{if(shared.length){clearTimeout(timeout);release();for(const manager of managers.keys())manager.clear();resolve();}});
         setMarkdown(source);
       });
+      let projectionDelivered=false;
       void session.start(boot,()=>{
         if(disposed)return;
+        if(session.editable&&!projectionDelivered){
+          projectionDelivered=true;options.onProjection(currentMarkdown());
+        }
         setReadOnly(!session.editable);
         if(session.status==="error")console.warn("Compressed collaboration: "+session.error);
-      }).catch(onError);
+      },source,currentMarkdown).catch(onError);
       return ()=>{
         disposed=true;doc.off("afterTransaction",afterTransaction);decorators.dispose();shared.unobserveDeep(observer);unlisten();focus();blur();undoCommand();redoCommand();undo.destroy();
-        provider.awareness.off("update",awareness);overlay.removeEventListener("scroll",awareness,true);overlay.ownerDocument.defaultView?.removeEventListener("resize",awareness);cursorContainer.remove();session.dispose();
+        provider.awareness.off("update",awareness);overlay.removeEventListener("scroll",awareness,true);overlay.ownerDocument.defaultView?.removeEventListener("resize",awareness);cursorContainer.remove();session.detach();
       };
   },[editor,options.session]);
   return null;

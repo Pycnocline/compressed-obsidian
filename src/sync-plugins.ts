@@ -63,6 +63,19 @@ export class PluginProfiles{
     return rows;
   }
   installedIds(){return Object.keys(this.host.manifests).filter(validPluginId).sort();}
+  /** Hidden configuration writes do not reliably emit vault events on
+   * mobile. Sample metadata only; content hashes are computed by sync. */
+  async fingerprint(ids:string[],data:boolean){
+    const rows=[];
+    for(const id of ids){
+      this.requireApproval(id);
+      const meta=this.meta(id);
+      const stamp=data?await this.adapter.stat(this.dataPath(id)):null;
+      rows.push([id,meta?.pluginVersion??null,meta?.enabled??null,stamp?.type==="file"?stamp.mtime:null,stamp?.type==="file"?stamp.size:null]);
+    }
+    return JSON.stringify(rows);
+  }
+
   private async getCatalog(){
     if(this.catalog&&this.catalog.until>Date.now())return this.catalog.rows;
     const response=await requestUrl({url:CATALOG,throw:false});

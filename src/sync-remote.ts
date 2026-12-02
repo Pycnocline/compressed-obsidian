@@ -11,6 +11,7 @@ function b64(b:ArrayBuffer){const a=new Uint8Array(b);let s="";for(let i=0;i<a.l
 function from64(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0)).buffer as ArrayBuffer;}
 type Head={version:1;salt:string;data:string};
 export type RemoteState={salt:string;etag?:string;entries:Entry[];history?:string;created?:number;raw?:ArrayBuffer};
+export class RemoteThrottle extends Error {constructor(readonly retryAt:number){super("Remote service rate limited requests. Retry after "+new Date(retryAt).toISOString()+".");}}
 export class RemoteChanged extends Error {constructor(){super("Remote changed during synchronization. Run sync again; no remote changes were overwritten.");}}
 class Cipher{
   private constructor(private aes:CryptoKey,private hmac:CryptoKey){}
@@ -48,6 +49,8 @@ export class WebDavRepository {
   private salt?:string;
   private checked=false;
   private cachedHead?:RemoteState;
+  private synchronizedEtag?:string;
+  private trackSynchronized=false;
   private pendingSalt?:string;
   constructor(url:string,allowHttp:boolean,private username:string,private credentials:Credentials,private transport:Transport,private purpose:"sync"|"backup"="sync",private fileLimit:()=>number=()=>limitBytes(defaultLimits.maxFileMiB),private replicated=false){
     this.url=normalizeRemoteUrl(url,allowHttp);
@@ -81,8 +84,10 @@ export class WebDavRepository {
     if(this.cipher&&this.salt===salt)return this.cipher;
     this.cipher=await Cipher.derive(this.credentials.passphrase,salt);this.salt=salt;return this.cipher;
   }
+  trackAppliedVersions(){this.trackSynchronized=true;}
+  acknowledgeAppliedVersion(){this.trackSynchronized=true;this.synchronizedEtag=this.cachedHead?.etag;}
   async changed():Promise<boolean>{
-    const previous=this.cachedHead?.etag;
+    const previous=this.trackSynchronized?this.synchronizedEtag:this.cachedHead?.etag;
     if(!previous)return true;
     const r=await this.request("head.json","HEAD",undefined,{"If-None-Match":previous});
     if(r.status===304)return false;

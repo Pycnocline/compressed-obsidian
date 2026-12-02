@@ -20,7 +20,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true){
   const vault=join(root,name,"vault"),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid),debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -69,6 +69,24 @@ try{
     await host.ev(controller+'.setCredentials('+JSON.stringify(username+"-fixture")+','+JSON.stringify(phrase)+')');
     await close(host,"Start.md");
   }
+  if(process.env.OFFICIAL_ONLY==="1")await step("Official community plugin is installed from a real versioned release on the receiving device",async()=>{
+    const id="obsidian-show-file-path",version="0.5.2";
+    // Obsidian strips the inline source map and appends /* nosourcemap */.
+    const expectedSha="36ed4e9ed126cd088b3930883d579c838e7b9dea898c120b6dc7a2295ad65793";
+    await a.ev(expression("const p="+controller+".source.profiles,release=await p.official("+JSON.stringify(id)+","+JSON.stringify(version)+");if(!await app.plugins.installPlugin(release.repo,"+JSON.stringify(version)+",release.manifest))throw Error('Native installation failed');if(app.plugins.enabledPlugins.has("+JSON.stringify(id)+"))await app.plugins.disablePluginAndSave("+JSON.stringify(id)+")"));
+    await settings(a,{profilePlugins:[id],profileData:false});
+    assertClean(await sync(a));assertClean(await sync(b));
+    assert(!await b.ev("!!app.plugins.getPluginManifest("+JSON.stringify(id)+")"));
+    await settings(b,{profilePlugins:[id],profileData:false});
+    assertClean(await sync(b));
+    for(const host of [a,b]){
+      const pluginDir=join(host.vault,".obsidian","plugins",id);
+      const bytes=await readFile(join(pluginDir,"main.js")),digest=Buffer.from(await crypto.subtle.digest("SHA-256",bytes)).toString("hex");
+      assert.equal(digest,expectedSha);
+      assert.equal(JSON.parse(await readFile(join(pluginDir,"manifest.json"),"utf8")).version,version);
+      assert(!await host.ev("app.plugins.enabledPlugins.has("+JSON.stringify(id)+")"));
+    }
+  });
   await step("Two actual Obsidian processes sync a new managed note, attachment, and workspace collection",async()=>{
     await a.ev(expression("const s="+store+";await s.ready;const c=s.createCollection('Shared organization','folder');const f=await s.createNote('Canonical note','collection:'+c.id,'first\\nsecond\\nthird\\n');window.__note=f.path;window.__id=s.resourceFor(f).id;s.addMembers(c.id,[window.__id]);await app.vault.create('Legacy.md','legacy body\\n');await app.vault.create('Reference.md','[[Legacy]]\\n\\n[['+f.path+'|Canonical note]]');await app.vault.createBinary('Test.bin',new Uint8Array([1,2,3,4]).buffer);await s.flush()"));
     assertClean(await sync(a));
@@ -130,12 +148,15 @@ try{
     await settings(b,{profilePlugins:[fixture],profileData:true});
     assertClean(await sync(b));
     assert(await b.ev("app.plugins.enabledPlugins.has("+JSON.stringify(fixture)+")&&app.plugins.plugins["+JSON.stringify(fixture)+"]?.loadedData?.value===1"));
+    for(const host of [a,b])await settings(host,{autoSync:true,liveSync:true,pollSeconds:2,syncMinutes:60});
+    await wait(()=>Promise.all([a,b].map(host=>host.ev(controller+".pluginFingerprint!==undefined&&!"+controller+".busy"))).then(x=>x.every(Boolean)),"plugin metadata polling ready",45000);
     await a.ev(expression("await app.plugins.plugins["+JSON.stringify(fixture)+"].saveData({value:2})"));
-    assertClean(await sync(a));assertClean(await sync(b));
-    assert.equal(await b.ev("app.plugins.plugins["+JSON.stringify(fixture)+"]?.loadedData?.value"),2);
+    await wait(()=>b.ev("app.plugins.plugins["+JSON.stringify(fixture)+"]?.loadedData?.value===2"),"automatic plugin configuration synchronization",30000);
     await a.ev(expression("await app.plugins.disablePluginAndSave("+JSON.stringify(fixture)+");await app.plugins.saveConfig()"));
-    assertClean(await sync(a));assertClean(await sync(b));
-    assert(await b.ev("!app.plugins.enabledPlugins.has("+JSON.stringify(fixture)+")&&!app.plugins.plugins["+JSON.stringify(fixture)+"]"));
+    await wait(()=>b.ev("!app.plugins.enabledPlugins.has("+JSON.stringify(fixture)+")&&!app.plugins.plugins["+JSON.stringify(fixture)+"]"),"automatic plugin disable synchronization",30000);
+    await a.ev(expression("await app.plugins.enablePluginAndSave("+JSON.stringify(fixture)+");await app.plugins.saveConfig()"));
+    await wait(()=>b.ev("app.plugins.enabledPlugins.has("+JSON.stringify(fixture)+")&&app.plugins.plugins["+JSON.stringify(fixture)+"]?.loadedData?.value===2"),"automatic plugin enable synchronization",30000);
+    for(const host of [a,b])await settings(host,{autoSync:false,liveSync:false});
     await settings(a,{profilePlugins:[],profileData:false});await settings(b,{profilePlugins:[],profileData:false});
   });
   await step("Automatic near-real-time transfer and idle remote polling in two real hosts",async()=>{
@@ -147,7 +168,7 @@ try{
       // Change and save the actual settings page. Selecting a mode alone
       // must never be mistaken for a persisted automatic-sync setting.
       await host.ev(expression("app.setting.open();await app.setting.openTabById('compressed-obsidian')"));
-      const entry="[...app.setting.tabContentContainer.querySelectorAll('.setting-item.mod-navigable')].find(e=>['Sync and backup','同步与备份'].includes(e.querySelector('.setting-item-name')?.textContent))";
+      const entry="[...app.setting.tabContentContainer.querySelectorAll('.setting-item.mod-navigable')].find(e=>['Synchronization','同步'].includes(e.querySelector('.setting-item-name')?.textContent))";
       await wait(()=>host.ev("!!("+entry+")"),"sync settings navigation entry");
       await host.ev("("+entry+").click()");
       await wait(()=>host.ev("!!app.setting.tabContentContainer.querySelector('.compressed-sync-settings')"),"sync settings page",6000).catch(async e=>{
@@ -209,16 +230,21 @@ try{
     const native="app.workspace.activeLeaf.view";
     const rich='document.querySelector(".workspace-leaf.mod-active .compressed-note-content")';
     const session=controller+".collaborationFor('Start.md')";
+    const edit=(host,code)=>host.ev(expression("const el="+rich+",editor=el.__lexicalEditor;if(!editor)throw Error('Lexical root missing');editor.update(()=>{const root=editor.getEditorState()._nodeMap.get('root'),node=root.getFirstChild().getFirstChild();"+code+"},{discrete:true})"));
     for(const [host,name] of [[a,"Desktop author"],[b,"Phone author"]]){
-      await settings(host,{collaborationMode:"sync",collaborationName:name});
+      await settings(host,{syncBackend:"selfhost",collaborationMode:"sync",collaborationName:name});
       await host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath('Start.md'),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:true});"));
-      await wait(()=>host.ev(native+"?.file?.path==='Start.md'&&"+native+"?.editor?.getValue()==="+JSON.stringify(base)+"&&!!("+rich+")"),"rich editors mounted");
-      await wait(()=>host.ev("!"+controller+".busy"),"controller idle");
-      assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:collaborate-note')"));
+      await wait(()=>host.ev(native+"?.file?.path==='Start.md'&&!!("+rich+")"),"rich editors mounted");
       await wait(()=>host.ev(session+"?.status==='online'&&("+rich+")?.isContentEditable"),"rich collaboration online",12000).catch(async e=>{console.log("Collaboration startup diagnostic",await host.ev("JSON.stringify({session:"+session+"?{status:"+session+".status,error:"+session+".error,initialized:"+session+".initialized,started:"+session+".started}:null,rich:!!("+rich+"),editable:("+rich+")?.isContentEditable,notice:[...document.querySelectorAll('.notice')].map(x=>x.textContent),state:document.querySelector('.compressed-collab-status')?.textContent})"));throw e;});
+      if(host===a){
+        assert.equal(await a.ev(session+".members.length"),1);
+        await edit(a,"node.spliceText(node.getTextContentSize(),0,' SOLO',true)");
+        await wait(()=>a.ev(session+".confirmed"),"solo CRDT batched update acknowledged");
+        assert.equal(await disk(b,file),base,"ordinary file sync is suspended during collaboration");
+      }
     }
     for(const host of [a,b])await wait(()=>host.ev(session+"?.members.length===2"),"two visible collaborators");
-    const edit=(host,code)=>host.ev(expression("const el="+rich+",editor=el.__lexicalEditor;if(!editor)throw Error('Lexical root missing');editor.update(()=>{const root=editor.getEditorState()._nodeMap.get('root'),node=root.getFirstChild().getFirstChild();"+code+"},{discrete:true})"));
+    await wait(async()=> (await disk(a,file)).includes("SOLO")&&(await disk(b,file)).includes("SOLO"),"late joiner receives solo edits from recognized source");
     // Disconnect both clients, then edit the same location concurrently. Both
     // updates must survive reconnection; no line-based conflict resolution.
     await Promise.all([a.ev(session+".socket.close(4000,'fixture reconnect')"),b.ev(session+".socket.close(4000,'fixture reconnect')")]);
@@ -232,12 +258,34 @@ try{
     await wait(()=>b.ev("document.querySelector('.compressed-collab-cursors')?.childElementCount>0"),"rendered remote cursor");
     const before=await disk(a,file);assert.equal(before,await disk(b,file));
     for(const host of [a,b]){
-      assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:collaborate-note')"));
-      await wait(()=>host.ev("!"+controller+".isCollaborating('Start.md')"),"leave collaboration");
       await close(host,file);
+      await wait(()=>host.ev("!"+controller+".isCollaborating('Start.md')"),"automatic exit on closing note");
     }
     await settings(a,{autoSync:false,liveSync:false,collaborationMode:"off"});await settings(b,{autoSync:false,liveSync:false,collaborationMode:"off"});
     assertClean(await sync(a));assertClean(await sync(b));assert.equal(await disk(a,file),await disk(b,file));
+    // An already closed room must reopen automatically using the saved
+    // projection, rather than creating a second room or resetting the note.
+    await settings(a,{syncBackend:"selfhost",collaborationMode:"sync",collaborationName:"Desktop author"});
+    await a.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath('Start.md'),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:true})"));
+    await wait(()=>a.ev(session+"?.status==='online'"),"automatic reopening of a known collaboration revision");
+    assert.equal(await disk(a,file),before);
+    // Close immediately after an edit: the detach path must drain the
+    // solo batch and record the last Markdown projection.
+    await edit(a,"node.spliceText(node.getTextContentSize(),0,' CLOSE',true)");
+    await close(a,file);
+    await wait(()=>a.ev("!"+controller+".isCollaborating('Start.md')&&!"+controller+".paused.has('Start.md')"),"close drains pending CRDT edits");
+    assert((await disk(a,file)).includes("CLOSE"));
+    await settings(a,{collaborationMode:"off"});
+    assertClean(await sync(a));assertClean(await sync(b));
+    const external="Ordinary modification outside the collaboration room\\n".replaceAll("\\n","\n");
+    await modify(a,file,external);assertClean(await sync(a));assertClean(await sync(b));
+    await settings(a,{syncBackend:"selfhost",collaborationMode:"sync",collaborationName:"Desktop author"});
+    await a.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath('Start.md'),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:true})"));
+    await wait(()=>a.ev(controller+".suspended.has('Start.md')&&!"+controller+".isCollaborating('Start.md')"),"unrecognized ordinary edit safely suspends automatic collaboration",15000);
+    assert.equal(await disk(a,file),external);
+    await wait(()=>a.ev("("+rich+")?.textContent.includes('Ordinary modification outside')"),"original rich editor restored without overwriting local note");
+    assert(!await a.ev(controller+".paused.has('Start.md')"),"no new persistent protection for a rejected join");
+    await close(a,file);await settings(a,{collaborationMode:"off"});
   });
   await step("Rich-text decorator CRDT merges code, same-cell text and concurrent row/column operations",async()=>{
     const file="Decorators.md",base="Decorator document\\n\\n| alpha center omega | second |\\n| --- | --- |\\n| third | fourth |\\n\\n\`\`\`js\\nalpha center omega\\n\`\`\`\\n".replaceAll("\\n","\n");
@@ -246,10 +294,9 @@ try{
     const rich='document.querySelector(".workspace-leaf.mod-active .compressed-note-content")';
     const session=controller+".collaborationFor("+JSON.stringify(file)+")";
     for(const [host,name] of [[a,"Desktop decorator"],[b,"Phone decorator"]]){
-      await settings(host,{collaborationMode:"sync",collaborationName:name});
+      await settings(host,{syncBackend:"selfhost",collaborationMode:"sync",collaborationName:name});
       await host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+JSON.stringify(file)+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:true});"));
-      await wait(()=>host.ev("!!("+rich+")&&!!document.querySelector('.compressed-code-body')&&!!document.querySelector('table')"),"decorator editors mounted");
-      assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:collaborate-note')"));
+      await wait(()=>host.ev("!!("+rich+")"),"decorator editor mounted");
       await wait(()=>host.ev(session+"?.status==='online'&&("+rich+")?.isContentEditable&&!!document.querySelector('.compressed-code-body')&&!!document.querySelector('table')"),"decorator collaboration online",20000).catch(async e=>{console.log("decorator startup",await host.ev("JSON.stringify({status:"+session+"?.status,error:"+session+"?.error,notice:[...document.querySelectorAll('.notice')].map(n=>n.textContent)})"));throw e;});
     }
     const cellSelector=".compressed-note-content table tbody tr:first-child > :not([data-tool-cell]) [contenteditable=true]";
@@ -270,8 +317,7 @@ try{
     await wait(async()=>{const x=await disk(a,file),y=await disk(b,file);return x===y&&x.match(/LEFT/g)?.length===2&&x.match(/RIGHT/g)?.length===2;},"decorator character convergence",30000);
     for(const host of [a,b])assert(await host.ev("(()=>{const editor=("+rich+").__lexicalEditor;return editor.getEditorState().read(()=>{const table=[...editor.getEditorState()._nodeMap.values()].find(n=>n.getType()==='table');return table.getRowCount()===3&&table.getColCount()===3})})()"));
     for(const host of [a,b]){
-      assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:collaborate-note')"));
-      await wait(()=>host.ev("!"+controller+".isCollaborating("+JSON.stringify(file)+")"),"leave decorator collaboration");await close(host,file);
+      await close(host,file);await wait(()=>host.ev("!"+controller+".isCollaborating("+JSON.stringify(file)+")"),"automatic exit on closing decorator note");
       await settings(host,{collaborationMode:"off"});
     }
     assertClean(await sync(a));assertClean(await sync(b));assert.equal(await disk(a,file),await disk(b,file));
@@ -298,56 +344,71 @@ try{
     assert.equal(await disk(b,"Archive-only.md"),content);
     await settings(a,{autoBackup:false});
   });
-  await step("Sync and backup uses a native settings subpage on desktop and mobile",async()=>{
-    const entry='[...app.setting.tabContentContainer.querySelectorAll(".setting-item.mod-navigable")].find(row=>row.querySelector(".setting-item-name")?.textContent==="Sync and backup")';
+  await step("Independent native synchronization and backup settings expose only supported operations",async()=>{
     const page='app.setting.tabContentContainer.querySelector(".compressed-sync-settings")';
     const button=(text)=>'[...('+page+').querySelectorAll("button")].find(button=>button.textContent==='+JSON.stringify(text)+')';
-    for(const [host,rootEntry] of [[a,true],[b,false]]){
+    const row=(name)=>'[...('+page+').querySelectorAll(".setting-item")].find(row=>row.querySelector(".setting-item-name")?.textContent==='+JSON.stringify(name)+')';
+    for(const host of [a,b]){
       const before=await host.ev(controller+".listeners.size");
-      if(rootEntry){
+      const openPage=async(title,section)=>{
+        const entry='[...app.setting.tabContentContainer.querySelectorAll(".setting-item.mod-navigable")].find(row=>row.querySelector(".setting-item-name")?.textContent==='+JSON.stringify(title)+')';
         await host.ev(expression("app.setting.open();await app.setting.openTabById('compressed-obsidian')"));
-        await wait(()=>host.ev("!!("+entry+")"),"native sync entry in the plugin settings");
-        assert(!await host.ev("!!("+page+")"));
+        await wait(()=>host.ev("!!("+entry+")"),"native "+title+" entry");
         await host.ev("("+entry+").click()");
-      }else{
-        assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:sync-backup')"));
-      }
-      await wait(()=>host.ev("!!("+page+")&&!("+page+").closest('.cw-action-page')&&!"+controller+".busy"),"native sync settings mounted");
-      assert.equal(await host.ev(controller+".listeners.size"),before+1);
-      const row=(name)=>'[...('+page+').querySelectorAll(".setting-item")].find(row=>row.querySelector(".setting-item-name")?.textContent==='+JSON.stringify(name)+')';
+        await wait(()=>host.ev("("+page+")?.dataset.section==="+JSON.stringify(section)+"&&!"+controller+".busy"),"native "+section+" page");
+        assert.equal(await host.ev(controller+".listeners.size"),before+1);
+      };
+      const closePage=async()=>{
+        await host.ev("app.setting.close()");
+        await wait(()=>host.ev("!app.setting.tabContentContainer.querySelector('.compressed-sync-settings')&&"+controller+".listeners.size==="+before),"settings listener released");
+      };
       const change=(name,value)=>host.ev(expression("const input=("+row(name)+").querySelector('select');input.value="+JSON.stringify(value)+";input.dispatchEvent(new Event('change',{bubbles:true}))"));
-      const visible=async name=>host.ev("!!("+row(name)+")?.getClientRects().length");
-      assert.equal(await host.ev("("+page+").querySelectorAll('input[type=password]').length"),6);
+      const visible=name=>host.ev("!!("+row(name)+")?.getClientRects().length");
+      const choices=name=>host.ev("[...("+row(name)+").querySelector('select').options].map(o=>o.value)");
+      await openPage("Synchronization","sync");
+      assert.equal(await host.ev("("+page+").querySelectorAll('input[type=password]').length"),4);
+      assert(!await host.ev("!!("+row("Backup destination")+")"));
+      assert(!await host.ev("!!("+button("Backup now")+")"));
+      assert(await visible("Approved plugin IDs"));
+      assert(await visible("Synchronize approved plugin settings"));
+      assert(await host.ev("(()=>{const e=("+page+").querySelector('.compressed-sync-status'),s=getComputedStyle(e);return s.display==='flex'&&parseFloat(s.borderTopWidth)>0&&e.querySelector('.compressed-sync-status-line')&&e.getBoundingClientRect().width>100})()"));
       await change("Synchronization method","off");
-      assert(!await visible("When to sync"),"disabled sync hides connection and scheduling");
-      await change("Synchronization method","s3");
-      assert(await visible("When to sync"),"S3 shows connection and scheduling");
-      assert(await host.ev("Array.from(("+page+").querySelectorAll('.setting-item')).some(row=>row.querySelector('.setting-item-name')?.textContent==='S3 region'&&row.getClientRects().length)"));
-      await change("Synchronization method","p2p");
-      assert(await visible("Device role"),"peer configuration is available");
-      assert(!await visible("S3 region"),"peer mode hides S3-only controls");
-      for(const mode of ["onedrive","gdrive"]){
+      assert(!await visible("When to sync"));
+      for(const mode of ["selfhost","webdav","s3","p2p","onedrive","gdrive"]){
         await change("Synchronization method",mode);
-        assert(await visible("Pointer ID"),mode+" pointer ID");
-        assert(await visible("OAuth credentials"),mode+" OAuth credential");
-        assert(!await visible("Device role"),mode+" hides peer-only controls");
+        assert(await visible("When to sync"));
+        assert.deepEqual(await choices("When to sync"),mode==="onedrive"||mode==="gdrive"?["manual","scheduled"]:["manual","scheduled","live"]);
+        assert.deepEqual(await choices("Collaboration service"),mode==="selfhost"||mode==="p2p"?["off","sync","server"]:["off","server"]);
+        assert.equal(await visible("S3 region"),mode==="s3");
+        assert.equal(await visible("Device role"),mode==="p2p");
+        assert.equal(await visible("Pointer ID"),mode==="onedrive"||mode==="gdrive");
+        assert.equal(await visible("OAuth credentials"),mode==="onedrive"||mode==="gdrive");
       }
-      await change("Synchronization method","webdav");
+      await change("Synchronization method","selfhost");
       await change("Collaboration service","server");
-      assert(await visible("Service URL"),"independent collaboration endpoint");
+      assert(await visible("Service URL"));
       await change("Collaboration service","off");
-      assert(!await visible("Service URL"),"disabled collaboration hides endpoint");
+      assert(!await visible("Service URL"));
+      await closePage();
+      const savedSync=await host.ev(controller+".settings");
+      await openPage("Backup and recovery","backup");
+      assert.equal(await host.ev("("+page+").querySelectorAll('input[type=password]').length"),2);
+      assert(!await host.ev("!!("+row("Synchronization method")+")"));
+      assert(!await host.ev("!!("+button("Sync now")+")"));
+      assert(!await host.ev("!!("+row("Collaboration service")+")"));
       await change("When to back up","scheduled");
-      assert(await visible("Backup interval (minutes)"),"scheduled mode reveals interval");
+      assert(await visible("Backup interval (minutes)"));
       await host.ev(expression("const input=("+row("Backup interval (minutes)") +").querySelector('input');input.value='73';input.dispatchEvent(new Event('input',{bubbles:true}));("+button("Save")+").click()"));
-      await wait(()=>host.ev(controller+".settings.backupMinutes===73"),"saved the backup interval in settings");
+      await wait(()=>host.ev(controller+".settings.backupMinutes===73&&!"+controller+".busy"),"saved backup configuration");
+      const now=await host.ev(controller+".settings");
+      for(const key of ["url","syncBackend","autoSync","liveSync","collaborationMode","profilePlugins","profileData"])assert.deepEqual(now[key],savedSync[key],key+" unchanged by backup settings");
       const restoreButtons='[...('+page+').querySelectorAll("button")].filter(button=>button.textContent==="Browse / restore").length';
+      await wait(()=>host.ev("!("+button("Backup now")+").disabled"),"backup action ready");
       const backups=await host.ev(restoreButtons);
-      await wait(()=>host.ev("!("+button("Backup now")+").disabled"),"settings backup action ready");
       await host.ev("("+button("Backup now")+").click()");
-      await wait(()=>host.ev(restoreButtons+"==="+(backups+1)),"new local backup appears in the settings history");
-      await host.ev("app.setting.close()");
-      await wait(()=>host.ev("!document.querySelector('.compressed-sync-settings')&&"+controller+".listeners.size==="+before),"settings exit releases the listener");
+      await wait(()=>host.ev(restoreButtons+">"+backups),"new local backup appears in history");
+      await closePage();
+      await settings(host,{autoBackup:false});
     }
   });
   await step("Self-hosted retention is applied on a successful sync and both clients still converge",async()=>{
@@ -388,6 +449,10 @@ try{
     await modify(b,"Peer-only.md","Changed from peer");
     assertClean(await sync(b));assertClean(await sync(a));
     assert.equal(await disk(a,"Peer-only.md"),"Changed from peer");
+    for(const host of [a,b])await settings(host,{autoSync:true,liveSync:true,pollSeconds:2});
+    await modify(b,"Peer-only.md","Automatic peer update");
+    await wait(async()=>await disk(a,"Peer-only.md")==="Automatic peer update","automatic P2P change propagation",45000);
+    for(const host of [a,b])await settings(host,{autoSync:false,liveSync:false});
     await assert.rejects(readFile(join(root,"remote","peer-fixture","head.json")));
     await settings(a,{remoteHistoryKeep:1});
     assert.equal((await a.ev(controller+".garbageCollect()")).retained,1);

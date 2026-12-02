@@ -13,6 +13,15 @@ export type CapacityLimits={maxFileMiB:number;maxZipMiB:number};
 export const defaultLimits:CapacityLimits={maxFileMiB:DEFAULT_LIMIT_MIB,maxZipMiB:DEFAULT_LIMIT_MIB};
 export type RemoteBackend="webdav"|"s3"|"selfhost"|"p2p"|"onedrive"|"gdrive";
 export type RemoteSelection=RemoteBackend|"off";
+export type SyncSchedule="manual"|"scheduled"|"live";
+export const backendCapabilities=(backend:RemoteBackend)=>{
+  // Cloud adapters perform REST metadata requests, not change subscriptions.
+  // Do not offer rapid polling until a provider-native change feed is supported.
+  const cloud=backend==="onedrive"||backend==="gdrive";
+  return {live:!cloud,realtime:backend==="selfhost"||backend==="p2p",historyGc:true,cloud};
+};
+export const availableSyncSchedules=(backend:RemoteBackend):SyncSchedule[]=>backendCapabilities(backend).live?["manual","scheduled","live"]:["manual","scheduled"];
+
 export function syncSchedule(c:Pick<SyncConfig,"autoSync"|"liveSync">){return !c.autoSync?"manual":c.liveSync?"live":"scheduled";}
 export function backupSchedule(c:Pick<SyncConfig,"autoBackup"|"archiveScheduled">){return !c.autoBackup?"manual":c.archiveScheduled?"archive":"scheduled";}
 
@@ -49,6 +58,9 @@ export function readSyncConfig(raw:unknown):SyncConfig{
   if(v.collaborationMode==="sync"||v.collaborationMode==="server")result.collaborationMode=v.collaborationMode;
   result.profilePlugins=profileIds(v.profilePlugins);
   for(const k of ["url","username","backupUrl","backupUsername","collaborationUrl","collaborationUsername","collaborationName"] as const)if(typeof v[k]==="string")result[k]=v[k].trim();
+  if(!backendCapabilities(result.syncBackend).live)result.liveSync=false;
+  if(!result.url){result.autoSync=false;result.liveSync=false;}
+  if(result.collaborationMode==="sync"&&(!result.url||!backendCapabilities(result.syncBackend).realtime))result.collaborationMode="off";
   return result;
 }
 export const isHash=(s:unknown):s is string=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);

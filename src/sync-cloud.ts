@@ -1,4 +1,4 @@
-import type {Transport,HttpRequest,HttpResponse} from "./sync-remote.ts";
+import {RemoteThrottle,type Transport,type HttpRequest,type HttpResponse} from "./sync-remote.ts";
 import {decodeText,textBytes,sha256,normalizeRemoteUrl,MAX_GC_BYTES,MAX_GC_OBJECTS,MAX_FILE_BYTES} from "./sync-model.ts";
 export type CloudKind="onedrive"|"gdrive";
 type OAuth={accessToken?:string;refreshToken?:string;clientId?:string;clientSecret?:string;tenant?:string;expiresAt?:number};
@@ -12,7 +12,6 @@ const immutable=/^[bh]-[a-f0-9]{64}$/;
 const cloudName=/^(?:[bh]-[a-f0-9]{64}|cw-head-(?:empty|[a-f0-9]{64}|gc-[a-f0-9]{64}-[a-f0-9-]{36})|probe-[a-f0-9]{32}-(?:empty|[a-f0-9]{64})|tmp-[a-f0-9]{32}-[a-f0-9]{64})$/;
 const safeId=/^[A-Za-z0-9!_.-]{1,512}$/;
 const strong=(v:unknown):v is string=>typeof v==="string"&&/^"[^"\r\n]+"$/.test(v);
-const pause=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
 function validateOAuth(secret:string):OAuth{
   const value=secret.trim();if(!value)throw Error("Set the OAuth credentials");
   let config:OAuth;
@@ -35,6 +34,22 @@ export function cloudFolder(kind:CloudKind,url:string){
 class OAuthClient{
   private config:OAuth;
   private refreshJob?:Promise<void>;
+  private retryAt=0;
+  private async send(req:HttpRequest){
+    if(Date.now()<this.retryAt)throw new RemoteThrottle(this.retryAt);
+    const result=await this.raw(req);
+    let limited=result.status===429||result.status===503;
+    if(this.kind==="gdrive"&&result.status===403){
+      try{limited=Array.isArray(json(result).error?.errors)&&json(result).error.errors.some((e:any)=>["rateLimitExceeded","userRateLimitExceeded","sharingRateLimitExceeded"].includes(e.reason));}catch{}
+    }
+    if(limited){
+      const value=hdr(result,"retry-after")?.trim(),now=Date.now();
+      const at=value&&/^\d+$/.test(value)?now+Number(value)*1000:value?Date.parse(value):NaN;
+      this.retryAt=Math.max(this.retryAt,Number.isFinite(at)&&at<=8640000000000000?Math.max(now+1000,at):now+60000);
+      throw new RemoteThrottle(this.retryAt);
+    }
+    return result;
+  }
   constructor(private kind:CloudKind,private raw:Transport,secret:string,private persist?:(secret:string)=>void|Promise<void>){this.config=validateOAuth(secret);}
   private refresh(){
     if(this.refreshJob)return this.refreshJob;
@@ -45,7 +60,7 @@ class OAuthClient{
       const url=this.kind==="onedrive"?"https://login.microsoftonline.com/"+tenant+"/oauth2/v2.0/token":"https://oauth2.googleapis.com/token";
       const params=new URLSearchParams({grant_type:"refresh_token",refresh_token:c.refreshToken,client_id:c.clientId});
       if(c.clientSecret)params.set("client_secret",c.clientSecret);
-      const result=await this.raw({url,method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:textBytes(params.toString())});
+      const result=await this.send({url,method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:textBytes(params.toString())});
       good(result,"OAuth refresh");const row=json(result);
       if(typeof row.access_token!=="string"||!row.access_token||!Number.isFinite(row.expires_in))throw Error("Invalid OAuth token response");
       c.accessToken=row.access_token;c.expiresAt=Date.now()+row.expires_in*1000;
@@ -59,12 +74,9 @@ class OAuthClient{
     if(target.protocol!=="https:"||target.username||target.password||target.port||
       (this.kind==="onedrive"?target.hostname!=="graph.microsoft.com":target.hostname!=="www.googleapis.com"))throw Error("Invalid authenticated cloud API URL");
     if(!this.config.accessToken||this.config.expiresAt&&this.config.expiresAt<Date.now()+60000)await this.refresh();
-    const run=()=>this.raw({url,method,headers:{...headers,Authorization:"Bearer "+this.config.accessToken},body});
+    const run=()=>this.send({url,method,headers:{...headers,Authorization:"Bearer "+this.config.accessToken},body});
     let result=await run();
     if(result.status===401&&this.config.refreshToken){await this.refresh();result=await run();}
-    if(result.status===429||result.status===503){
-      const delay=Math.min(10000,Math.max(500,Number(hdr(result,"retry-after")||1)*1000||1000));await pause(delay);result=await run();
-    }
     return result;
   }
   // Preauthenticated upload/download URLs are not given OAuth bearer tokens.
@@ -75,7 +87,7 @@ class OAuthClient{
     const allowed=this.kind==="onedrive"?["sharepoint.com","1drv.com","onedrive.com","storage.live.com","sharepointonline.com","microsoft.com"].some(s=>host===s||host.endsWith("."+s)):
       host==="www.googleapis.com"||host.endsWith(".googleapis.com")||host.endsWith(".googleusercontent.com");
     if(!allowed)throw Error("Unexpected cloud transfer host");
-    return this.raw({url,method,headers,body});
+    return this.send({url,method,headers,body});
   }
 }
 type CloudItem={id:string;name:string;etag:string;size:number;modified:number;download?:string};

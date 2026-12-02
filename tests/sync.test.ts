@@ -6,7 +6,7 @@ import {tmpdir} from "node:os";
 import {SyncEngine,type Source,type Scope,type Mutation} from "../src/sync-engine.ts";
 import {SnapshotRepository,type LocalStorageAdapter} from "../src/sync-storage.ts";
 import {WebDavRepository,RemoteChanged,type Transport} from "../src/sync-remote.ts";
-import {validateEntries,planMoves,reconcile,readSyncConfig,limitBytes,zipInputLimit,sha256,textBytes,decodeText,INDEX_KEY,type Entry} from "../src/sync-model.ts";
+import {validateEntries,planMoves,reconcile,readSyncConfig,availableSyncSchedules,backendCapabilities,limitBytes,zipInputLimit,sha256,textBytes,decodeText,INDEX_KEY,type Entry} from "../src/sync-model.ts";
 import {mergeNoteText} from "../src/sync-text.ts";
 import {findPluginRepo,pluginKey,profileIds,readPluginProfile,releaseManifest} from "../src/sync-plugin-model.ts";
 import {mergeWorkspaceIndex} from "../src/sync-index.ts";
@@ -196,6 +196,13 @@ test("workspace index merges independent resource paths, membership, appearance 
   const mru=mergeWorkspaceIndex(undefined,stringify(x),stringify(y));
   assert(mru.text,mru.conflict);assert.deepEqual(readIndex(mru.text!).collections[0].view.recentIds,["local","remote","stable"]);
   assert.equal(mergeWorkspaceIndex(undefined,stringify(y),stringify(x)).text,mru.text);
+  const a=structuredClone(base),b=structuredClone(base);
+  a.scopes=[{id:"all",view:{...defaultView(),navSections:["projects"],navWidth:250,scroll:14,selected:"a"},updated:2}];
+  b.scopes=[{id:"all",view:{...defaultView(),navSections:["tags"],navWidth:190,scroll:99,selected:"b"},updated:3}];
+  const navigation=mergeWorkspaceIndex(undefined,stringify(a),stringify(b));
+  assert(navigation.text,navigation.conflict);
+  assert.deepEqual(readIndex(navigation.text!).scopes[0].view.navSections,["projects","tags"]);
+  assert.equal(mergeWorkspaceIndex(undefined,stringify(b),stringify(a)).text,navigation.text);
   remote.resources[0].path="another.md";
   assert.match(mergeWorkspaceIndex(stringify(base),stringify(local),stringify(remote)).conflict!,/resources.stable.path/);
   remote.resources[0].path="old.md";remote.resources[0].deleted=true;
@@ -236,6 +243,7 @@ test("two independent accounts collaborate, cheap conditional polling, one-file 
   const A=new SyncEngine(a,new SnapshotRepository(new FileAdapter(dir),"a")),B=new SyncEngine(b,new SnapshotRepository(new FileAdapter(dir),"b"));
   a.set("vault/note.md","first\nsecond\nthird\n");for(let i=0;i<250;i++)a.set("vault/fixture-"+i+".md","same fixture");
   assert.equal((await A.sync(ra,scope)).pushed,251);assert.equal((await B.sync(rb,scope)).pulled,251);
+  rb.trackAppliedVersions();rb.acknowledgeAppliedVersion();
   requests.length=0;assert.equal(await rb.changed(),false);
   assert.equal(requests.length,1);assert.equal(requests[0].method,"HEAD");assert.equal(requests[0].bytes,0);
   const priorReads=a.reads,priorScans=a.scans;
@@ -243,9 +251,10 @@ test("two independent accounts collaborate, cheap conditional polling, one-file 
   b.set("vault/note.md","first\nsecond\nTHIRD\n");B.mark("vault/note.md");
   assert.equal((await A.sync(ra,scope,undefined,false,true)).pushed,1);
   assert.equal(a.scans,priorScans);assert.equal(a.deltaScans,1);assert.equal(a.reads,priorReads+1);
+  await rb.head(); // Viewing history or plugin lists must not acknowledge a new version.
   assert.equal(await rb.changed(),true);
   const merged=await B.sync(rb,scope,undefined,false,true);
-  assert.equal(merged.merged,1);assert.equal(merged.conflicts.length,0);assert.equal(b.text("vault/note.md"),"FIRST\nsecond\nTHIRD\n");
+  assert.equal(merged.merged,1);assert.equal(merged.conflicts.length,0);rb.acknowledgeAppliedVersion();assert.equal(b.text("vault/note.md"),"FIRST\nsecond\nTHIRD\n");
   assert.equal((await B.sync(rb,scope,undefined,false,true)).pushed,1);
   assert.equal((await A.sync(ra,scope,undefined,false,true)).pulled,1);assert.equal(a.text("vault/note.md"),b.text("vault/note.md"));
   const wrong=remote("other","other-test");await assert.rejects(wrong.head(),/HTTP 403/);
@@ -449,4 +458,17 @@ test("remote GC keeps recent orphan objects during its grace period",async t=>{
   const result=await repo.garbageCollect(1);
   assert.equal(result.deleted,0);assert.equal(result.retained,1);assert.equal((await repo.head()).history,undefined);
   assert.equal(decodeText(await repo.getBlob(a,h.salt)),"first");
+});
+
+test("backend capabilities constrain saved schedules and collaboration",()=>{
+  for(const backend of ["selfhost","webdav","s3","p2p","onedrive","gdrive"] as const){
+    const cloud=backend==="onedrive"||backend==="gdrive";
+    const config=readSyncConfig({syncBackend:backend,url:"https://example.invalid/vault/",autoSync:true,liveSync:true,collaborationMode:"sync"});
+    assert.deepEqual(availableSyncSchedules(backend),cloud?["manual","scheduled"]:["manual","scheduled","live"]);
+    assert.equal(config.liveSync,!cloud);
+    assert.equal(config.autoSync,true);
+    assert.equal(config.collaborationMode,backendCapabilities(backend).realtime?"sync":"off");
+    assert.equal(readSyncConfig({...config,collaborationMode:"server"}).collaborationMode,"server");
+  }
+  assert.equal(readSyncConfig({autoSync:true,liveSync:true}).autoSync,false);
 });

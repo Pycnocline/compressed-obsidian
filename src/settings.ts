@@ -104,9 +104,11 @@ const options: [BooleanOption, Label, Label][] = [
   ["autoImageNameFromRemark", ["Name images from remarks","根据图片备注自动命名"], ["Update the image's workspace display name when its remark changes. Keep the original physical path and shared references.","修改图片备注时同步更新资源的显示名称，保留真实文件路径和共享引用。"]],
 ];
 
-const syncTitle = () => tr("Sync and backup", "同步与备份");
-const syncDescription = () => tr("Versioned backups, encrypted WebDAV synchronization and recovery.", "版本备份、加密 WebDAV 同步及恢复。");
-type LegacyPage = "editor" | "workspace" | "sync";
+const syncTitle = () => tr("Synchronization", "同步");
+const backupTitle = () => tr("Backup and recovery", "备份与恢复");
+const syncDescription = () => tr("Encrypted cross-device synchronization, community plugin profiles and real-time collaboration.", "跨设备加密同步、社区插件同步与实时协作。");
+const backupDescription = () => tr("Local version snapshots, encrypted off-device backups and recovery.", "本地版本快照、异地加密备份与数据恢复。");
+type LegacyPage = "editor" | "workspace" | "sync" | "backup";
 
 export class EditorSettingsTab extends PluginSettingTab {
   private legacyPage?: LegacyPage;
@@ -117,7 +119,7 @@ export class EditorSettingsTab extends PluginSettingTab {
     plugin: Plugin,
     private readonly readSettings: () => EditorSettings,
     private readonly saveSettings: (settings: EditorSettings) => Promise<void>,
-    private readonly mountSync: (container: HTMLElement) => () => void,
+    private readonly mountSync: (container: HTMLElement, section:"sync"|"backup") => () => void,
   ) {
     super(app, plugin);
   }
@@ -131,12 +133,12 @@ export class EditorSettingsTab extends PluginSettingTab {
       this.display();
     };
     const title = this.legacyPage === "workspace" ? tr("Resource workspace", "资源工作台") :
-      this.legacyPage === "editor" ? tr("Editor", "编辑器") : syncTitle();
+      this.legacyPage === "editor" ? tr("Editor", "编辑器") : this.legacyPage==="backup"?backupTitle():syncTitle();
     if (this.legacyPage) {
       new Setting(this.containerEl).setName(title).setHeading()
         .addButton(button => button.setButtonText(tr("Back", "返回")).onClick(() => navigate()));
-      if (this.legacyPage === "sync") {
-        this.disposeLegacySync = this.mountSync(this.containerEl.createDiv());
+      if (this.legacyPage === "sync"||this.legacyPage==="backup") {
+        this.disposeLegacySync = this.mountSync(this.containerEl.createDiv(),this.legacyPage);
         return;
       }
       const groups = this.legacyPage === "workspace" ? this.workspaceGroups() : this.editorGroups();
@@ -152,6 +154,7 @@ export class EditorSettingsTab extends PluginSettingTab {
     addPage("editor", tr("Editor", "编辑器"), tr("Editing, formatting and note exports.", "编辑、自动格式化与笔记导出。"));
     addPage("workspace", tr("Resource workspace", "资源工作台"), tr("Virtual organization and content-addressed attachment storage.", "虚拟组织与内容寻址附件存储。"));
     addPage("sync", syncTitle(), syncDescription());
+    addPage("backup",backupTitle(),backupDescription());
   }
 
   hide(): void {
@@ -172,21 +175,21 @@ export class EditorSettingsTab extends PluginSettingTab {
       items:this.workspaceGroups(),
     },{
       type: "page", name: syncTitle(), desc: syncDescription(),
-      page: () => this.createSyncPage(),
-    }];
+      page: () => this.createSyncPage("sync"),
+    },{type:"page",name:backupTitle(),desc:backupDescription(),page:()=>this.createSyncPage("backup")}];
   }
 
-  private createSyncPage(): SettingPage {
+  private createSyncPage(section:"sync"|"backup"): SettingPage {
     const mount = this.mountSync;
     // The factory runs only on hosts that provide the native settings page API.
     return new class extends SettingPage {
-      title = syncTitle();
+      title = section==="backup"?backupTitle():syncTitle();
       private dispose?: () => void;
 
       display(): void {
         this.dispose?.();
         this.containerEl.empty();
-        this.dispose = mount(this.containerEl.createDiv());
+        this.dispose = mount(this.containerEl.createDiv(),section);
       }
 
       hide(): void {
@@ -197,7 +200,7 @@ export class EditorSettingsTab extends PluginSettingTab {
     }();
   }
 
-  async openSyncSettings(pluginId: string): Promise<void> {
+  async openSyncSettings(pluginId: string,section:"sync"|"backup"="sync"): Promise<void> {
     const settings = (this.app as App & {
       setting?: { open(): void; openTabById(id: string): unknown; tabContentContainer?: HTMLElement };
     }).setting;
@@ -205,13 +208,13 @@ export class EditorSettingsTab extends PluginSettingTab {
     settings.open();
     await settings.openTabById(pluginId);
     if (typeof SettingPage !== "function") {
-      this.legacyPage = "sync";
+      this.legacyPage = section;
       this.display();
       return;
     }
     const container = settings.tabContentContainer ?? this.containerEl;
     const entry = Array.from(container.querySelectorAll<HTMLElement>(".setting-item.mod-navigable"))
-      .find(row => row.querySelector(".setting-item-name")?.textContent === syncTitle());
+      .find(row => row.querySelector(".setting-item-name")?.textContent === (section==="backup"?backupTitle():syncTitle()));
     entry?.click();
   }
 

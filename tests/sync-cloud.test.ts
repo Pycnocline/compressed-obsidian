@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {cloudFolder,cloudTransport,initializeCloud,recoverCloudGc,type CloudKind} from "../src/sync-cloud.ts";
-import {WebDavRepository,RemoteChanged,type HttpRequest,type HttpResponse} from "../src/sync-remote.ts";
+import {WebDavRepository,RemoteChanged,RemoteThrottle,type HttpRequest,type HttpResponse} from "../src/sync-remote.ts";
 import {textBytes,decodeText,sha256} from "../src/sync-model.ts";
 
 const empty=()=>new ArrayBuffer(0);
@@ -147,5 +147,18 @@ for(const kind of ["onedrive","gdrive"] as const){
     await assert.rejects(other.head(),/exactly the configured repository pointer/);
     fixture.badTransfer=true;await assert.rejects(other.check(),/Unexpected cloud transfer host/);
     assert.throws(()=>cloudFolder(kind,"https://evil.example/folder"),/Use https/);
+  });
+}
+
+for(const kind of ["onedrive","gdrive"] as const){
+  test(kind+" respects provider Retry-After without immediate retries",async()=>{
+    const fixture=new DriveFixture(kind),anchor=await initializeCloud(kind,fixture.url,fixture.request,secret);
+    let calls=0;
+    const raw=async(req:HttpRequest)=>{calls++;return reply(429,undefined,{"Retry-After":"120"});};
+    const remote=new WebDavRepository(fixture.url,false,"",{password:"",passphrase:phrase},cloudTransport(kind,fixture.url,anchor,secret,raw));
+    let retry=0;
+    await assert.rejects(remote.head(),(e:unknown)=>{assert(e instanceof RemoteThrottle);retry=e.retryAt;assert(retry>=Date.now()+119000);return true;});
+    await assert.rejects(remote.head(),(e:unknown)=>e instanceof RemoteThrottle&&e.retryAt===retry);
+    assert.equal(calls,1);
   });
 }

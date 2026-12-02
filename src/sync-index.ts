@@ -14,7 +14,9 @@ const canonical=(v:Value):string=>{
 const equal=(a:Value,b:Value)=>canonical(a)===canonical(b);
 const meaningful=(v:Value):Value=>object(v)?Object.fromEntries(Object.entries(v).filter(([k])=>k!=="updated").map(([k,x])=>[k,meaningful(x)])):Array.isArray(v)?v.map(meaningful):v;
 class IndexConflict extends Error{}
-const setFields=new Set(["members","related","names","derivedFrom"]);
+const setFields=new Set(["members","related","names","derivedFrom","navClosed","navSections"]);
+const transientViewFields=new Set(["selected","scroll","navWidth","session","sessionStates"]);
+
 const asMap=(values:readonly {id:string}[])=>{
   const map=new Map<string,Value>();
   for(const v of values){if(map.has(v.id))throw new IndexConflict("Duplicate record "+v.id);map.set(v.id,v);}
@@ -37,13 +39,28 @@ function mergeValue(base:Value,local:Value,remote:Value,key:string,path:string):
     for(const list of [local,remote] as string[][])list.forEach((id,index)=>rank.set(id,Math.min(rank.get(id)??Infinity,index)));
     return [...rank].sort(([a,x],[b,y])=>x-y||(a<b?-1:a>b?1:0)).slice(0,100).map(([id])=>id);
   }
+  // Presentation/session hints are not organization data. Their concurrent
+  // values must never block synchronization of actual resources. Use a
+  // commutative, deterministic tie-breaker rather than a device clock.
+  if(transientViewFields.has(key)&&path.includes(".view.")){
+    if(key==="session"&&Array.isArray(local)&&Array.isArray(remote))return [...new Set([...local,...remote])].sort().slice(0,40);
+    if(key==="sessionStates"&&object(local)&&object(remote)){
+      const out:Record<string,unknown>={};
+      for(const id of [...new Set([...Object.keys(local),...Object.keys(remote)])].sort()){
+        const a=local[id],b=remote[id];out[id]=a===undefined?b:b===undefined?a:canonical(a)<canonical(b)?a:b;
+      }
+      return out;
+    }
+    return canonical(local)<canonical(remote)?local:remote;
+  }
   if(local===undefined||remote===undefined)throw new IndexConflict(path);
   if(setFields.has(key)&&Array.isArray(local)&&Array.isArray(remote)&&(base===undefined||Array.isArray(base))&&[...local,...remote,...(base as unknown[]??[])].every(x=>typeof x==="string")){
     const b=new Set(base as string[]??[]),l=new Set(local as string[]),r=new Set(remote as string[]);
-    return [...new Set([...l,...r])].filter(id=>{
+    const merged=[...new Set([...l,...r])].filter(id=>{
       const before=b.has(id),a=l.has(id),c=r.has(id);
       return a===c?a:a===before?c:a;
     });
+    return key==="navClosed"||key==="navSections"?merged.sort():merged;
   }
   if(object(local)&&object(remote)&&(base===undefined||object(base))){
     const b=object(base)?base:{};

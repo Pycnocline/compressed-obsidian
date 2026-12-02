@@ -465,7 +465,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
       codeBlockPlugin({codeBlockEditorDescriptors:[{match:()=>true,priority:0,Editor:NativeCodeBlock}]}),
       markdownShortcutPlugin(),
       editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId }),
-      ...(collaboration?[collaborativeRichPlugin({session:collaboration,source,overlay,onError})]:[]),
+      ...(collaboration?[collaborativeRichPlugin({session:collaboration,source,overlay,onError,onProjection:markdown=>onChange(markdown,false)})]:[]),
     ];
   }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, toolbarLabelId, view,collaboration,source]);
 

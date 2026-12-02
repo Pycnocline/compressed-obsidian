@@ -4,7 +4,7 @@ import {readIndex} from "./workspace-model.ts";
 import {mergeWorkspaceIndex} from "./sync-index.ts";
 import {pluginKey} from "./sync-plugin-model.ts";
 import {mergeNoteText} from "./sync-text.ts";
-import {RemoteChanged,WebDavRepository} from "./sync-remote.ts";
+import {RemoteChanged,RemoteThrottle,WebDavRepository} from "./sync-remote.ts";
 export type Scope={config:boolean;plugins:boolean;profiles?:string[];profileData?:boolean};
 export type FileStamp={path:string;mtime:number;size:number;id?:string};
 export type Mutation={path:string;expected?:Entry;target?:Entry;data?:ArrayBuffer;indexBase?:ArrayBuffer;mergeIndex?:boolean;collaborate?:boolean;refreshOpen?:boolean};
@@ -301,7 +301,7 @@ export class SyncEngine {
         const merged=mergeWorkspaceIndex(b?decode(b):undefined,decode(l),decode(r));
         if(merged.text!==undefined){indexChange.action="pull";mergeIndexBase=b??new TextEncoder().encode('{"version":1,"resources":[],"collections":[],"scopes":[]}').buffer as ArrayBuffer;}
         else indexChange.reason=merged.conflict;
-      }catch(error){indexChange.reason=String(error);}
+      }catch(error){if(error instanceof RemoteThrottle)throw error;indexChange.reason=String(error);}
     }
     if(resolution){
       const c=actions.find(a=>a.path===resolution.path);
@@ -322,7 +322,7 @@ export class SyncEngine {
           const data=new TextEncoder().encode(merged).buffer as ArrayBuffer,entry={...c.local,hash:await sha256(data),size:data.byteLength};
           await this.storage.put(c.remote.hash,remoteData);await this.storage.put(entry.hash,data);
           mergedNotes.set(c.path,{entry,data});c.action="pull";
-        }catch(error){c.reason=String(error);}
+        }catch(error){if(error instanceof RemoteThrottle)throw error;c.reason=String(error);}
       }
     }
     const report:SyncReport={pushed:0,pulled:0,conflicts:[],deferred:pausedDeferred,errors:[],merged:0,followup:false};
@@ -391,7 +391,7 @@ export class SyncEngine {
         if(await this.source.move(old.local!,next.remote!,data)){
           acknowledge(old.path);acknowledge(next.path,next.remote);this.mark(old.path);this.mark(next.path);report.pulled+=2;await persistBase();
         }else report.deferred.push(old.path,next.path);
-      }catch(e){report.errors.push(old.path+" → "+next.path+": "+String(e));}
+      }catch(e){if(e instanceof RemoteThrottle){await persistBase();throw e;}report.errors.push(old.path+" → "+next.path+": "+String(e));}
       this.progress("Receiving changes",report.pulled+report.deferred.length+report.errors.length,pulls.length);
     }
     for(const c of [...pulls].sort((a,b)=>applyOrder(a.path)-applyOrder(b.path))){
@@ -414,7 +414,7 @@ export class SyncEngine {
         if(await this.source.apply({path:c.path,expected:c.local,target:merged?.entry??c.remote,data,mergeIndex,indexBase,collaborate:collaborative(c.path),refreshOpen:true})){
           acknowledge(c.path,c.remote);this.mark(c.path);report.pulled++;if(merged)report.merged++;if(mergeIndex||merged)report.followup=true;if(report.pulled%16===0)await persistBase();
         }else report.deferred.push(c.path);
-      }catch(e){report.errors.push(c.path+": "+String(e));}
+      }catch(e){if(e instanceof RemoteThrottle){await persistBase();throw e;}report.errors.push(c.path+": "+String(e));}
       this.progress("Receiving changes",report.pulled+report.deferred.length+report.errors.length,pulls.length);
     }
     await persistBase();

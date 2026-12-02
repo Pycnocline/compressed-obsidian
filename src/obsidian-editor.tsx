@@ -66,6 +66,7 @@ export class NoteEditor {
     private readonly instances: Set<NoteEditor>,
     private readonly collaborating: (path: string) => boolean,
     private readonly collaborationFor:(path:string)=>CollaborationSession|undefined,
+    private readonly richReady:()=>void,
   ) {
     const document = cm.dom.ownerDocument;
     this.host = document.createElement("div");
@@ -309,7 +310,9 @@ export class NoteEditor {
     if (!snapshot) return;
     if (!this.root) this.root = createRoot(this.mount);
     this.renderedSettings = settings;
+    const becameRich=!this.richActive;
     this.host.classList.add("compressed-editor-active");
+    if(becameRich||needsSnapshot)this.richReady();
     this.root.render(
       <RichEditor
         key={snapshot.revision}
@@ -338,6 +341,9 @@ export class NoteEditor {
   private accept(snapshot: Snapshot, markdown: string, initial: boolean): void {
     if (this.snapshot !== snapshot || this.syncedDoc !== this.cm.state.doc ||
       this.owner?.file?.path !== snapshot.path || this.failedDoc === this.cm.state.doc) return;
+    // Initial replay can contain intermediate remote versions. Do not
+    // change the backing Markdown until the complete room has been verified.
+    if(snapshot.collaboration&&!snapshot.collaboration.editable)return;
     if (initial && !snapshot.collaboration) {
       snapshot.format = preserveFormatting(snapshot.original, markdown);
       return;
@@ -345,6 +351,7 @@ export class NoteEditor {
     const previous = this.cm.state.doc.toString();
     const format = snapshot.format ??= preserveFormatting(snapshot.original, snapshot.original.trimEnd());
     const next = snapshot.collaboration?(markdown.trimEnd()?markdown.trimEnd()+"\n":""):format(markdown);
+    if(snapshot.collaboration)snapshot.collaboration.recordProjection(next);
     if (next === previous) return;
     this.writing = true;
     try {
@@ -511,6 +518,6 @@ export class NoteEditor {
   }
 }
 
-export function editorExtension(app: App, getSettings: () => EditorSettings, instances: Set<NoteEditor>, collaborating: (path: string) => boolean, collaborationFor:(path:string)=>CollaborationSession|undefined) {
-  return ViewPlugin.define(cm => new NoteEditor(cm, app, getSettings, instances, collaborating,collaborationFor));
+export function editorExtension(app: App, getSettings: () => EditorSettings, instances: Set<NoteEditor>, collaborating: (path: string) => boolean, collaborationFor:(path:string)=>CollaborationSession|undefined,richReady:()=>void) {
+  return ViewPlugin.define(cm => new NoteEditor(cm, app, getSettings, instances, collaborating,collaborationFor,richReady));
 }

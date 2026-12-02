@@ -28,11 +28,11 @@ export default class CompressedObsidian extends Plugin {
     this.documentViews=this.addChild(new DocumentViews(this,this.app,this.editorSettings.documentViewsEnabled));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.workspaceController.store.setLayoutSettings(this.editorSettings);
-    const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view)));
+    const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
-    this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false,path=>this.syncController?.collaborationFor(path)));
-    const settingsTab = new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings), container => {
-      const view = new SyncSettingsView(this.app, syncController, () => this.editorSettings, settings => this.updateSettings(settings), container);
+    this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false,path=>this.syncController?.collaborationFor(path),()=>this.syncController?.scheduleAutoCollaboration()));
+    const settingsTab = new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings), (container,section) => {
+      const view = new SyncSettingsView(this.app, syncController, () => this.editorSettings, settings => this.updateSettings(settings), container,section);
       view.mount();
       return () => view.dispose();
     });
@@ -55,10 +55,11 @@ export default class CompressedObsidian extends Plugin {
       }
     }));
 
-    this.addCommand({id:"sync-backup",name:tr("Sync and backup","同步与备份"),callback:()=>void settingsTab.openSyncSettings(this.manifest.id)});
+    this.addCommand({id:"sync-backup",name:tr("Synchronization settings","同步设置"),callback:()=>void settingsTab.openSyncSettings(this.manifest.id,"sync")});
+    this.addCommand({id:"backup-settings",name:tr("Backup and recovery settings","备份与恢复设置"),callback:()=>void settingsTab.openSyncSettings(this.manifest.id,"backup")});
     this.addCommand({
       id:"collaborate-note",
-      name:tr("Join or leave collaboration for this note","加入或退出当前笔记的协作"),
+      name:tr("Pause or resume collaboration for this note","暂停或恢复当前笔记协作"),
       checkCallback:checking=>{
         const view=this.app.workspace.getActiveViewOfType(MarkdownView);
         const file=view?.file,controller=this.syncController;
@@ -66,7 +67,7 @@ export default class CompressedObsidian extends Plugin {
         if(!checking){
           void controller.toggleCollaboration(file.path).then(joined=>{
             this.refreshEditors();
-            new Notice(joined?tr("Connecting rich-text collaboration","正在连接富文本实时协作"):tr("Left note collaboration","已退出笔记协作"));
+            new Notice(joined?tr("Connecting rich-text collaboration","正在连接富文本实时协作"):tr("Collaboration paused until the note is reopened","当前笔记协作已暂停，重新打开时自动恢复"));
           }).catch(e=>new Notice(String(e),8000));
         }
         return true;

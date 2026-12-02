@@ -38,6 +38,8 @@ export class RoomCrypto {
   }
 }
 const REMOTE=Symbol("remote"),CACHE=Symbol("cache");
+const normalizeProjection=(value:string)=>value.replace(/\r\n?/g,"\n").trimEnd();
+const projectionHash=(value:string)=>sha256(textBytes(normalizeProjection(value)));
 type Status="connecting"|"waiting"|"online"|"offline"|"error"|"closed";
 type WSLike=Pick<WebSocket,"readyState"|"send"|"close"|"onopen"|"onmessage"|"onerror"|"onclose">;
 type SocketFactory=(url:string)=>WSLike;
@@ -50,6 +52,19 @@ export class CollaborationSession {
   error="";
   initialized=false;
   private closed=false;
+  closing=false;
+  private batch:Uint8Array[]=[];
+  private batchTimer?:ReturnType<typeof setTimeout>;
+  private presencePublished=false;
+  private readonly projections=this.doc.getMap<number>("compressed-markdown-projections-v1");
+  private initialSource="";
+  private initialHash="";
+  private currentMarkdown?:()=>string;
+  private acceptedSource=false;
+  sourceMismatch=false;
+  private latestProjection?:string;
+  private recordedProjection?:string;
+  private projectionTimer?:ReturnType<typeof setTimeout>;
   private socket?:WSLike;
   private cipher?:RoomCrypto;
   private cache?:CollabCache;
@@ -82,12 +97,13 @@ export class CollaborationSession {
   private emit(){for(const fn of this.listeners)fn();this.statusChanged?.();}
   get members(){return [...this.awareness.getStates()].map(([id,state])=>({id,name:typeof state.name==="string"?state.name.slice(0,80):"",color:typeof state.color==="string"&&/^#[a-f0-9]{6}$/i.test(state.color)?state.color:"#888888",local:id===this.doc.clientID})).filter(s=>s.name);}
   get confirmed(){return this.initialized&&!this.dirty&&!this.pending.size&&this.ready&&!this.localError;}
-  get editable(){return this.initialized&&this.status!=="error"&&this.status!=="closed";}
+  get editable(){return this.initialized&&this.acceptedSource&&this.status!=="error"&&this.status!=="closed";}
   private setStatus(status:Status,error=""){this.status=status;this.error=error;this.emit();}
-  async start(bootstrap:()=>void|Promise<void>,statusChanged:()=>void){
+  async start(bootstrap:()=>void|Promise<void>,statusChanged:()=>void,source:string,currentMarkdown:()=>string){
     if(this.started)throw Error("Collaboration room already has an editor");
-    this.started=true;this.bootstrap=bootstrap;this.statusChanged=statusChanged;
+    this.started=true;this.bootstrap=bootstrap;this.statusChanged=statusChanged;this.initialSource=source;this.currentMarkdown=currentMarkdown;
     try{
+      this.initialHash=await projectionHash(source);
       this.cipher=await RoomCrypto.create(this.config);
       this.cache=this.cacheFactory?.(this.cipher.room);
       const saved=await this.cache?.read();
@@ -95,14 +111,53 @@ export class CollaborationSession {
       if(!this.closed)this.connect();
     }catch(e){this.fail(e);}
   }
+  /** A known historical Markdown projection can safely be replaced by the
+   * newer CRDT state. A separately edited file is not a CRDT operation.
+   * Never silently import an old room over that unrecognized local text. */
+  private async verifySource(){
+    if(this.acceptedSource)return;
+    // Give the Lexical projection/export transaction a microtask turn.
+    await Promise.resolve();
+    if(this.closed)throw Error("Collaboration was closed");
+    if(!this.projections.has(this.initialHash)&&normalizeProjection(this.currentMarkdown?.()??"")!==normalizeProjection(this.initialSource)){
+      this.sourceMismatch=true;
+      throw Error("The local Markdown does not match a recorded collaboration revision. The local file has been preserved; reconcile the file and room before joining.");
+    }
+    this.acceptedSource=true;
+    if(!this.projections.has(this.initialHash))this.projections.set(this.initialHash,Date.now());
+  }
+  recordProjection(markdown:string){
+    if(!this.acceptedSource||this.closed)return;
+    this.latestProjection=markdown;
+    if(this.projectionTimer===undefined)this.projectionTimer=setTimeout(()=>{
+      this.projectionTimer=undefined;void this.rememberProjection().catch(e=>this.fail(e));
+    },2000);
+  }
+  private async rememberProjection(){
+    const value=this.latestProjection;
+    if(value===undefined||value===this.recordedProjection||this.closed||!this.acceptedSource)return;
+    const hash=await projectionHash(value);
+    if(this.closed)return;
+    this.recordedProjection=value;
+    if(this.projections.has(hash))return;
+    this.doc.transact(()=>{
+      this.projections.set(hash,Date.now());
+      const entries=[...this.projections.entries()].filter(([key])=>key!==hash&&key!==this.initialHash).sort(([a,x],[b,y])=>x-y||a.localeCompare(b));
+      for(const [key] of entries.slice(0,Math.max(0,this.projections.size-512)))this.projections.delete(key);
+    });
+  }
   private fail(error:unknown){
     if(this.closed)return;
     this.setStatus("error",error instanceof Error?error.message:String(error));this.ready=false;
     this.socket?.close(4008,"Client error");
+    // Do not leave an automatically opened file in a blank/read-only room
+    // or upload unrecognized cached state after a source mismatch.
+    if(this.sourceMismatch)queueMicrotask(()=>this.dispose());
   }
   private connect(){
     if(this.closed)return;
-    this.ready=false;this.sequence=0;this.pending.clear();this.sinceCompact=0;
+    this.ready=false;this.sequence=0;this.pending.clear();this.sinceCompact=0;this.presencePublished=false;
+    this.clearBatch();
     const socket=this.socketFactory(realtimeUrl(this.config.url,this.config.allowHttp));this.socket=socket;
     this.setStatus(this.initialized?"offline":"connecting");
     socket.onopen=()=>{
@@ -119,7 +174,7 @@ export class CollaborationSession {
     socket.onerror=()=>{if(this.socket===socket&&this.status!=="error")this.setStatus("offline","Connection interrupted");};
     socket.onclose=event=>{
       if(this.socket!==socket||this.closed)return;
-      if(this.pending.size)this.dirty=true;this.pending.clear();this.ready=false;
+      if(this.pending.size||this.batch.length)this.dirty=true;this.pending.clear();this.ready=false;this.clearBatch();
       for(const client of this.remoteClients.values())removeAwarenessStates(this.awareness,[client],REMOTE);
       this.remoteClients.clear();
       if(this.status==="error"||event.code===1008){this.setStatus("error",this.error||"Collaboration authentication or protocol rejected");return;}
@@ -136,8 +191,11 @@ export class CollaborationSession {
       // Only the server-elected initializer can seed the document.
       this.bootstrapping=true;
       try{
-        if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;}
-        else if(this.doc.get("root",Y.XmlText).length===0)await this.bootstrap!();
+        if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;await this.verifySource();}
+        else if(this.doc.get("root",Y.XmlText).length===0){
+          this.projections.set(this.initialHash,Date.now());this.acceptedSource=true;
+          await this.bootstrap!();
+        }else await this.verifySource();
         if(this.doc.get("root",Y.XmlText).length===0)throw Error("Unable to initialize collaborative document");
         this.dirty=true;this.queueUpdate(Y.encodeStateAsUpdate(this.doc),true);
       }finally{this.bootstrapping=false;}
@@ -150,16 +208,17 @@ export class CollaborationSession {
     }
     if(message.type==="ready"){
       if(message.seq!==this.sequence)throw Error("Collaboration replay incomplete");
-      this.ready=true;this.retry=1000;
+      this.retry=1000;
       if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;this.dirty=true;}
-      this.initialized=true;
+      await this.verifySource();
+      this.ready=true;this.initialized=true;
       if(this.dirty&&!this.pending.size)this.queueUpdate(Y.encodeStateAsUpdate(this.doc));
       this.setStatus("online");this.publishAwareness();this.scheduleSave();return;
     }
     if(message.type==="ack"){
       if(!this.pending.delete(message.id)||!Number.isSafeInteger(message.seq)||message.seq!==this.sequence+1)throw Error("Invalid update acknowledgment");
       this.sequence=message.seq;this.sinceCompact++;
-      if(!this.pending.size)this.dirty=false;
+      if(!this.pending.size&&!this.batch.length)this.dirty=false;
       this.maybeCompact();this.emit();return;
     }
     if(message.type==="compacted"){this.sinceCompact=0;return;}
@@ -170,8 +229,11 @@ export class CollaborationSession {
       // A presence frame must contain only its sender's client ID.
       const decoded=decodeAwarenessIds(update);
       if(decoded.length!==1||decoded[0]!==message.client)throw Error("Invalid awareness identity");
+      const firstPeer=this.remoteClients.size===0;
       this.remoteClients.set(message.peer,message.client);
-      applyAwarenessUpdate(this.awareness,update,REMOTE);this.emit();return;
+      applyAwarenessUpdate(this.awareness,update,REMOTE);
+      if(firstPeer){this.flushBatch();this.publishAwareness(true);}
+      this.emit();return;
     }
     if(message.type==="left"){
       const id=this.remoteClients.get(message.peer);
@@ -183,8 +245,22 @@ export class CollaborationSession {
     this.scheduleSave();
     if(origin===REMOTE||origin===CACHE||this.bootstrapping)return;
     this.dirty=true;
-    if(this.ready)this.queueUpdate(update);
+    if(this.ready){
+      if(this.remoteClients.size)this.queueUpdate(update);
+      else {
+        // Retain character-level CRDT operations; combine their wire frames
+        // while no other editor is listening.
+        this.batch.push(update);
+        if(this.batch.length>=128)this.flushBatch();
+        else if(this.batchTimer===undefined)this.batchTimer=setTimeout(()=>this.flushBatch(),200);
+      }
+    }
   };
+  private clearBatch(){clearTimeout(this.batchTimer);this.batchTimer=undefined;this.batch=[];}
+  private flushBatch(){
+    const batch=this.batch;this.clearBatch();
+    if(batch.length&&this.ready&&!this.closed)this.queueUpdate(Y.mergeUpdates(batch));
+  }
   private queueUpdate(update:Uint8Array,bootstrap=false){
     const socket=this.socket,id=crypto.randomUUID();
     this.pending.add(id);this.dirty=true;
@@ -195,11 +271,11 @@ export class CollaborationSession {
     }).catch(e=>this.fail(e));
   }
   private maybeCompact(){
-    if(this.sinceCompact<256||this.pending.size||!this.ready)return;
+    if(this.sinceCompact<256||this.pending.size||this.batch.length||!this.ready)return;
     this.sinceCompact=0;const seq=this.sequence,socket=this.socket,update=Y.encodeStateAsUpdate(this.doc);
     this.sends=this.sends.then(async()=>{
       const data=await this.cipher!.seal(update,"update");
-      if(socket===this.socket&&this.ready&&seq===this.sequence&&!this.pending.size)this.send({type:"compact",seq,data});
+      if(socket===this.socket&&this.ready&&seq===this.sequence&&!this.pending.size&&!this.batch.length)this.send({type:"compact",seq,data});
     }).catch(e=>this.fail(e));
   }
   private onAwareness=({added,updated,removed}:{added:number[];updated:number[];removed:number[]},origin:unknown)=>{
@@ -207,8 +283,9 @@ export class CollaborationSession {
     if([...added,...updated,...removed].includes(this.doc.clientID))this.publishAwareness();
     this.emit();
   };
-  private publishAwareness(){
-    if(!this.ready||this.closed)return;
+  private publishAwareness(force=false){
+    if(!this.ready||this.closed||!force&&this.presencePublished&&!this.remoteClients.size)return;
+    this.presencePublished=true;
     const socket=this.socket,update=encodeAwarenessUpdate(this.awareness,[this.doc.clientID]);
     this.sends=this.sends.then(async()=>{
       const data=await this.cipher!.seal(update,"awareness");
@@ -220,22 +297,32 @@ export class CollaborationSession {
     this.saveTimer=setTimeout(()=>{this.saveTimer=undefined;void this.save();},250);
   }
   private async save(){
-    if(!this.cache||!this.cipher||!this.doc.get("root",Y.XmlText).length)return;
+    if(!this.cache||!this.cipher||!this.acceptedSource||this.sourceMismatch||!this.doc.get("root",Y.XmlText).length)return;
     const state=Y.encodeStateAsUpdate(this.doc);
     this.writes=this.writes.catch(()=>{}).then(async()=>{await this.cache!.write(await this.cipher!.seal(state,"cache"));this.localError=undefined;}).catch(e=>{this.localError=e;this.emit();});
     await this.writes;
   }
   async flush(timeout=10000){
+    clearTimeout(this.projectionTimer);this.projectionTimer=undefined;
+    await this.rememberProjection();this.flushBatch();
     const until=Date.now()+timeout;
     while((!this.initialized||this.dirty||this.pending.size||!this.ready)&&Date.now()<until&&this.status!=="error"&&!this.closed)await new Promise(r=>setTimeout(r,25));
     await this.save();
     if(this.localError)throw this.localError;
     if(!this.initialized||this.dirty||this.pending.size||!this.ready)throw Error("Collaboration changes are not confirmed by the server; reconnect before leaving");
   }
+  detach(){
+    if(this.closing||this.closed)return;
+    this.closing=true;
+    // A view can unmount immediately after an input. Drain pending frames
+    // before removing the protection marker. Failure keeps the cached room
+    // and protection for the next automatic join.
+    void this.flush(5000).catch(()=>{}).finally(()=>this.dispose());
+  }
   dispose(){
     if(this.closed)return;
     const confirmed=this.confirmed;
-    this.closed=true;this.statusChanged=undefined;clearTimeout(this.retryTimer);clearTimeout(this.saveTimer);
+    this.closed=true;this.closing=true;this.clearBatch();this.statusChanged=undefined;clearTimeout(this.retryTimer);clearTimeout(this.saveTimer);clearTimeout(this.projectionTimer);
     void this.save();this.awareness.setLocalState(null);this.socket?.close(1000,"Leaving");
     this.awareness.destroy();this.doc.destroy();this.setStatus("closed");this.listeners.clear();this.onDispose?.(confirmed);
   }

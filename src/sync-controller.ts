@@ -2,14 +2,14 @@ import {Component,MarkdownView,TFile,TFolder,Notice,requestUrl,type App} from "o
 import {SyncEngine,type SyncReport,type Resolution} from "./sync-engine";
 import {ObsidianSyncSource} from "./sync-source";
 import {SnapshotRepository} from "./sync-storage";
-import {WebDavRepository,RemoteChanged,type Credentials,type Transport,type HttpRequest} from "./sync-remote";
+import {WebDavRepository,RemoteChanged,RemoteThrottle,type Credentials,type Transport,type HttpRequest} from "./sync-remote";
 import {PeerLink,PeerObjectStore} from "./sync-peer";
 import {ReplicatedPeerTransport} from "./sync-peer-replica";
 import {cloudTransport,cloudFolder,initializeCloud,recoverCloudGc,type CloudKind} from "./sync-cloud";
 import {webdavMaintenance} from "./sync-webdav";
 import {s3Transport,s3Maintenance} from "./sync-s3";
 import {pluginKey} from "./sync-plugin-model";
-import {archiveUrl,normalizeRemoteUrl,limitBytes,sha256,textBytes,validKey,type SyncConfig,type Change} from "./sync-model";
+import {archiveUrl,normalizeRemoteUrl,limitBytes,sha256,textBytes,validKey,readSyncConfig,backendCapabilities,type SyncConfig,type Change} from "./sync-model";
 import type {WorkspaceStore} from "./workspace-store";
 import {tr} from "./settings";
 import {CollaborationSession,realtimeUrl} from "./collaboration-session";
@@ -35,6 +35,7 @@ export class SyncController extends Component{
   private nextRetry=Infinity;
   private retryDelay=5000;
   private lastGcAttempt=0;
+  private pluginFingerprint?:string;
   private readonly debounce=1200;
   private session=new Map<string,Credentials>();
   private peers=new Map<"sync"|"backup",{key:string;link:ActivePeer}>();
@@ -46,6 +47,10 @@ export class SyncController extends Component{
   private pausedLoaded?:Promise<void>;
   private pausedWrites=Promise.resolve();
   private joining=new Set<string>();
+  private suspended=new Set<string>();
+  private autoJoinTimer?:ReturnType<typeof setTimeout>;
+  private autoJoinFailures=new Map<string,{until:number;attempt:number}>();
+  private collaborationGeneration=0;
   private get collaborationDir(){return this.app.vault.configDir+"/plugins/compressed-obsidian/collaboration";}
   private async ensureCollaborationDir(){
     const a=this.app.vault.adapter,dir=this.collaborationDir;
@@ -75,11 +80,11 @@ export class SyncController extends Component{
   error="";
   lastRemoteCheck=0;
   lastCompletedSync=0;
-  constructor(private app:App,initial:SyncConfig,workspace:()=>WorkspaceStore|undefined,editor:(view:MarkdownView)=>NoteEditor|undefined){
-    super();this.config={...initial};
+  constructor(private app:App,initial:SyncConfig,workspace:()=>WorkspaceStore|undefined,private editor:(view:MarkdownView)=>NoteEditor|undefined,private collaborationChanged:()=>void=()=>{}){
+    super();this.config=readSyncConfig(initial);
     const check=()=>{if(this.disposed||this.cancelled)throw Error("Job cancelled");};
     this.source=new ObsidianSyncSource(app,workspace,check,()=>({ids:this.config.profilePlugins,data:this.config.profileData}),
-      (view,previous,next)=>!this.isCollaborating(view.file?.path??"")&&!!editor(view)?.applySyncedEdit(previous,next),()=>limitBytes(this.config.maxFileMiB));
+      (view,previous,next)=>!this.isCollaborating(view.file?.path??"")&&!!this.editor(view)?.applySyncedEdit(previous,next),()=>limitBytes(this.config.maxFileMiB));
     // No file reads, hashing, directory creation, network or checkpoint load
     // in construction or onload. The feature is opt-in and lazy.
     this.engine=new SyncEngine(this.source,new SnapshotRepository(app.vault.adapter,app.vault.configDir+"/plugins/compressed-obsidian/sync-store"),(message,done=0,total=0)=>{this.message=message;this.done=done;this.total=total;this.emit();},check,()=>this.config);
@@ -90,30 +95,67 @@ export class SyncController extends Component{
   private emit(){for(const fn of this.listeners)fn();}
   canCollaborate(path:string){return this.isCollaborating(path)||(!this.joining.has(path)&&this.config.collaborationMode!=="off"&&!!(this.config.collaborationMode==="server"?this.config.collaborationUrl:this.config.url)&&/\.md$/i.test(path)&&validKey("vault/"+path));}
   isCollaborating(path:string){return this.collaboration.has(path);}
-  collaborationFor(path:string){return this.collaboration.get(path);}
+  collaborationFor(path:string){const session=this.collaboration.get(path);return session?.closing?undefined:session;}
+  private editingViews(path:string){
+    return this.app.workspace.getLeavesOfType("markdown").map(l=>l.view).filter((v):v is MarkdownView=>v instanceof MarkdownView&&v.file?.path===path&&v.getMode()==="source");
+  }
+  /** Join only the visible rich editor. Inactive tabs are not used to open
+   * new rooms; an attached room is retained until its editor actually unmounts. */
+  scheduleAutoCollaboration(delay=180){
+    if(this.disposed||!this.ready||this.config.collaborationMode==="off"||this.autoJoinTimer!==undefined)return;
+    this.autoJoinTimer=setTimeout(()=>{this.autoJoinTimer=undefined;void this.autoJoinActive();},delay);
+  }
+  private async autoJoinActive(){
+    if(this.disposed||!this.ready||this.config.collaborationMode==="off")return;
+    for(const path of this.suspended)if(!this.editingViews(path).length){this.suspended.delete(path);this.autoJoinFailures.delete(path);}
+    const view=this.app.workspace.getActiveViewOfType(MarkdownView),path=view?.file?.path;
+    if(!path||!view||view.getMode()!=="source"||!this.editor(view)?.richActive||this.suspended.has(path)||this.collaboration.has(path)||!this.canCollaborate(path)||this.editingViews(path).length!==1)return;
+    const failure=this.autoJoinFailures.get(path);
+    if(failure&&Date.now()<failure.until){this.scheduleAutoCollaboration(failure.until-Date.now());return;}
+    if(this.busy||this.scheduling){this.scheduleAutoCollaboration(500);return;}
+    try{await this.joinCollaboration(path,true);this.autoJoinFailures.delete(path);}
+    catch(error){
+      if(this.disposed||!this.canCollaborate(path))return;
+      const attempt=(failure?.attempt??0)+1,delay=Math.min(60000,2000*2**Math.min(5,attempt-1));
+      this.autoJoinFailures.set(path,{until:Date.now()+delay,attempt});
+      if(attempt===1)this.reportCollaborationError(error);
+      this.scheduleAutoCollaboration(delay);
+    }
+  }
   async toggleCollaboration(path:string){
     const existing=this.collaboration.get(path);
     if(existing){
-      // A normal exit requires durable server confirmation; a closed tab
-      // or crashed process keeps its file protected until the room is joined again.
-      await existing.flush();this.collaboration.delete(path);this.paused.delete(path);
-      await this.persistPaused();existing.dispose();this.engine.mark("vault/"+path);this.queueChange();this.emit();return false;
+      this.suspended.add(path);
+      try{await existing.flush();}catch(error){this.suspended.delete(path);throw error;}
+      this.collaboration.delete(path);this.paused.delete(path);
+      await this.persistPaused();existing.dispose();this.engine.mark("vault/"+path);this.queueChange();this.collaborationChanged();this.emit();return false;
     }
+    this.suspended.delete(path);this.autoJoinFailures.delete(path);
+    return this.joinCollaboration(path,false);
+  }
+  private async joinCollaboration(path:string,automatic:boolean){
     if(!this.canCollaborate(path))throw Error(tr("Configure a collaboration service first.","请先配置实时协作服务。"));
     this.joining.add(path);
+    const generation=this.collaborationGeneration;
     try{
       await this.loadPaused();
-      const views=this.app.workspace.getLeavesOfType("markdown").map(l=>l.view).filter(v=>v instanceof MarkdownView&&v.file?.path===path&&v.getMode()==="source") as MarkdownView[];
-      if(views.length!==1)throw Error(tr("Open the note in exactly one editing pane.","请仅在一个编辑窗格中打开此笔记。"));
-      const config=this.settings,custom=config.collaborationMode==="server";
+      const views=this.editingViews(path);
+      if(views.length!==1||!this.editor(views[0]!)?.richActive)throw Error(tr("Open the note in exactly one rich-text editing pane.","请在单个富文本编辑窗格中打开笔记。"));
+      const view=views[0]!,config=this.settings,custom=config.collaborationMode==="server";
       const purpose=custom?"collaboration":"sync",url=custom?config.collaborationUrl:config.url,username=custom?config.collaborationUsername:config.username;
       realtimeUrl(url,config.allowHttp);
       const credentials=await this.credentials(config,purpose);
       const document=this.paused.get(path)||path;
-      // Always retain the previous Markdown as a safety snapshot. The existing
-      // room may contain a newer rich-text state than this device.
-      await this.job(tr("Protecting note before collaboration","加入协作前保护笔记"),()=>this.engine.protectNote("vault/"+path));
+      const valid=()=>!this.disposed&&generation===this.collaborationGeneration&&this.editingViews(path).length===1&&this.editingViews(path)[0]===view&&!!this.editor(view)?.richActive&&(!automatic||this.app.workspace.getActiveViewOfType(MarkdownView)===view);
+      if(!valid())return false;
+      await this.job(tr("Protecting note before collaboration","加入协作前创建保护快照"),()=>this.engine.protectNote("vault/"+path));
+      if(!valid())return false;
+      const hadProtection=this.paused.has(path);
       this.paused.set(path,document);await this.persistPaused();
+      if(!valid()){
+        if(!hadProtection){this.paused.delete(path);await this.persistPaused();}
+        return false;
+      }
       const session=new CollaborationSession({url,allowHttp:config.allowHttp,username,password:credentials.password,passphrase:credentials.passphrase,document,displayName:config.collaborationName||username},room=>{
         const cache=this.collaborationDir+"/"+room+".state",a=this.app.vault.adapter;
         return {read:async()=>await a.exists(cache)?a.read(cache):undefined,write:async data=>{await this.ensureCollaborationDir();await a.write(cache,data);}};
@@ -121,10 +163,14 @@ export class SyncController extends Component{
       session.onDispose=confirmed=>{
         if(this.collaboration.get(path)!==session)return;
         this.collaboration.delete(path);
-        if(confirmed){this.paused.delete(path);void this.persistPaused().catch(e=>this.reportCollaborationError(e));}
-        this.engine.mark("vault/"+path);this.queueChange();this.emit();
+        if(session.sourceMismatch){
+          this.suspended.add(path);
+          this.reportCollaborationError(tr("Local Markdown differs from the recorded collaboration revisions. The local note was retained; automatic collaboration is paused for this note.","本地 Markdown 与协作房间的已记录版本不一致。已保留本地笔记，并暂停该笔记的自动协作。"));
+        }
+        if(confirmed||session.sourceMismatch&&!hadProtection){this.paused.delete(path);void this.persistPaused().catch(e=>this.reportCollaborationError(e));}
+        this.engine.mark("vault/"+path);this.queueChange();this.collaborationChanged();this.emit();this.scheduleAutoCollaboration();
       };
-      this.collaboration.set(path,session);this.emit();return true;
+      this.collaboration.set(path,session);this.collaborationChanged();this.emit();return true;
     }finally{this.joining.delete(path);}
   }
   async releaseProtectedNote(path:string){
@@ -168,26 +214,30 @@ export class SyncController extends Component{
       const path=info.file?.path;
       if(this.ready&&path&&this.isCollaborating(path)){this.engine.mark("vault/"+path);this.queueChange();}
     }));
-    this.registerEvent(this.app.workspace.on("layout-change",()=>{if(this.report?.deferred.length)this.queueChange();}));
-    this.registerEvent(this.app.workspace.on("file-open",()=>{if(this.report?.deferred.length)this.queueChange();}));
+    this.registerEvent(this.app.workspace.on("layout-change",()=>{if(this.report?.deferred.length)this.queueChange();this.scheduleAutoCollaboration();}));
+    this.registerEvent(this.app.workspace.on("file-open",()=>{if(this.report?.deferred.length)this.queueChange();this.scheduleAutoCollaboration();}));
+    this.registerEvent(this.app.workspace.on("active-leaf-change",()=>this.scheduleAutoCollaboration()));
     this.registerDomEvent(document,"focusout",()=>{if(this.report?.deferred.length)this.queueChange();});
     this.registerDomEvent(document,"visibilitychange",()=>{
       if(document.visibilityState==="visible"&&this.liveSync){this.nextPoll=Math.max(this.graceUntil,Date.now(),this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);this.reschedule();}
     });
-    this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);void this.startPeerHosts();});
+    this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);void this.startPeerHosts();this.scheduleAutoCollaboration();});
   }
-  onunload(){this.disposed=true;this.cancelled=true;if(this.timer!==undefined)clearTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();}
+  onunload(){this.disposed=true;this.cancelled=true;clearTimeout(this.autoJoinTimer);this.collaborationGeneration++;if(this.timer!==undefined)clearTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();}
   configure(config:SyncConfig){
+    config=readSyncConfig(config);
     const changed=JSON.stringify(config)!==JSON.stringify(this.config);
     if(!changed)return;
     const old=this.config;this.config={...config};
+    if(JSON.stringify(old.profilePlugins)!==JSON.stringify(config.profilePlugins)||old.profileData!==config.profileData)this.pluginFingerprint=undefined;
     if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region||old.s3AddressStyle!==config.s3AddressStyle||old.p2pTopology!==config.p2pTopology||old.p2pRole!==config.p2pRole||old.p2pStun!==config.p2pStun||old.p2pRelayOnly!==config.p2pRelayOnly){this.closePeer("sync");this.remotes.delete("sync");this.report=undefined;this.lastRemoteCheck=0;this.lastCompletedSync=0;}
     if(old.backupUrl!==config.backupUrl||old.backupUsername!==config.backupUsername||old.allowHttp!==config.allowHttp||old.backupBackend!==config.backupBackend||old.backupS3Region!==config.backupS3Region||old.backupS3AddressStyle!==config.backupS3AddressStyle||old.backupP2pTopology!==config.backupP2pTopology||old.backupP2pRole!==config.backupP2pRole||old.backupP2pStun!==config.backupP2pStun||old.backupP2pRelayOnly!==config.backupP2pRelayOnly){this.closePeer("backup");this.remotes.delete("backup");}
-    if(old.collaborationMode!==config.collaborationMode||old.collaborationUrl!==config.collaborationUrl||old.collaborationUsername!==config.collaborationUsername||old.collaborationName!==config.collaborationName||old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp){
-      for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();
+    if(old.syncBackend!==config.syncBackend||old.collaborationMode!==config.collaborationMode||old.collaborationUrl!==config.collaborationUrl||old.collaborationUsername!==config.collaborationUsername||old.collaborationName!==config.collaborationName||old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp){
+      this.collaborationGeneration++;this.suspended.clear();this.autoJoinFailures.clear();
+      for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.collaborationChanged();
     }
     if(old.url!==config.url||old.remoteHistoryKeep!==config.remoteHistoryKeep||old.syncBackend!==config.syncBackend)this.lastGcAttempt=0;
-    this.reschedule(true);this.emit();void this.startPeerHosts();
+    this.reschedule(true);this.emit();void this.startPeerHosts();this.scheduleAutoCollaboration();
   }
   private get archiveAutomatically(){return this.config.autoBackup&&this.config.archiveScheduled&&!!this.config.backupUrl;}
   private get liveSync(){return this.config.autoSync&&this.config.liveSync&&!!this.config.url;}
@@ -208,7 +258,7 @@ export class SyncController extends Component{
       this.nextChange=Infinity;this.nextRetry=Infinity;this.retryDelay=5000;
     }
     const next=Math.min(this.nextBackup,this.nextArchive,this.nextSync,this.nextPoll,this.nextChange,this.nextRetry);
-    if(Number.isFinite(next))this.timer=setTimeout(()=>void this.tick(),Math.max(500,next-now));
+    if(Number.isFinite(next))this.timer=setTimeout(()=>void this.tick(),Math.min(2147483647,Math.max(500,next-now)));
   }
   private async tick(){
     if(this.disposed)return;
@@ -245,15 +295,20 @@ export class SyncController extends Component{
         }
         if(local)this.nextChange=Infinity;
         if(retry)this.nextRetry=Infinity;
-        let remoteChanged=false;
+        let remoteChanged=false,pluginChanged=false;
         if(this.liveSync&&now>=this.nextPoll){
           this.nextPoll=now+this.config.pollSeconds*1000;
-          if(!due&&!local&&!retry&&!this.busy){
+          if(this.config.profilePlugins.length){
+            const fingerprint=await this.source.profiles.fingerprint(this.config.profilePlugins,this.config.profileData);
+            pluginChanged=this.pluginFingerprint!==undefined&&this.pluginFingerprint!==fingerprint;
+            this.pluginFingerprint=fingerprint;
+          }
+          if(!due&&!local&&!retry&&!pluginChanged&&!this.busy){
             remoteChanged=await (await this.remote()).changed();
             this.lastRemoteCheck=Date.now();this.emit();
           }
         }
-        if(!this.disposed&&!this.busy&&this.config.autoSync&&this.config.url&&(due||local||retry||remoteChanged)){
+        if(!this.disposed&&!this.busy&&this.config.autoSync&&this.config.url&&(due||local||retry||remoteChanged||pluginChanged)){
           this.nextSync=now+interval;
           try{
             const report=await this.sync(undefined,false,!due);
@@ -266,6 +321,7 @@ export class SyncController extends Component{
           }catch(e){
             console.warn("Compressed sync:",String(e));
             this.nextChange=Infinity;
+            if(e instanceof RemoteThrottle)this.nextSync=Math.max(this.nextSync,e.retryAt);
             if(this.liveSync){this.nextPoll=Infinity;this.nextRetry=Date.now()+this.retryDelay;this.retryDelay=Math.min(this.retryDelay*2,120000);}
           }
         }
@@ -277,7 +333,7 @@ export class SyncController extends Component{
           const archived=backup.archive;
           if(backup.scheduledId&&(!archived||archived.url!==url||archived.snapshot!==backup.scheduledId||archived.keep!==keep))
             await this.job(tr("Archiving scheduled backups","上传定时备份"),async()=>this.engine.archiveScheduled(await this.remote("backup"),keep));
-        }catch(error){this.nextArchive=Date.now()+60000;console.warn("Compressed encrypted backup:",String(error));}
+        }catch(error){this.nextArchive=Math.max(Date.now()+60000,error instanceof RemoteThrottle?error.retryAt:0);console.warn("Compressed encrypted backup:",String(error));}
       }
     }catch(e){
       this.error=e instanceof Error?e.message:String(e);this.emit();
@@ -285,7 +341,7 @@ export class SyncController extends Component{
       const now=Date.now();
       if(this.config.autoBackup)this.nextBackup=now+this.config.backupMinutes*60000;
       if(this.archiveAutomatically)this.nextArchive=now+60000;
-      if(this.config.autoSync)this.nextSync=now+this.config.syncMinutes*60000;
+      if(this.config.autoSync)this.nextSync=Math.max(now+this.config.syncMinutes*60000,e instanceof RemoteThrottle?e.retryAt:0);
       this.nextChange=Infinity;this.nextPoll=Infinity;
       if(this.liveSync){this.nextRetry=now+this.retryDelay;this.retryDelay=Math.min(this.retryDelay*2,120000);}
     }finally{this.scheduling=false;this.reschedule();}
@@ -323,6 +379,7 @@ export class SyncController extends Component{
     const cached=this.remotes.get(purpose);
     if(cached&&cached.key===key&&cached.password===credentials.password&&cached.passphrase===credentials.passphrase)return cached.repo;
     const repo=await this.makeRemote(config,purpose,credentials,()=>limitBytes(this.config.maxFileMiB));
+    if(purpose==="sync")repo.trackAppliedVersions();
     this.remotes.set(purpose,{key,password:credentials.password,passphrase:credentials.passphrase,repo});return repo;
   }
   private closePeer(purpose:"sync"|"backup"){this.peerStarts.delete(purpose);this.peers.get(purpose)?.link.close();this.peers.delete(purpose);}
@@ -474,7 +531,7 @@ export class SyncController extends Component{
     this.jobRunning=true;this.cancelled=false;this.error="";this.message=message;this.done=0;this.total=0;this.emit();
     try{const result=await run();this.message=tr("Finished","完成");return result;}
     catch(e){this.error=e instanceof Error?e.message:String(e);this.message=tr("Stopped","已停止");throw e;}
-    finally{this.jobRunning=false;this.emit();}
+    finally{this.jobRunning=false;this.emit();this.scheduleAutoCollaboration();}
   }
   async backup(reason="manual",force=false){const c=this.settings;return this.job(tr("Creating backup","创建备份"),()=>this.engine.backup({config:c.backupConfig||c.backupPlugins,plugins:c.backupPlugins},reason,force,this.archiveAutomatically?0:c.backupKeep));}
   async list(){return this.job(tr("Reading backup history","读取备份历史"),()=>this.engine.list());}
@@ -510,8 +567,9 @@ export class SyncController extends Component{
         try{
           this.checkCancelled();this.message=tr("Cleaning remote history","清理远端历史");this.emit();
           await remote.garbageCollect(config.remoteHistoryKeep,()=>this.checkCancelled());
-        }catch(error){if(!(error instanceof RemoteChanged))report.errors.push(tr("Remote cleanup failed: ","远端清理失败：")+String(error));}
+        }catch(error){if(error instanceof RemoteThrottle)throw error;if(!(error instanceof RemoteChanged))report.errors.push(tr("Remote cleanup failed: ","远端清理失败：")+String(error));}
       }
+      remote.acknowledgeAppliedVersion();
       this.lastRemoteCheck=Date.now();this.lastCompletedSync=this.lastRemoteCheck;this.report=report;return report;
     });
   }
