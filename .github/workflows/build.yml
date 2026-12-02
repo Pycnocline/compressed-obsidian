@@ -71,6 +71,20 @@ jobs:
           TEST_SUITE: ${{ matrix.suite }}
         run: npm run "$TEST_SUITE"
 
+      - name: Verify TURN relay and replicated failover
+        if: matrix.suite == 'test:sync-host'
+        shell: bash
+        run: |
+          sudo apt-get -o Acquire::Retries=1 install -y --no-install-recommends coturn
+          export TURN_TEST_URL=turn:127.0.0.1:34978
+          export TURN_TEST_SECRET="$(openssl rand -hex 24)"
+          turnserver -n --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 --allow-loopback-peers --no-multicast-peers --no-tls --no-dtls --no-cli --use-auth-secret --static-auth-secret="$TURN_TEST_SECRET" --realm=compressed-fixture --listening-port=34978 --min-port=45000 --max-port=45100 --relay-threads=1 --pidfile="$RUNNER_TEMP/turn.pid" --log-file="$RUNNER_TEMP/turn.log" --no-stdout-log &
+          turn_pid=$!
+          trap 'kill "$turn_pid" 2>/dev/null || true' EXIT
+          sleep 1
+          kill -0 "$turn_pid"
+          PEER_ONLY=1 npm run test:sync-host
+
   release:
     if: github.event_name == 'push' && (github.ref_type == 'tag' || startsWith(github.ref, 'refs/heads/release/'))
     needs: [plugin, host-tests]

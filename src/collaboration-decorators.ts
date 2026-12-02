@@ -1,0 +1,175 @@
+import * as Y from "yjs";
+import type {Binding,ExcludedProperties} from "@lexical/yjs";
+import {$getNodeByKey,$isDecoratorNode,COLLABORATION_TAG,HISTORIC_TAG,SKIP_COLLAB_TAG,SKIP_DOM_SELECTION_TAG,type EditorState,type LexicalEditor,type LexicalNode} from "lexical";
+import {DecoratorDocument,normalizeField,sameField,sameInline,type Json} from "./collaboration-fields.ts";
+
+const BASE="__cw_decorator_base",ID="__cw_decorator_id";
+const UPDATE_MAP="compressed-decorator-updates-v2";
+const fields:Record<string,string[]>={
+  table:["__mdastNode"],
+  codeblock:["__code","__language","__meta"],
+  frontmatter:["__yaml"],
+  image:["__src","__altText","__title","__width","__height","__rest"],
+  directive:["__mdastNode"],
+  "mdx-jsx":["__mdastNode"],
+  "compressed-wiki-link":["raw"],
+  "compressed-markdown-embed":["image"]
+};
+const runtime=["focusEmitter","__focusEmitter","setCode","setMeta","setLanguage","select"];
+type Dict=Record<string,Json>;
+const props=(node:LexicalNode,names:string[]):Dict=>{
+  const out:Dict={};for(const name of names){const value=normalizeField((node as unknown as Record<string,unknown>)[name]);if(value!==undefined)out[name]=value;}return out;
+};
+function idOf(element:Y.XmlElement){
+  const id=Y.createRelativePositionFromTypeIndex(element,0).type;
+  if(!id)throw Error("Collaborative decorator has no stable identity");
+  return id.client+":"+id.clock;
+}
+export function decoratorExclusions(editor:LexicalEditor):ExcludedProperties{
+  const result:ExcludedProperties=new Map();
+  for(const [type,info] of editor._nodes){
+    const names=fields[type];
+    if(names)result.set(info.klass,new Set([...names,...runtime,BASE,ID]));
+  }
+  return result;
+}
+export type NestedSnapshot={id:string;kind:"code"|"cell";row?:string;col?:string;snapshot:Uint8Array;visible:unknown;clientId:number};
+const active=new WeakMap<LexicalEditor,DecoratorBinding>();
+export const decoratorBindingFor=(editor:LexicalEditor)=>active.get(editor);
+type State={model:DecoratorDocument;id:string;key:string;type:string;applied:Map<string,Uint8Array>};
+export class DecoratorBinding{
+  private readonly updates:Y.Map<Uint8Array>;
+  private states=new Map<string,State>();
+  private readonly byId=new Map<string,Map<string,Uint8Array>>();
+  private disposed=false;
+  constructor(private binding:Binding,private registerUndo?:(manager:Y.UndoManager,run:(redo:boolean)=>boolean)=>void){
+    active.set(binding.editor,this);
+    this.updates=binding.doc.getMap<Uint8Array>(UPDATE_MAP);
+    for(const [key,value] of this.updates)this.index(key,value);
+    this.updates.observe(this.onUpdates);
+  }
+  private index(key:string,value:Uint8Array|undefined){
+    const slash=key.indexOf("/");
+    if(slash<0||!value||!(value instanceof Uint8Array))return;
+    const id=key.slice(0,slash),list=this.byId.get(id)??new Map<string,Uint8Array>();
+    list.set(key,value);this.byId.set(id,list);
+  }
+  private onUpdates=(event:Y.YMapEvent<Uint8Array>)=>{
+    for(const key of event.keysChanged)this.index(key,this.updates.get(key));
+  };
+  private ensure(key:string,type:string,element:Y.XmlElement,local?:LexicalNode){
+    const original=idOf(element),stored=element.getAttribute(ID),id=typeof stored==="string"&&/^\d+:\d+$/.test(stored)?stored:original;
+    if(local&&stored!==id)element.setAttribute(ID,id);
+    let state=this.states.get(id);
+    if(!state){
+      const raw=element.getAttribute(BASE),names=fields[type]!;
+      let base:Dict={};
+      if(typeof raw==="string"){
+        const value=JSON.parse(raw);
+        if(!value||typeof value!=="object"||Array.isArray(value))throw Error("Invalid collaborative decorator base");
+        for(const name of names){const v=normalizeField(value[name]);if(v!==undefined)base[name]=v;}
+      }else{
+        // Legacy rooms stored decorator properties atomically. Freeze that
+        // existing snapshot as the deterministic seed, without replacing the
+        // document or modifying its old encrypted history.
+        for(const name of names){const value=normalizeField(element.getAttribute(name));if(value!==undefined)base[name]=value;}
+        if(!Object.keys(base).length&&local)base=props(local,names);
+        if(type==="codeblock"&&base.__code===undefined)base.__code="";
+        if(type==="table"&&!base.__mdastNode)throw Error("Collaborative table base missing");
+        if(local)element.setAttribute(BASE,JSON.stringify(base));
+      }
+      state={id,key,type,model:new DecoratorDocument(type,base),applied:new Map()};
+      this.states.set(id,state);
+      const current=state;
+      this.registerUndo?.(state.model.undoManager,redo=>{
+        const update=current.model.undoChange(redo);
+        if(!update)return false;
+        this.binding.doc.transact(()=>this.publish(current,update),this.binding);
+        this.project();return true;
+      });
+    }
+    state.key=key;
+    for(const [updateId,update] of this.byId.get(id)??[]){
+      if(state.applied.get(updateId)===update)continue;
+      state.model.apply(update);state.applied.set(updateId,update);
+    }
+    return state;
+  }
+  capture(previous:EditorState,next:EditorState,tags:Set<string>){
+    if(this.disposed||tags.has(SKIP_COLLAB_TAG)||tags.has(COLLABORATION_TAG)||tags.has(HISTORIC_TAG))return;
+    for(const [key,collab] of this.binding.collabNodeMap){
+      const node=next._nodeMap.get(key);
+      if(!node||!$isDecoratorNode(node))continue;
+      const type=node.getType(),names=fields[type];
+      const element=collab.getSharedType();
+      if(!names||!(element instanceof Y.XmlElement))continue;
+      const old=previous._nodeMap.get(key),state=this.ensure(key,type,element,node);
+      if(!old)continue;
+      const before=props(old,names),after=props(node,names);
+      if(sameField(before,after))continue;
+      const update=state.model.patch(before,after);
+      this.publish(state,update);
+    }
+  }
+  private publish(state:State,update:Uint8Array){
+    const key=state.id+"/"+this.binding.doc.clientID;
+    const previous=this.updates.get(key),merged=previous?Y.mergeUpdates([previous,update]):update;
+    this.updates.set(key,merged);state.applied.set(key,merged);this.index(key,merged);
+  }
+  private stateByKey(key:string){return [...this.states.values()].find(state=>state.key===key);}
+  codeBase(key:string,visible:string,clientId?:number):NestedSnapshot|undefined{
+    const state=this.stateByKey(key);if(!state||state.type!=="codeblock"||state.model.codeValue()!==visible)return;
+    return {id:state.id,kind:"code",snapshot:state.model.snapshot(),visible,clientId:clientId??newClientId()};
+  }
+  cellBase(key:string,rowIndex:number,colIndex:number,visible:unknown,clientId?:number):NestedSnapshot|undefined{
+    const state=this.stateByKey(key);if(!state||state.type!=="table")return;
+    const projected=state.model.value().__mdastNode as any,cell=projected?.children?.[rowIndex]?.children?.[colIndex];
+    if(!cell||typeof cell.__cacheKey!=="string"||!sameInline(cell.children,visible))return;
+    const [row,col]=cell.__cacheKey.split(":");if(!row||!col)return;
+    return {id:state.id,kind:"cell",row,col,snapshot:state.model.snapshot(),visible:normalizeField(visible),clientId:clientId??newClientId()};
+  }
+  editNested(base:NestedSnapshot,next:unknown):NestedSnapshot{
+    const state=this.states.get(base.id);
+    if(!state||this.disposed)throw Error("Collaborative nested editor is not attached");
+    const updated=state.model.patchNested(base.snapshot,base.kind,base.visible,next,base.row,base.col,base.clientId);
+    this.binding.doc.transact(()=>this.publish(state,updated.update),this.binding);
+    this.project();return {...base,snapshot:updated.snapshot,visible:normalizeField(next)};
+  }
+  relative(base:NestedSnapshot,index:number){
+    return this.states.get(base.id)?.model.relative(base.kind,index,base.row,base.col,base.snapshot);
+  }
+  absolute(base:NestedSnapshot,position:unknown){
+    return this.states.get(base.id)?.model.absolute(base.kind,position,base.row,base.col);
+  }
+  /** Runs inside the editor update immediately after the structural Yjs
+   * observer. The upstream renderer never sees a half-initialized table. */
+  project(){
+    if(this.disposed)return;
+    const editor=this.binding.editor;
+    editor.update(()=>{
+      for(const [key,collab] of this.binding.collabNodeMap){
+        const node=$getNodeByKey(key);
+        if(!node||!$isDecoratorNode(node))continue;
+        const type=node.getType(),names=fields[type],element=collab.getSharedType();
+        if(!names||!(element instanceof Y.XmlElement))continue;
+        const state=this.ensure(key,type,element),value=state.model.value(),current=node as unknown as Record<string,unknown>;
+        for(const name of names){
+          const next=value[name];
+          // Table cells need stable React keys across row/column insertions.
+          const keysChanged=type==="table"&&name==="__mdastNode"&&tableKeys(current[name])!==tableKeys(next);
+          if(sameField(current[name],next)&&!keysChanged)continue;
+          (node.getWritable() as unknown as Record<string,unknown>)[name]=structuredClone(next);
+        }
+      }
+    },{tag:[COLLABORATION_TAG,SKIP_DOM_SELECTION_TAG],skipTransforms:true,discrete:true});
+  }
+  dispose(){
+    this.disposed=true;if(active.get(this.binding.editor)===this)active.delete(this.binding.editor);this.updates.unobserve(this.onUpdates);
+    for(const state of this.states.values())state.model.destroy();
+    this.states.clear();this.byId.clear();
+  }
+}
+function newClientId(){return crypto.getRandomValues(new Uint32Array(1))[0]||1;}
+function tableKeys(value:any){
+  return Array.isArray(value?.children)?JSON.stringify(value.children.map((row:any)=>Array.isArray(row.children)?row.children.map((cell:any)=>cell.__cacheKey??null):[])):"";
+}

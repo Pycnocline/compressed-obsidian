@@ -21,7 +21,7 @@ const fixtureCode='module.exports=class extends require("obsidian").Plugin{async
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
 async function step(name,fn){if(process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
-async function launch(name,mobile){
+async function launch(name,mobile,initial=true){
   const vault=join(root,name,"vault"),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid),debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
   for(const file of ["main.js","manifest.json","styles.css"])await copyFile(resolve("dist",file),join(dir,file));
@@ -30,7 +30,7 @@ async function launch(name,mobile){
   await writeFile(join(config,"obsidian","obsidian.json"),JSON.stringify({vaults:{test:{path:vault,ts:Date.now(),open:true}}}));
   // The two clients have completely separate vaults, caches, credentials,
   // plugin state and Electron renderer processes.
-  await writeFile(join(vault,"Start.md"),"Initial shared note\n");
+  if(initial)await writeFile(join(vault,"Start.md"),"Initial shared note\n");
   const child=spawn("xvfb-run",["-a","-s","-screen 0 1600x1200x24",executable,"--no-sandbox","--disable-gpu","--remote-debugging-port="+debug],{env:{...process.env,XDG_CONFIG_HOME:config},detached:true,stdio:["ignore","pipe","pipe"]});
   const host={child,vault,logs:[]};hosts.push(host);
   for(const stream of [child.stdout,child.stderr])stream.on("data",d=>{host.logs.push(String(d));if(host.logs.length>20)host.logs.shift();});
@@ -59,7 +59,7 @@ const disk=(host,path)=>readFile(join(host.vault,path),"utf8");
 const close=(host,path)=>host.ev("app.workspace.iterateAllLeaves(l=>{if(l.getViewState()?.state?.file==="+JSON.stringify(path)+")l.detach()})");
 const assertClean=r=>{assert.deepEqual(r.conflicts,[],JSON.stringify(r));assert.deepEqual(r.deferred,[],JSON.stringify(r));};
 try{
-  server=createSyncServer({root:join(root,"remote"),enableGc:true,accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared","peer-fixture"],gc:true},{username:"phone",password:"phone-fixture",vaults:["shared","peer-fixture"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
+  server=createSyncServer({root:join(root,"remote"),enableGc:true,turn:process.env.TURN_TEST_URL?{urls:[process.env.TURN_TEST_URL],secret:process.env.TURN_TEST_SECRET}:undefined,accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared","peer-fixture","replicated-fixture"],gc:true},{username:"phone",password:"phone-fixture",vaults:["shared","peer-fixture","replicated-fixture"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   const url="http://127.0.0.1:"+server.address().port+"/vault/shared/",phrase="synthetic shared sync passphrase";
   const a=await launch("desktop",false),b=await launch("phone",true);
@@ -192,6 +192,43 @@ try{
     await settings(a,{autoSync:false,liveSync:false,collaborationMode:"off"});await settings(b,{autoSync:false,liveSync:false,collaborationMode:"off"});
     assertClean(await sync(a));assertClean(await sync(b));assert.equal(await disk(a,file),await disk(b,file));
   });
+  await step("Rich-text decorator CRDT merges code, same-cell text and concurrent row/column operations",async()=>{
+    const file="Decorators.md",base="Decorator document\\n\\n| alpha center omega | second |\\n| --- | --- |\\n| third | fourth |\\n\\n\`\`\`js\\nalpha center omega\\n\`\`\`\\n".replaceAll("\\n","\n");
+    await a.ev(expression("await app.vault.create("+JSON.stringify(file)+","+JSON.stringify(base)+")"));
+    assertClean(await sync(a));assertClean(await sync(b));
+    const rich='document.querySelector(".workspace-leaf.mod-active .compressed-note-content")';
+    const session=controller+".collaborationFor("+JSON.stringify(file)+")";
+    for(const [host,name] of [[a,"Desktop decorator"],[b,"Phone decorator"]]){
+      await settings(host,{collaborationMode:"sync",collaborationName:name});
+      await host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+JSON.stringify(file)+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:true});"));
+      await wait(()=>host.ev("!!("+rich+")&&!!document.querySelector('.compressed-code-body')&&!!document.querySelector('table')"),"decorator editors mounted");
+      assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:collaborate-note')"));
+      await wait(()=>host.ev(session+"?.status==='online'&&("+rich+")?.isContentEditable&&!!document.querySelector('.compressed-code-body')&&!!document.querySelector('table')"),"decorator collaboration online",20000).catch(async e=>{console.log("decorator startup",await host.ev("JSON.stringify({status:"+session+"?.status,error:"+session+"?.error,notice:[...document.querySelectorAll('.notice')].map(n=>n.textContent)})"));throw e;});
+    }
+    const cellSelector=".compressed-note-content table tbody tr:first-child > :not([data-tool-cell]) [contenteditable=true]";
+    await wait(()=>a.ev("!!document.querySelector("+JSON.stringify(cellSelector)+")?.__lexicalEditor"),"nested table editor ready");
+    await a.ev(expression("const el=document.querySelector("+JSON.stringify(cellSelector)+");const editor=el.__lexicalEditor;el.focus();editor.update(()=>{const n=editor.getEditorState()._nodeMap.get('root').getFirstChild().getFirstChild();n.selectEnd();n.spliceText(n.getTextContentSize(),0,' LIVE-CELL',true)},{discrete:true})"));
+    await wait(async()=> (await disk(b,file)).includes("LIVE-CELL"),"cell updates broadcast without blur",12000);
+    assert(await a.ev("!!document.activeElement.closest('table')"),"nested editor retains focus");
+    await a.ev("document.querySelector('.compressed-code-body .cm-content').focus()");
+    await a.send("Input.insertText",{text:" LIVE-CODE"});
+    await wait(async()=> (await disk(b,file)).includes("LIVE-CODE"),"code updates broadcast without blur",12000);
+    const update=(host,code)=>host.ev(expression("const editor=("+rich+").__lexicalEditor;editor.update(()=>{const nodes=editor.getEditorState()._nodeMap;const table=[...nodes.values()].find(n=>n.getType()==='table'),block=[...nodes.values()].find(n=>n.getType()==='codeblock');"+code+"},{discrete:true})"));
+    await Promise.all([a,b].map(host=>host.ev(session+".socket.close(4000,'offline decorator edits')")));
+    await Promise.all([a,b].map(host=>wait(()=>host.ev(session+"?.status==='offline'"),"decorator offline")));
+    await Promise.all([
+      update(a,"block.setCode('alpha LEFT center omega');table.updateCellContents(0,0,[{type:'text',value:'alpha LEFT center omega'}]);table.insertRowAt(1)"),
+      update(b,"block.setCode('alpha RIGHT center omega');table.updateCellContents(0,0,[{type:'text',value:'alpha RIGHT center omega'}]);table.insertColumnAt(1)")
+    ]);
+    await wait(async()=>{const x=await disk(a,file),y=await disk(b,file);return x===y&&x.match(/LEFT/g)?.length===2&&x.match(/RIGHT/g)?.length===2;},"decorator character convergence",30000);
+    for(const host of [a,b])assert(await host.ev("(()=>{const editor=("+rich+").__lexicalEditor;return editor.getEditorState().read(()=>{const table=[...editor.getEditorState()._nodeMap.values()].find(n=>n.getType()==='table');return table.getRowCount()===3&&table.getColCount()===3})})()"));
+    for(const host of [a,b]){
+      assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:collaborate-note')"));
+      await wait(()=>host.ev("!"+controller+".isCollaborating("+JSON.stringify(file)+")"),"leave decorator collaboration");await close(host,file);
+      await settings(host,{collaborationMode:"off"});
+    }
+    assertClean(await sync(a));assertClean(await sync(b));assert.equal(await disk(a,file),await disk(b,file));
+  });
   await step("Encrypted off-device backup can be downloaded and restored independently of synchronized content",async()=>{
     const archiveUrl="http://127.0.0.1:"+server.address().port+"/vault/archive/";
     for(const host of [a,b]){
@@ -289,13 +326,18 @@ try{
     await close(a,"Start.md");await close(b,"Start.md");
     const peerUrl="http://127.0.0.1:"+server.address().port+"/vault/peer-fixture/";
     for(const [host,username,role] of [[a,"desktop","host"],[b,"phone","client"]]){
-      await settings(host,{url:peerUrl,username,syncBackend:"p2p",p2pRole:role,p2pStun:"",autoSync:false,autoBackup:false,collaborationMode:"off",remoteHistoryKeep:0});
+      await settings(host,{url:peerUrl,username,syncBackend:"p2p",p2pRole:role,p2pStun:"",p2pRelayOnly:!!process.env.TURN_TEST_URL,autoSync:false,autoBackup:false,collaborationMode:"off",remoteHistoryKeep:0});
       await host.ev(controller+".setCredentials("+JSON.stringify(username+"-fixture")+","+JSON.stringify(phrase)+")");
     }
     await a.ev(expression("await app.vault.create('Peer-only.md','Initial peer note');await app.vault.createBinary('Peer-data.bin',Uint8Array.from({length:100000},(_,i)=>i%251).buffer)"));
     assertClean(await sync(a));assertClean(await sync(b));
     assert.equal(await disk(b,"Peer-only.md"),"Initial peer note");
     assert.deepEqual(await readFile(join(a.vault,"Peer-data.bin")),await readFile(join(b.vault,"Peer-data.bin")));
+    if(process.env.TURN_TEST_URL){
+      const types=await b.ev(expression("const link="+controller+".peers.get('sync').link,stats=await [...link.conns.values()][0].pc.getStats();return [...stats.values()].filter(s=>s.type==='candidate-pair'&&s.state==='succeeded'&&s.nominated).map(s=>stats.get(s.localCandidateId)?.candidateType)"));
+      assert(types.includes("relay"),JSON.stringify(types));
+      console.log("PASS actual TURN relayed data channel");
+    }
     await modify(b,"Peer-only.md","Changed from peer");
     assertClean(await sync(b));assertClean(await sync(a));
     assert.equal(await disk(a,"Peer-only.md"),"Changed from peer");
@@ -304,7 +346,50 @@ try{
     assert.equal((await a.ev(controller+".garbageCollect()")).retained,1);
     assertClean(await sync(b));
   });
-  console.log("PASS "+count+" two-host synchronization checks (desktop and emulated phone).");
+  await step("Direct WebRTC replicated storage fails over and repairs before publishing new versions",async()=>{
+    const peerUrl="http://127.0.0.1:"+server.address().port+"/vault/replicated-fixture/";
+    const c=await launch("replica-third",false,false),reader=await launch("replica-reader",false,false);
+    const setup=async(host,username,role)=>{
+      await close(host,"Start.md");await settings(host,{url:peerUrl,username,allowHttp:true,syncBackend:"p2p",p2pTopology:"replicated",p2pRole:role,p2pStun:"",p2pRelayOnly:!!process.env.TURN_TEST_URL,autoSync:false,autoBackup:false,collaborationMode:"off",remoteHistoryKeep:0});
+      await host.ev(controller+".setCredentials("+JSON.stringify(username+"-fixture")+","+JSON.stringify(phrase)+")");
+    };
+    await setup(a,"desktop","host");await setup(b,"phone","host");await setup(reader,"phone","client");
+    await a.ev(expression("await app.vault.create('Replicated-only.md','replicated initial');await app.vault.createBinary('Replicated-data.bin',Uint8Array.from({length:50000},(_,i)=>i%223).buffer)"));
+    assertClean(await sync(a));assertClean(await sync(reader));
+    assert.equal(await disk(reader,"Replicated-only.md"),"replicated initial");
+    assert.deepEqual(await readFile(join(reader.vault,"Replicated-data.bin")),await readFile(join(a.vault,"Replicated-data.bin")));
+    // Disabling the first storage device closes its signaling and data channels.
+    await settings(a,{url:"",syncBackend:"webdav"});
+    // A fresh third replica joins while only the second original replica
+    // survives. Its first pull must automatically select the surviving copy.
+    await setup(c,"desktop","host");
+    assertClean(await sync(c));
+    assert.equal(await disk(c,"Replicated-only.md"),"replicated initial");
+    assert.deepEqual(await readFile(join(c.vault,"Replicated-data.bin")),await readFile(join(a.vault,"Replicated-data.bin")));
+    await modify(c,"Replicated-only.md","after first host failure");
+    assertClean(await sync(c));
+    assertClean(await sync(reader));
+    assert.equal(await disk(reader,"Replicated-only.md"),"after first host failure");
+    // Drop the last original replica: the newly repaired replica now serves
+    // objects committed before it joined, and the newer version.
+    await settings(b,{url:"",syncBackend:"webdav"});
+    const remote=await reader.ev(expression("return (await "+controller+".remote()).head()"));
+    assert(remote.entries.some(e=>e.path==="vault/Replicated-data.bin"));
+    const size=await reader.ev(expression("const r=await "+controller+".remote();const h=await r.head();const e=h.entries.find(x=>x.path==='vault/Replicated-data.bin');return (await r.getBlob(e,h.salt)).byteLength"));
+    assert.equal(size,50000);
+    const headFile=join(root,"remote","replicated-fixture",".peer-meta","head.json"),before=await readFile(headFile);
+    await modify(c,"Replicated-only.md","must not publish with one copy");
+    const blocked=await c.ev(controller+".sync().then(r=>({errors:r.errors})).catch(e=>({errors:[String(e)]}))");
+    assert(blocked.errors.length,JSON.stringify(blocked));assert.deepEqual(await readFile(headFile),before);
+    // The coordinator stores only compact markers, never the blob bytes.
+    const names=await import("node:fs/promises").then(m=>m.readdir(join(root,"remote","replicated-fixture",".peer-meta")));
+    const markers=names.filter(n=>n.startsWith("b-"));assert(markers.length);
+    for(const marker of markers)assert((await readFile(join(root,"remote","replicated-fixture",".peer-meta",marker))).byteLength<=256);
+    await setup(b,"phone","host");assertClean(await sync(c));assertClean(await sync(reader));
+    assert.equal(await disk(reader,"Replicated-only.md"),"must not publish with one copy");
+    await settings(c,{remoteHistoryKeep:1});assert.equal((await c.ev(controller+".garbageCollect()")).retained,1);
+  });
+  console.log("PASS "+count+" real-host synchronization checks (desktop and emulated phone).");
 }catch(e){console.error(e);for(const host of hosts)console.error(host.logs.join("\n").slice(-20000));process.exitCode=1;}
 finally{
   for(const host of hosts){host.ws?.close();try{process.kill(-host.child.pid,"SIGTERM");}catch{}}

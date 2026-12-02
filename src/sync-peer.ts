@@ -1,4 +1,4 @@
-import {realtimeUrl} from "./collaboration-session";
+import {realtimeUrl} from "./collaboration-session.ts";
 import type {Credentials,HttpRequest,HttpResponse,Transport} from "./sync-remote.ts";
 import {sha256,textBytes,decodeText,MAX_GC_BYTES,MAX_GC_OBJECTS,MAX_FILE_BYTES} from "./sync-model.ts";
 import type {LocalStorageAdapter} from "./sync-storage.ts";
@@ -11,10 +11,59 @@ const header=(headers:Record<string,string>,name:string)=>Object.entries(headers
 const pause=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
 export class PeerObjectStore{
   private chain=Promise.resolve();
+  private device?:Promise<string>;
   constructor(private adapter:LocalStorageAdapter,private dir:string,private fileLimit:()=>number,private grace=86400000){}
   private async init(){
     let dir="";
     for(const part of this.dir.split("/")){dir=dir?dir+"/"+part:part;if(!await this.adapter.exists(dir))try{await this.adapter.mkdir(dir);}catch(e){if(!await this.adapter.exists(dir))throw e;}}
+  }
+  replicaId():Promise<string>{
+    if(!this.device)this.device=(async()=>{
+      await this.init();
+      const path=this.dir+"/replica-id";
+      if(await this.adapter.exists(path)){
+        const id=decodeText(await this.adapter.readBinary(path));
+        if(!/^[a-f0-9-]{36}$/.test(id))throw Error("Invalid persisted replica identity");
+        return id;
+      }
+      const id=crypto.randomUUID();
+      await this.adapter.writeBinary(path,textBytes(id));
+      return id;
+    })();
+    return this.device;
+  }
+  replica(req:HttpRequest,authorize:(name:string,etag:string)=>Promise<boolean>):Promise<HttpResponse>{
+    const result=this.chain.catch(()=>{}).then(async()=>{
+      const name=new URL(req.url).pathname.split("/").pop()??"";
+      if(name==="replica-list"){
+        if(req.method!=="GET")return response(405);
+        await this.init();const items:{name:string;size:number;modified:number}[]=[];
+        for(const file of (await this.adapter.list(this.dir)).files){
+          const item=file.split("/").pop()!;
+          if(!/^b-[a-f0-9]{64}$/.test(item))continue;
+          const info=await this.info(item);if(info)items.push({name:item,size:info.size,modified:info.mtime});
+          if(items.length>MAX_GC_OBJECTS)return response(413);
+        }
+        return response(200,{},textBytes(JSON.stringify(items)));
+      }
+      if(!/^b-[a-f0-9]{64}$/.test(name))return response(404);
+      if(req.method==="DELETE"){
+        const tag=header(req.headers,"if-match");
+        if(!tag||!await authorize(name,tag))return response(409);
+        const info=await this.info(name);
+        if(info&&info.mtime>Date.now()-this.grace)return response(409);
+        if(info)await this.adapter.remove(info.path);
+        return response(204);
+      }
+      if(req.method==="PUT"&&header(req.headers,"if-none-match")!=="*")return response(428);
+      const result=await this.perform(req,false);
+      if((req.method==="HEAD"||req.method==="GET")&&result.status===200){
+        const data=req.method==="GET"?result.arrayBuffer:await this.adapter.readBinary(this.dir+"/"+name);
+        return {...result,headers:{...result.headers,ETag:'"'+await sha256(data)+'"'}};
+      }
+      return result;
+    });
+    this.chain=result.then(()=>{},()=>{});return result;
   }
   private async info(name:string):Promise<{path:string;size:number;tag:string;mtime:number;generation?:number;data?:ArrayBuffer}|undefined>{
     if(collectable.test(name)){
@@ -135,7 +184,7 @@ export class PeerRpc {
       const h=JSON.parse(value) as RpcHeader;
       if(h.type!==(this.handler?"request":"response")||typeof h.id!=="string"||!/^[a-f0-9-]{36}$/.test(h.id)||!Number.isSafeInteger(h.size)||h.size<0||h.size>this.max())throw Error("Invalid peer message");
       h.headers=permittedHeaders(h.headers);
-      if(this.handler){if(!h.name||!safe.test(h.name)||!["GET","HEAD","PUT","DELETE","POST"].includes(h.method??""))throw Error("Invalid peer operation");}
+      if(this.handler){if(!h.name||(!safe.test(h.name)&&h.name!=="replica-list")||!["GET","HEAD","PUT","DELETE","POST"].includes(h.method??""))throw Error("Invalid peer operation");}
       else if(this.pending?.id!==h.id||!Number.isInteger(h.status)||h.status!<100||h.status!>599)throw Error("Unexpected peer response");
       this.inbound={head:h,body:new Uint8Array(h.size),offset:0};
       if(!h.size)this.complete();
@@ -187,17 +236,37 @@ export class PeerRpc {
     this.channel.close();this.inbound=undefined;
   }
 }
-type PeerConfig={url:string;allowHttp:boolean;username:string;password:string;role:"host"|"client";stun:string;maxBody?:()=>number};
+export type PeerConfig={url:string;allowHttp:boolean;username:string;password:string;role:"host"|"client";stun:string;relayOnly?:boolean;topology?:"single"|"replicated";device?:string;maxBody?:()=>number};
+export function peerIceConfiguration(stun:string,relayOnly:boolean,issued:unknown):RTCConfiguration{
+  stun=stun.trim();
+  if(stun&&!/^stuns?:[a-zA-Z0-9.:[\]_-]+$/.test(stun))throw Error("Invalid STUN URL");
+  const iceServers:RTCIceServer[]=stun?[{urls:stun}]:[];
+  if(issued!==undefined){
+    if(!Array.isArray(issued)||issued.length>8)throw Error("Invalid TURN configuration");
+    for(const server of issued){
+      const urls=Array.isArray(server?.urls)?server.urls:[server?.urls];
+      if(urls.length<1||urls.length>8||urls.some((u:unknown)=>typeof u!=="string"||u.length>256||!/^turns?:[a-zA-Z0-9.:[\]_-]+(?:\?transport=(?:udp|tcp))?$/.test(u))||
+        typeof server.username!=="string"||server.username.length>256||typeof server.credential!=="string"||server.credential.length>256)throw Error("Invalid TURN server");
+      iceServers.push({urls,username:server.username,credential:server.credential});
+    }
+  }
+  if(relayOnly&&!iceServers.some(server=>Array.isArray(server.urls)&&server.urls.some(url=>url.startsWith("turn"))))throw Error("Relay-only mode requires TURN on the signaling server");
+  return {iceServers,iceTransportPolicy:relayOnly?"relay":"all"};
+}
 export class PeerLink{
   private ws?:WebSocket;
   private conns=new Map<string,{pc:RTCPeerConnection;rpc?:PeerRpc;ice:RTCIceCandidateInit[];ready:boolean;chain:Promise<void>}>();
   private connected?:PeerRpc;
+  private advertised=new Map<string,string>();
+  private reconnects=new Map<string,ReturnType<typeof setTimeout>>();
   private closed=false;
   private retry?:ReturnType<typeof setTimeout>;
+  private turnRefresh?:ReturnType<typeof setTimeout>;
   private active=false;
   private error="";
   private localId="";
   private authenticated=false;
+  private rtc?:RTCConfiguration;
   private clientHandler?:Transport;
   setClientHandler(handler:Transport){this.clientHandler=handler;}
   constructor(readonly config:PeerConfig,private host?:Transport){}
@@ -205,29 +274,43 @@ export class PeerLink{
   private connect(){
     if(this.closed)return;
     const socket=new WebSocket(realtimeUrl(this.config.url,this.config.allowHttp));this.ws=socket;
-    socket.onopen=()=>socket.send(JSON.stringify({type:"auth",mode:"peer",role:this.config.role,username:this.config.username,password:this.config.password}));
+    socket.onopen=()=>socket.send(JSON.stringify({type:"auth",mode:"peer",role:this.config.role,topology:this.config.topology??"single",device:this.config.device,username:this.config.username,password:this.config.password}));
     socket.onmessage=e=>{void this.message(JSON.parse(String(e.data))).catch(err=>{this.error=String(err);console.warn("Compressed P2P",this.error);});};
     socket.onclose=e=>{
       if(this.ws!==socket||this.closed)return;
-      this.authenticated=false;this.reset();
+      clearTimeout(this.turnRefresh);this.authenticated=false;this.reset();
       if(e.code===1008){this.error=this.error||"Peer authentication rejected";return;}
       this.retry=setTimeout(()=>this.connect(),1500);
     };
     socket.onerror=()=>{this.error="Peer signaling connection failed";};
   }
-  private reset(){for(const c of this.conns.values()){c.rpc?.close();c.pc.close();}this.conns.clear();this.connected=undefined;}
+  private reset(){
+    for(const retry of this.reconnects.values())clearTimeout(retry);this.reconnects.clear();
+    this.advertised.clear();
+    const conns=[...this.conns.values()];this.conns.clear();this.connected=undefined;
+    for(const c of conns){c.rpc?.close();c.pc.close();}
+  }
+  private reconnectPeer(peer:string){
+    if(this.closed||!this.authenticated||!this.advertised.has(peer)||this.reconnects.has(peer)||this.config.role!=="client")return;
+    const retry=setTimeout(()=>{this.reconnects.delete(peer);if(this.advertised.has(peer)&&this.authenticated)void this.offer(peer).catch(()=>this.reconnectPeer(peer));},1200);
+    this.reconnects.set(peer,retry);
+  }
   private signal(to:string,data:unknown){
     if(this.ws?.readyState!==1)throw Error("Signaling service disconnected");
     this.ws.send(JSON.stringify({type:"signal",to,data:JSON.stringify(data)}));
   }
   private connection(peer:string){
     let c=this.conns.get(peer);if(c)return c;
-    const stun=this.config.stun.trim();
-    if(stun&&!/^stuns?:[a-zA-Z0-9.:[\]_-]+$/.test(stun))throw Error("Invalid STUN URL");
-    const pc=new RTCPeerConnection({iceServers:stun?[{urls:stun}]:[]});
+    if(!this.rtc)throw Error("Peer ICE configuration unavailable");
+    const pc=new RTCPeerConnection(this.rtc);
     c={pc,ice:[],ready:false,chain:Promise.resolve()};this.conns.set(peer,c);
     pc.onicecandidate=e=>{if(e.candidate)try{this.signal(peer,{candidate:e.candidate.toJSON()});}catch{}};
-    pc.onconnectionstatechange=()=>{if(["failed","closed"].includes(pc.connectionState)){c!.rpc?.close();if(this.connected===c!.rpc)this.connected=undefined;this.conns.delete(peer);pc.close();if(this.config.role==="client"&&this.ws?.readyState===1&&!this.closed)this.ws.close(4000,"Reconnect peer");}};
+    pc.onconnectionstatechange=()=>{
+      if(!["failed","closed"].includes(pc.connectionState)||this.conns.get(peer)!==c)return;
+      this.conns.delete(peer);c!.rpc?.close();if(this.connected===c!.rpc)this.connected=undefined;pc.close();
+      if(this.config.topology==="replicated")this.reconnectPeer(peer);
+      else if(this.config.role==="client"&&this.ws?.readyState===1&&!this.closed)this.ws.close(4000,"Reconnect peer");
+    };
     if(this.config.role==="host")pc.ondatachannel=e=>{if(e.channel.label!=="compressed-sync-v1"||c!.rpc){e.channel.close();return;}c!.rpc=new PeerRpc(e.channel,this.config.url,this.clientHandler??this.host,this.config.maxBody);};
     return c;
   }
@@ -241,14 +324,40 @@ export class PeerLink{
   private async message(msg:any){
     if(msg.type==="error"){this.error=msg.message;return;}
     if(msg.type==="peer-hello"){
+      this.rtc=peerIceConfiguration(this.config.stun,!!this.config.relayOnly,msg.iceServers);
+      clearTimeout(this.turnRefresh);
+      const expiries=(this.rtc.iceServers??[]).flatMap(server=>{
+        const match=/^(\d{10,}):/.exec(server.username??"");
+        return match?[Number(match[1])*1000]:[];
+      }).filter(Number.isFinite);
+      if(expiries.length){
+        const remaining=Math.min(...expiries)-Date.now();
+        // Reauthenticate before the REST credential expires. Stagger
+        // replica sessions so all storage devices do not rotate together.
+        this.turnRefresh=setTimeout(()=>{if(!this.closed&&this.ws?.readyState===1)this.ws.close(4000,"Renew TURN credential");},Math.max(10000,remaining-Math.min(120000,remaining/4)-Math.random()*15000));
+      }
+      if(this.config.topology==="replicated"&&msg.topology!=="replicated")throw Error("Upgrade the P2P signaling service for replicated mode");
       this.localId=msg.peer;this.error="";this.authenticated=true;
-      if(this.config.role==="client"&&msg.host)await this.offer(msg.host);return;
+      if(this.config.role==="client"){
+        if(this.config.topology==="replicated"){
+          for(const host of msg.hosts??[])this.advertise(host);
+        }else if(msg.host)await this.offer(msg.host);
+      }
+      return;
     }
-    if(msg.type==="peer-host"){if(this.config.role==="client")await this.offer(msg.peer);return;}
+    if(msg.type==="peer-host"){
+      if(this.config.role==="client"){
+        if(this.config.topology==="replicated")this.advertise(msg);
+        else await this.offer(msg.peer);
+      }return;
+    }
     if(msg.type==="peer-left"){
-      const c=this.conns.get(msg.peer);if(c){c.rpc?.close();c.pc.close();if(this.connected===c.rpc)this.connected=undefined;this.conns.delete(msg.peer);}return;
+      this.advertised.delete(msg.peer);
+      const timer=this.reconnects.get(msg.peer);if(timer)clearTimeout(timer);this.reconnects.delete(msg.peer);
+      const c=this.conns.get(msg.peer);if(c){this.conns.delete(msg.peer);c.rpc?.close();c.pc.close();if(this.connected===c.rpc)this.connected=undefined;}return;
     }
     if(msg.type!=="signal"||typeof msg.from!=="string")return;
+    if(this.config.topology==="replicated"&&this.config.role==="client"&&!this.advertised.has(msg.from))return;
     const data=JSON.parse(msg.data),c=this.connection(msg.from);
     c.chain=c.chain.then(async()=>{
       if(data.description){
@@ -262,13 +371,37 @@ export class PeerLink{
     }).catch(e=>{this.error=String(e);c.pc.close();});
     await c.chain;
   }
+  private advertise(host:{peer:string;device:string}){
+    if(typeof host?.peer!=="string"||!(/^[a-f0-9-]{36}$/.test(host.device))||host.device===this.config.device)return;
+    this.advertised.set(host.peer,host.device);
+    void this.offer(host.peer).catch(()=>this.reconnectPeer(host.peer));
+  }
+  async waitAuthenticated(){
+    this.start();const until=Date.now()+15000;
+    while(!this.authenticated&&Date.now()<until&&!this.closed){if(this.error&&this.ws?.readyState===3)throw Error(this.error);await pause(100);}
+    if(!this.authenticated)throw Error(this.error||"P2P signaling service unavailable");
+  }
+  async replicaConnections(minimum=0){
+    await this.waitAuthenticated();
+    const until=Date.now()+15000;
+    do{
+      const found=new Map<string,Transport>();
+      for(const [peer,c] of this.conns){
+        const device=this.advertised.get(peer);
+        if(device&&c.rpc?.channel.readyState==="open")found.set(device,req=>c.rpc!.request(req));
+      }
+      if(found.size>=minimum||Date.now()>=until)return found;
+      if(this.closed||!this.authenticated)throw Error("P2P signaling disconnected");
+      await pause(100);
+    }while(true);
+  }
   async transport(req:HttpRequest){
     this.start();
     const until=Date.now()+15000;
     if(this.config.role==="host"){while(!this.authenticated&&Date.now()<until&&!this.closed){if(this.error&&this.ws?.readyState===3)throw Error(this.error);await pause(100);}if(!this.authenticated||!this.host)throw Error(this.error||"Host signaling service unavailable");return this.host(req);}
     while(!this.connected&&Date.now()<until&&!this.closed){if(this.error&&this.ws?.readyState===3)throw Error(this.error);await pause(100);}
-    if(!this.connected)throw Error(this.error||"No direct P2P host connection. Keep the host online and verify LAN/STUN connectivity.");
+    if(!this.connected)throw Error(this.error||"No P2P host connection. Check host availability and LAN/STUN/TURN configuration.");
     return this.connected.request(req);
   }
-  close(){this.closed=true;clearTimeout(this.retry);this.ws?.close(1000,"Peer service stopped");this.reset();}
+  close(){this.closed=true;clearTimeout(this.retry);clearTimeout(this.turnRefresh);this.ws?.close(1000,"Peer service stopped");this.reset();}
 }

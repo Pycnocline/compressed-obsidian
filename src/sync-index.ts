@@ -28,6 +28,15 @@ function mergeValue(base:Value,local:Value,remote:Value,key:string,path:string):
   if(equal(local,remote))return local;
   if(equal(local,base))return remote;
   if(equal(remote,base))return local;
+  // Recent navigation is an MRU hint, not a substantive ordered
+  // collection. Concurrent opens on different devices must not block file
+  // sync, especially when connecting a new storage repository. Combine
+  // each list's best rank with a deterministic identity tie-breaker.
+  if(key==="recentIds"&&Array.isArray(local)&&Array.isArray(remote)&&[...local,...remote].every(id=>typeof id==="string")){
+    const rank=new Map<string,number>();
+    for(const list of [local,remote] as string[][])list.forEach((id,index)=>rank.set(id,Math.min(rank.get(id)??Infinity,index)));
+    return [...rank].sort(([a,x],[b,y])=>x-y||(a<b?-1:a>b?1:0)).slice(0,100).map(([id])=>id);
+  }
   if(local===undefined||remote===undefined)throw new IndexConflict(path);
   if(setFields.has(key)&&Array.isArray(local)&&Array.isArray(remote)&&(base===undefined||Array.isArray(base))&&[...local,...remote,...(base as unknown[]??[])].every(x=>typeof x==="string")){
     const b=new Set(base as string[]??[]),l=new Set(local as string[]),r=new Set(remote as string[]);

@@ -10,6 +10,9 @@ services:
       SYNC_PASSWORD: "${SYNC_PASSWORD:-}"
       SYNC_ENABLE_GC: "${SYNC_ENABLE_GC:-0}"
       SYNC_MAX_FILE_MIB: "${SYNC_MAX_FILE_MIB:-128}"
+      SYNC_TURN_URLS: "${SYNC_TURN_URLS:-}"
+      SYNC_TURN_SECRET: "${SYNC_TURN_SECRET:-}"
+      SYNC_TURN_TTL: "${SYNC_TURN_TTL:-86400}"
       SYNC_ACCOUNTS_FILE: "${SYNC_ACCOUNTS_FILE:-}"
     volumes:
       - sync-data:/data

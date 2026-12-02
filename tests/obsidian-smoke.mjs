@@ -671,6 +671,26 @@ try {
       await waitFor(()=>ev('!!document.activeElement.closest(".compressed-code-body")'),"code focus after language change").catch(async error=>{console.log("Code focus diagnostics",await ev('JSON.stringify({active:document.activeElement?.outerHTML.slice(0,300),keyboard:document.documentElement.style.getPropertyValue("--keyboard-height"),blocks:[...document.querySelectorAll(".compressed-code-block")].map(e=>e.innerText.slice(0,200)),selection:document.getSelection()?.anchorNode?.parentElement?.outerHTML.slice(0,200)})'));throw error;});
       await send("Input.insertText",{text:" focus retained"});
       await waitFor(async()=>(await value()).includes("focus retained"),"typing after changing language");
+      // Repeated actual touch selection (not HTMLElement.click) catches
+      // delayed compatibility events and focus loss after portal teardown.
+      if(profile.mobile){
+        // A short fixture keeps the header in the keyboard-resized viewport.
+        const repeatName="Code-repeat-"+index+".md";
+        await ev(`app.vault.create(${JSON.stringify(repeatName)},${JSON.stringify("```bash\necho repeat\n```\n")}).then(()=>true)`);
+        await open(repeatName);
+        await waitFor(()=>ev('!!document.querySelector(".compressed-code-body .cm-content")'),"repeated code editor");
+        await clickElement(".compressed-code-body .cm-content",profile);
+        for(const [label,marker] of [["JavaScript","again-one"],["Python","again-two"],["Shell","again-three"]]){
+          await clickElement(".compressed-code-header .compressed-choice",profile);
+          await waitFor(()=>ev('!!document.querySelector(".compressed-choice-menu")'),"repeated language menu");
+          const option=await ev('[...document.querySelectorAll(".compressed-choice-option")].findIndex(e=>e.textContent.trim()==='+JSON.stringify(label)+')');
+          assert(option>=0);await clickElement(".compressed-choice-option",profile,option);
+          await delay(400);
+          assert(await ev('!!document.activeElement.closest(".compressed-code-body")'),"focus lost after native touch event for "+label);
+          await send("Input.insertText",{text:" "+marker});
+          await waitFor(async()=>(await value()).includes(marker),"typing after repeated language change "+label);
+        }
+      }
       if(profile.mobile)await ev('document.documentElement.style.removeProperty("--keyboard-height")');
     });
     await step(profile.name+" link preview uses stable native theme and accessible actions",async()=>{

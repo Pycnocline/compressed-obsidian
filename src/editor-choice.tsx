@@ -2,6 +2,42 @@ import { useEffect, useLayoutEffect, useRef, useState, useId, type KeyboardEvent
 import { createPortal, flushSync } from "react-dom";
 import { EditorIcon } from "./editor-icons";
 
+/** On touch screens the browser may dispatch compatibility mouse events
+ * after a React portal has been removed. Their default focus action can then
+ * target the outer rich editor instead of the nested code editor. Consume
+ * completed taps before that sequence; keep scrolling/dragging native. */
+function bindTouchTap(element:HTMLElement,resolve:(target:EventTarget|null)=>HTMLElement|undefined,activate:(target:HTMLElement)=>void){
+  let pending:{id:number;target:HTMLElement;x:number;y:number}|undefined;
+  const start=(event:TouchEvent)=>{
+    pending=undefined;
+    if(event.touches.length!==1)return;
+    const touch=event.touches[0]!,target=resolve(event.target);
+    if(target)pending={id:touch.identifier,target,x:touch.clientX,y:touch.clientY};
+  };
+  const move=(event:TouchEvent)=>{
+    if(!pending)return;
+    const touch=Array.from(event.touches).find(t=>t.identifier===pending!.id);
+    if(event.touches.length!==1||!touch||Math.hypot(touch.clientX-pending.x,touch.clientY-pending.y)>8)pending=undefined;
+  };
+  const end=(event:TouchEvent)=>{
+    const tap=pending;pending=undefined;if(!tap)return;
+    const touch=Array.from(event.changedTouches).find(t=>t.identifier===tap.id);
+    if(!touch||Math.hypot(touch.clientX-tap.x,touch.clientY-tap.y)>8||!tap.target.isConnected||resolve(event.target)!==tap.target)return;
+    // The listener must be native/non-passive. Prevent the synthesized
+    // mousedown/click and its late default focus reconciliation.
+    if(event.cancelable)event.preventDefault();
+    event.stopPropagation();activate(tap.target);
+  };
+  const cancel=()=>{pending=undefined;};
+  element.addEventListener("touchstart",start,{passive:true});
+  element.addEventListener("touchmove",move,{passive:true});
+  element.addEventListener("touchend",end,{passive:false});
+  element.addEventListener("touchcancel",cancel,{passive:true});
+  return ()=>{
+    element.removeEventListener("touchstart",start);element.removeEventListener("touchmove",move);
+    element.removeEventListener("touchend",end);element.removeEventListener("touchcancel",cancel);
+  };
+}
 export interface Choice { value: string; label: string }
 
 /** The portal follows the actual trigger, not the editor's position in the page.
@@ -46,6 +82,7 @@ export function EditorChoice({ label, value, items, onChange, disabled = false, 
   const [open, setOpen] = useState(false);
   const [style, setStyle] = useState<CSSProperties>({});
   const [index, setIndex] = useState(0);
+  const actions=useRef({choose:(_next:string)=>{},toggle:()=>{}});
   const doc = anchor.current?.ownerDocument;
   const choose = (next: string) => {
     // Close the portal before restoring the caller's editor focus.
@@ -102,6 +139,18 @@ export function EditorChoice({ label, value, items, onChange, disabled = false, 
     setIndex(Math.max(0, items.findIndex(i => i.value === value)));
     setOpen(v => !v);
   };
+  actions.current={choose,toggle};
+  useLayoutEffect(()=>{
+    const button=anchor.current;if(!button||disabled)return;
+    return bindTouchTap(button,target=>target instanceof Node&&button.contains(target)?button:undefined,()=>actions.current.toggle());
+  },[disabled]);
+  useLayoutEffect(()=>{
+    const menu=popup.current;if(!open||!menu)return;
+    return bindTouchTap(menu,target=>{
+      const option=target instanceof Element?target.closest<HTMLElement>("[data-choice-value]"):undefined;
+      return option&&menu.contains(option)?option:undefined;
+    },option=>actions.current.choose(option.dataset.choiceValue!));
+  },[open]);
   const keyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -121,7 +170,7 @@ export function EditorChoice({ label, value, items, onChange, disabled = false, 
     {open && doc && createPortal(
       <div ref={popup} role="listbox" aria-label={label} className="compressed-choice-menu" data-compressed-choice-anchor={choiceId} style={style}>
         {items.map((item, i) => <button key={item.value} type="button" role="option" aria-selected={item.value === value}
-          data-highlighted={index === i} className="compressed-choice-option"
+          data-highlighted={index === i} data-choice-value={item.value} className="compressed-choice-option"
           onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => choose(item.value)}>
           <span>{item.label}</span>{item.value === value && <EditorIcon name="check" />}
         </button>)}

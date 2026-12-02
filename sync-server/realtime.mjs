@@ -1,13 +1,26 @@
 import {WebSocketServer} from "ws";
 import {mkdir,readFile,open,rename,stat,unlink} from "node:fs/promises";
 import {join} from "node:path";
-import {randomUUID} from "node:crypto";
+import {randomUUID,createHmac} from "node:crypto";
 const MAX_FRAME=12*1024*1024,MAX_LOG=96*1024*1024,MAX_CLIENTS=32;
 const token=/^[a-f0-9]{64}$/;
 const validCipher=(v,max=MAX_FRAME-1024)=>typeof v==="string"&&v.length>=40&&v.length<=max&&/^[A-Za-z0-9+/]+={0,2}$/.test(v);
 const send=(ws,value)=>{if(ws.readyState!==1)return;if(ws.bufferedAmount>MAX_LOG){ws.close(1013,"Backpressure");return;}ws.send(JSON.stringify(value));};
 const safeId=v=>typeof v==="string"&&/^[a-f0-9-]{36}$/.test(v);
-export function attachRealtime(server,{root,authenticate}){
+// coturn's REST credential scheme: temporary HMAC credentials, issued only
+// after the signaling account is authenticated. Never send the shared secret.
+export function turnIssuer(config){
+  if(!config)return ()=>[];
+  const {urls,secret,ttl=86400}=config;
+  if(!Array.isArray(urls)||urls.length<1||urls.length>8||urls.some(u=>typeof u!=="string"||u.length>256||!/^turns?:[a-zA-Z0-9.:[\]_-]+(?:\?transport=(?:udp|tcp))?$/.test(u))||
+     typeof secret!=="string"||secret.length<16||!Number.isSafeInteger(ttl)||ttl<300||ttl>604800)throw Error("Invalid TURN REST configuration");
+  return (peer,now=Date.now())=>{
+    const username=String(Math.floor(now/1000)+ttl)+":"+peer;
+    return [{urls:[...urls],username,credential:createHmac("sha1",secret).update(username).digest("base64")}];
+  };
+}
+export function attachRealtime(server,{root,authenticate,turn}){
+  const issueTurn=turnIssuer(turn);
   const wss=new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false,maxFragments:4096});
   const rooms=new Map(),peers=new Map();
   function queue(room,fn){const p=room.queue.catch(()=>{}).then(fn);room.queue=p;return p;}
@@ -61,7 +74,7 @@ export function attachRealtime(server,{root,authenticate}){
     wss.handleUpgrade(req,socket,head,ws=>wss.emit("connection",ws,match[1]));
   });
   wss.on("connection",(ws,namespace)=>{
-    let context,room,peerRoom,authenticated=false,closed=false,chain=Promise.resolve(),pending=0;
+    let context,room,peerRoom,peerKey,authenticated=false,closed=false,chain=Promise.resolve(),pending=0;
     const id=randomUUID();
     const authTimer=setTimeout(()=>ws.close(1008,"Authentication required"),8000);
     let alive=true;ws.on("pong",()=>{alive=true;});
@@ -77,8 +90,9 @@ export function attachRealtime(server,{root,authenticate}){
       if(peerRoom){
         peerRoom.clients.delete(id);
         if(peerRoom.host===id)peerRoom.host=null;
+        peerRoom.hosts.delete(id);peerRoom.devices.delete(id);
         for(const c of peerRoom.clients.values())send(c,{type:"peer-left",peer:id});
-        if(!peerRoom.clients.size)peers.delete(namespace);
+        if(!peerRoom.clients.size)peers.delete(peerKey);
       }
     };
     ws.on("close",close);ws.on("error",()=>ws.terminate());
@@ -90,14 +104,15 @@ export function attachRealtime(server,{root,authenticate}){
         if(!authenticated){
           if(msg.type!=="auth"||typeof msg.username!=="string"||msg.username.length>128||typeof msg.password!=="string"||msg.password.length>4096||!authenticate(namespace,msg.username,msg.password))throw Error("Unauthorized");
           authenticated=true;clearTimeout(authTimer);
-          if(msg.mode==="probe"){send(ws,{type:"probe-ok",version:1});return;}
+          if(msg.mode==="probe"){send(ws,{type:"probe-ok",version:2});return;}
           if(msg.mode==="collab"&&token.test(msg.room)){
+            if(msg.version!==2)throw Error("Upgrade the collaboration plugin to protocol 2");
             room=roomFor(namespace,msg.room);context="collab";
             await queue(room,async()=>{
               if(room.clients.size>=MAX_CLIENTS)throw Error("Room is full");
               await load(room);if(closed)return;
               room.clients.add(ws);
-              send(ws,{type:"hello",peer:id});
+              send(ws,{type:"hello",peer:id,version:2});
               await replay(room,ws);
               if(room.seq){send(ws,{type:"ready",seq:room.seq});for(const a of room.awareness.values())send(ws,a);}
               else if(!room.owner){room.owner=ws;send(ws,{type:"bootstrap"});}
@@ -107,20 +122,26 @@ export function attachRealtime(server,{root,authenticate}){
           }
           if(msg.mode==="peer"&&(msg.role==="host"||msg.role==="client")){
             context="peer";
-            peerRoom=peers.get(namespace);
-            if(!peerRoom){peerRoom={clients:new Map(),host:null};peers.set(namespace,peerRoom);}
+            const replicated=msg.topology==="replicated";
+            if(replicated&&!safeId(msg.device))throw Error("Invalid replica device identity");
+            peerKey=namespace+"/"+(replicated?"replicated":"single");
+            peerRoom=peers.get(peerKey);
+            if(!peerRoom){peerRoom={clients:new Map(),host:null,hosts:new Set(),devices:new Map(),replicated};peers.set(peerKey,peerRoom);}
             if(peerRoom.clients.size>=MAX_CLIENTS)throw Error("Peer room is full");
-            if(msg.role==="host"&&peerRoom.host)throw Error("A host is already connected");
-            peerRoom.clients.set(id,ws);if(msg.role==="host")peerRoom.host=id;
-            send(ws,{type:"peer-hello",peer:id,host:peerRoom.host,clients:[...peerRoom.clients.keys()].filter(p=>p!==id)});
-            if(msg.role==="host")for(const [p,c] of peerRoom.clients)if(p!==id)send(c,{type:"peer-host",peer:id});
+            if(msg.role==="host"&&!replicated&&peerRoom.host)throw Error("A host is already connected");
+            if(msg.role==="host"&&replicated&&[...peerRoom.hosts].some(p=>peerRoom.devices.get(p)===msg.device))throw Error("This replica device is already connected");
+            peerRoom.clients.set(id,ws);peerRoom.devices.set(id,msg.device);
+            if(msg.role==="host"){peerRoom.hosts.add(id);if(!peerRoom.host)peerRoom.host=id;}
+            const hosts=[...peerRoom.hosts].map(peer=>({peer,device:peerRoom.devices.get(peer)}));
+            send(ws,{type:"peer-hello",peer:id,iceServers:issueTurn(id),host:peerRoom.host,topology:replicated?"replicated":"single",hosts,clients:[...peerRoom.clients.keys()].filter(p=>p!==id)});
+            if(msg.role==="host")for(const [p,c] of peerRoom.clients)if(p!==id)send(c,{type:"peer-host",peer:id,device:msg.device});
             return;
           }
           throw Error("Unknown real-time protocol");
         }
         if(context==="peer"){
           const target=peerRoom.clients.get(msg.to);
-          if(msg.type!=="signal"||!target||msg.to===id||(![id,msg.to].includes(peerRoom.host))||typeof msg.data!=="string"||msg.data.length>65536)throw Error("Invalid peer signal");
+          if(msg.type!=="signal"||!target||msg.to===id||(peerRoom.hosts.has(id)===peerRoom.hosts.has(msg.to))||typeof msg.data!=="string"||msg.data.length>65536)throw Error("Invalid peer signal");
           send(target,{type:"signal",from:id,data:msg.data});return;
         }
         await queue(room,async()=>{

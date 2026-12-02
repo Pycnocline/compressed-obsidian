@@ -106,8 +106,15 @@ export class SyncSettingsView {
       new Setting(regionBox).setName(tr("Bucket addressing","存储桶寻址")).setDesc(tr("For history cleanup; choose the URL style used by the provider.","用于历史清理，选择服务商的 URL 格式。")).addDropdown(d=>d.addOption("auto",tr("Automatic","自动")).addOption("path",tr("Path style","路径式")).addOption("virtual",tr("Virtual host","虚拟主机式")).setValue(this.draft[styleKey]).onChange(v=>{this.draft[styleKey]=v==="path"||v==="virtual"?v:"auto";change();}));
       const roleKey=backup?"backupP2pRole":"p2pRole",stunKey=backup?"backupP2pStun":"p2pStun";
       const peerBox=parent.createDiv();
+      const topologyKey=backup?"backupP2pTopology":"p2pTopology";
+      new Setting(peerBox).setName(tr("Storage topology","存储拓扑"))
+        .setDesc(tr("Replicated mode uses a separate repository, automatic failover, and requires two online storage hosts for writes. Existing single-host data is not overwritten.","多副本模式使用独立仓库，支持自动故障切换；提交需要两台在线存储主机。原单主机数据不会被覆盖。"))
+        .addDropdown(d=>d.addOption("single",tr("Single host (legacy)","单主机（兼容模式）")).addOption("replicated",tr("Replicated hosts","多主机副本")).setValue(this.draft[topologyKey]).onChange(v=>{this.draft[topologyKey]=v==="replicated"?"replicated":"single";change();}));
       new Setting(peerBox).setName(tr("Device role","设备角色")).addDropdown(d=>d.addOption("host",tr("Host (stores encrypted data)","主机（保存加密数据）")).addOption("client",tr("Peer","连接设备")).setValue(this.draft[roleKey]).onChange(v=>{this.draft[roleKey]=v==="host"?"host":"client";if(!backup)updateSyncVisibility();change();}));
-      text(peerBox,tr("STUN server (optional)","STUN 服务（可选）"),this.draft[stunKey],v=>this.draft[stunKey]=v,"stun:stun.example.org:3478",false,tr("Leave blank for LAN. Direct connectivity depends on the network; no TURN relay is used.","局域网留空。跨网连接取决于网络条件，不使用 TURN 中继。"));
+      text(peerBox,tr("STUN server (optional)","STUN 服务（可选）"),this.draft[stunKey],v=>this.draft[stunKey]=v,"stun:stun.example.org:3478",false,tr("Leave blank for LAN. Direct connectivity is preferred; TURN credentials are supplied by the signaling server.","局域网留空。优先直连；中继凭证由信令服务提供。"));
+      const relayKey=backup?"backupP2pRelayOnly":"p2pRelayOnly";
+      new Setting(peerBox).setName(tr("Require TURN relay","强制 TURN 中继")).setDesc(tr("Normally direct connections are preferred; enable to test or require relayed traffic. Configure TURN on sync-server.","默认优先直连；开启后仅使用中继，需在同步服务端配置 TURN。"))
+        .addToggle(t=>t.setValue(this.draft[relayKey]).onChange(v=>{this.draft[relayKey]=v;change();}));
       const userRow=new Setting(parent);
       let userInput!:HTMLInputElement;
       userRow.addText(t=>{userInput=t.inputEl;t.setValue(this.draft[usernameKey]).onChange(v=>{this.draft[usernameKey]=v;change();});});
@@ -125,7 +132,7 @@ export class SyncSettingsView {
         secretRow.setName(cloud?tr("OAuth credentials","OAuth 凭证"):mode==="s3"?tr("Secret access key","访问密钥"):tr("Password","密码"));
         secretRow.setDesc(cloud?tr("Access token or JSON with clientId, refreshToken, optional clientSecret. Saved in Obsidian secret storage.","填写访问令牌或包含 clientId、refreshToken（可选 clientSecret）的 JSON，凭证保存在 Obsidian 密钥存储中。"):tr("Leave blank to retain saved credentials for this connection.","留空保留此连接已保存的凭证。"));
         url.placeholder=mode==="s3"?"https://bucket.s3.region.amazonaws.com/prefix/":mode==="selfhost"||mode==="p2p"?"https://host/vault/my-vault/":mode==="onedrive"?"https://graph.microsoft.com/v1.0/me/drive/items/FOLDER_ID/":mode==="gdrive"?"https://drive.google.com/drive/folders/FOLDER_ID/":"https://host/dav/collection/";
-        instructions.setText(mode==="p2p"?tr("Use the updated sync-server for authenticated signaling only. Choose one always-online host; other devices connect directly to it.","使用新版同步服务进行身份验证与信令交换。选定一台保持在线的主机，其余设备直接连接。"):cloud?tr("Create a dedicated cloud folder, enter its API address and OAuth credentials, then find or initialize its pointer. Use the same folder and pointer on all devices.","新建专用云盘目录，填写 API 地址及 OAuth 凭证，再查找或初始化仓库指针。所有设备使用同一目录与指针。"):mode==="s3"?tr("Create a private bucket or dedicated prefix with conditional PutObject support. Enter its full HTTPS URL and an access key scoped to it.","创建支持条件 PutObject 的私有存储桶或专用前缀，填写完整 HTTPS 地址及仅对此范围授权的密钥。"):
+        instructions.setText(mode==="p2p"?tr("Use the updated sync-server for authenticated signaling. Select single-host or replicated storage, with direct connections preferred and TURN fallback.","使用新版同步服务进行身份验证与信令交换。可选单主机或多主机副本模式，优先直连，支持 TURN 中继。"):cloud?tr("Create a dedicated cloud folder, enter its API address and OAuth credentials, then find or initialize its pointer. Use the same folder and pointer on all devices.","新建专用云盘目录，填写 API 地址及 OAuth 凭证，再查找或初始化仓库指针。所有设备使用同一目录与指针。"):mode==="s3"?tr("Create a private bucket or dedicated prefix with conditional PutObject support. Enter its full HTTPS URL and an access key scoped to it.","创建支持条件 PutObject 的私有存储桶或专用前缀，填写完整 HTTPS 地址及仅对此范围授权的密钥。"):
           mode==="selfhost"?tr("Use the sync-server from this project. Enter its /vault/<name>/ URL; LAN connections require an explicit HTTP opt-in below.","使用本项目的 sync-server，填写 /vault/仓库名/ 地址；局域网 HTTP 需要在下方明确开启。"):
           tr("Create a dedicated empty WebDAV collection. The server must support strong ETags and conditional writes.","创建专用的空 WebDAV 目录，服务端必须支持强 ETag 和条件写入。"));
       };
@@ -165,7 +172,7 @@ export class SyncSettingsView {
         "0 表示关闭自动清理。需要服务端明确授权 GC。数量包含当前版本；过期对象在服务端宽限期后清理。"));
     updateSyncVisibility=()=>{
       syncSection.hidden=syncBackend==="off";updateSyncConnection(syncBackend);
-      syncInterval.hidden=schedule==="manual";remotePoll.hidden=schedule!=="live";gcSettings.hidden=!["selfhost","onedrive","gdrive","s3"].includes(syncBackend)&&!(syncBackend==="p2p"&&this.draft.p2pRole==="host");
+      syncInterval.hidden=schedule==="manual";remotePoll.hidden=schedule!=="live";gcSettings.hidden=!["selfhost","onedrive","gdrive","s3","webdav"].includes(syncBackend)&&!(syncBackend==="p2p"&&this.draft.p2pRole==="host");
     };
     updateSyncVisibility();
     heading(configuration,tr("Backup","备份"));
@@ -245,9 +252,9 @@ export class SyncSettingsView {
       const c=currentConfig(),old=this.controller.settings;
       this.saving=true;configuration.inert=true;this.updateStatus();
       try{
-      if(c.url&&(c.url!==old.url||c.username!==old.username||c.syncBackend!==old.syncBackend||c.s3Region!==old.s3Region||c.s3AddressStyle!==old.s3AddressStyle||c.p2pRole!==old.p2pRole||c.p2pStun!==old.p2pStun||c.allowHttp!==old.allowHttp||password||passphrase||c.autoSync&&!old.autoSync||c.remoteHistoryKeep!==old.remoteHistoryKeep))
+      if(c.url&&(c.url!==old.url||c.username!==old.username||c.syncBackend!==old.syncBackend||c.s3Region!==old.s3Region||c.s3AddressStyle!==old.s3AddressStyle||c.p2pTopology!==old.p2pTopology||c.p2pRole!==old.p2pRole||c.p2pStun!==old.p2pStun||c.p2pRelayOnly!==old.p2pRelayOnly||c.allowHttp!==old.allowHttp||password||passphrase||c.autoSync&&!old.autoSync||c.remoteHistoryKeep!==old.remoteHistoryKeep))
         {const result=await this.controller.testConfiguration(c,"sync",password,passphrase);if(result.rotated)password=result.password;}
-      if(c.backupUrl&&(c.backupUrl!==old.backupUrl||c.backupUsername!==old.backupUsername||c.backupBackend!==old.backupBackend||c.backupS3Region!==old.backupS3Region||c.backupS3AddressStyle!==old.backupS3AddressStyle||c.backupP2pRole!==old.backupP2pRole||c.backupP2pStun!==old.backupP2pStun||c.allowHttp!==old.allowHttp||backupPassword||backupPhrase||c.archiveScheduled&&!old.archiveScheduled))
+      if(c.backupUrl&&(c.backupUrl!==old.backupUrl||c.backupUsername!==old.backupUsername||c.backupBackend!==old.backupBackend||c.backupS3Region!==old.backupS3Region||c.backupS3AddressStyle!==old.backupS3AddressStyle||c.backupP2pTopology!==old.backupP2pTopology||c.backupP2pRole!==old.backupP2pRole||c.backupP2pStun!==old.backupP2pStun||c.backupP2pRelayOnly!==old.backupP2pRelayOnly||c.allowHttp!==old.allowHttp||backupPassword||backupPhrase||c.archiveScheduled&&!old.archiveScheduled))
         {const result=await this.controller.testConfiguration(c,"backup",backupPassword,backupPhrase);if(result.rotated)backupPassword=result.password;}
       if(c.collaborationMode!=="off"&&(c.collaborationMode!==old.collaborationMode||c.collaborationUrl!==old.collaborationUrl||c.collaborationUsername!==old.collaborationUsername||c.url!==old.url||c.username!==old.username||c.allowHttp!==old.allowHttp||collabPassword||collabPhrase||password||passphrase))
         await this.controller.testCollaboration(c,collabPassword,collabPhrase,password,passphrase);
@@ -316,7 +323,7 @@ export class SyncSettingsView {
     const updateActionVisibility=()=>{
       const c=this.controller.settings;
       testSync.settingEl.hidden=syncBackend==="off";testBackup.settingEl.hidden=backupBackend==="off";
-      recover.settingEl.hidden=!c.url||!["onedrive","gdrive","s3"].includes(c.syncBackend);sync.settingEl.hidden=!c.url;archiveHistory.hidden=!c.backupUrl;remoteHistory.hidden=!c.url;gcRow.settingEl.hidden=(!["selfhost","onedrive","gdrive","s3"].includes(c.syncBackend)&&!(c.syncBackend==="p2p"&&c.p2pRole==="host"))||!c.remoteHistoryKeep;
+      recover.settingEl.hidden=!c.url||!["onedrive","gdrive","s3","webdav"].includes(c.syncBackend)&&!(c.syncBackend==="p2p"&&c.p2pTopology==="replicated"&&c.p2pRole==="host");sync.settingEl.hidden=!c.url;archiveHistory.hidden=!c.backupUrl;remoteHistory.hidden=!c.url;gcRow.settingEl.hidden=(!["selfhost","onedrive","gdrive","s3","webdav"].includes(c.syncBackend)&&!(c.syncBackend==="p2p"&&c.p2pRole==="host"))||!c.remoteHistoryKeep;
     };
     const oldSyncVisibility=updateSyncVisibility;updateSyncVisibility=()=>{oldSyncVisibility();updateActionVisibility();};
     const oldBackupVisibility=updateBackupVisibility;updateBackupVisibility=()=>{oldBackupVisibility();updateActionVisibility();};

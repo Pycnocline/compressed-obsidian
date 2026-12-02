@@ -187,6 +187,15 @@ test("workspace index merges independent resource paths, membership, appearance 
   assert.equal(result.resources[0].title,"Remote title");
   assert.deepEqual(new Set(result.collections[0].members),new Set(["stable","local","remote"]));
   assert.equal(result.collections[0].title,"Remote group");
+  local.collections[0].view.recentIds=["local","stable"];
+  remote.collections[0].view.recentIds=["remote","stable"];
+  // The distinct path/title changes above have no common baseline, so
+  // isolate the MRU case from substantive first-sync record conflicts.
+  const x=structuredClone(base),y=structuredClone(base);
+  x.collections[0].view.recentIds=["local","stable"];y.collections[0].view.recentIds=["remote","stable"];
+  const mru=mergeWorkspaceIndex(undefined,stringify(x),stringify(y));
+  assert(mru.text,mru.conflict);assert.deepEqual(readIndex(mru.text!).collections[0].view.recentIds,["local","remote","stable"]);
+  assert.equal(mergeWorkspaceIndex(undefined,stringify(y),stringify(x)).text,mru.text);
   remote.resources[0].path="another.md";
   assert.match(mergeWorkspaceIndex(stringify(base),stringify(local),stringify(remote)).conflict!,/resources.stable.path/);
   remote.resources[0].path="old.md";remote.resources[0].deleted=true;

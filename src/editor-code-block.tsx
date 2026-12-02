@@ -1,6 +1,8 @@
 import { useLayoutEffect, useEffect, useRef } from "react";
-import { EditorState, Compartment } from "@codemirror/state";
+import { EditorState, Compartment,Transaction,type ChangeSpec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import {diffChars} from "diff";
+import {decoratorBindingFor,type NestedSnapshot} from "./collaboration-decorators";
 import { basicSetup } from "codemirror";
 import { languages } from "@codemirror/language-data";
 import { $getNodeByKey, $getSelection, $setSelection, SKIP_DOM_SELECTION_TAG } from "lexical";
@@ -39,6 +41,7 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
   const readOnlySlot = useRef(new Compartment());
   const focus = useRef(() => {});
   const codeValue = useRef(code);
+  const collabBase=useRef<NestedSnapshot|undefined>(undefined);
   const pendingLanguageFocus = useRef<string | null>(null);
   codeValue.current = code;
   focus.current = () => {
@@ -58,7 +61,14 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
         readOnlySlot.current.of([EditorState.readOnly.of(readOnly),EditorView.editable.of(!readOnly)]),
         EditorView.updateListener.of(update => {
           if (update.docChanged && !update.transactions.some(t => t.annotation(externalCode))) {
-            const text=update.state.doc.toString();
+            const text=update.state.doc.toString(),manager=decoratorBindingFor(parentEditor);
+            if(manager){
+              const previous=update.startState.doc.toString();
+              let base=collabBase.current;
+              if(!base||base.visible!==previous)base=manager.codeBase(nodeKey,previous,base?.clientId);
+              if(!base)throw Error("Collaborative code block could not bind its previous state");
+              collabBase.current=manager.editNested(base,text);return;
+            }
             // Persist against the latest node, not a possibly stale decorator
             // prop. The nested editor owns DOM focus during this transaction.
             parentEditor.update(()=>{
@@ -74,6 +84,7 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
       ]})
     });
     view.current = cm;
+    collabBase.current=decoratorBindingFor(parentEditor)?.codeBase(nodeKey,cm.state.doc.toString());
     const stop = (e: Event) => e.stopPropagation();
     element.addEventListener("keydown",stop);
     return () => {element.removeEventListener("keydown",stop); view.current=null;cm.destroy();};
@@ -87,7 +98,20 @@ export function NativeCodeBlock({ language, code, nodeKey, focusEmitter }: CodeB
       const node=$getNodeByKey(nodeKey);
       return $isCodeBlockNode(node)?node.getCode():null;
     });
-    if (cm && latest!==null && cm.state.doc.toString() !== latest) cm.dispatch({changes:{from:0,to:cm.state.doc.length,insert:latest}, annotations:externalCode.of(true)});
+    if(cm&&latest!==null){
+      const previous=cm.state.doc.toString();
+      if(previous!==latest){
+        const changes:ChangeSpec[]=[];let index=0;
+        for(const part of diffChars(previous,latest)){
+          if(part.removed){changes.push({from:index,to:index+part.value.length});index+=part.value.length;}
+          else if(part.added)changes.push({from:index,insert:part.value});
+          else index+=part.value.length;
+        }
+        cm.dispatch({changes,annotations:[externalCode.of(true),Transaction.addToHistory.of(false)]});
+      }
+      const manager=decoratorBindingFor(parentEditor),base=manager?.codeBase(nodeKey,latest,collabBase.current?.clientId);
+      if(base)collabBase.current=base;
+    }
   }, [code,parentEditor,nodeKey]);
   useEffect(() => {view.current?.dispatch({effects:readOnlySlot.current.reconfigure([EditorState.readOnly.of(readOnly),EditorView.editable.of(!readOnly)])});},[readOnly]);
   useEffect(() => {

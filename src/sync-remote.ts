@@ -24,8 +24,13 @@ class Cipher{
     new Uint8Array(material).fill(0);return new Cipher(aes,hmac);
   }
   async name(hash:string){return hex(await crypto.subtle.sign("HMAC",this.hmac,textBytes("blob:"+hash)));}
-  async seal(data:ArrayBuffer,aad:string){
-    const iv=random(12),encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv:bytes(iv),additionalData:textBytes(aad)},this.aes,data);
+  async seal(data:ArrayBuffer,aad:string,contentAddressed=false){
+    // The nonce is deterministic only for replicated content-addressed blobs.
+    // A name is keyed to the verified SHA-256 of its plaintext, under a
+    // repository-specific encryption key. Thus repeated nonce use is limited
+    // to encryption of the same content, and equality is already exposed by
+    // the opaque object name. Never use this mode for mutable metadata.
+    const iv=contentAddressed?new Uint8Array(await crypto.subtle.sign("HMAC",this.hmac,textBytes("replica-nonce:"+aad))).slice(0,12):random(12),encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv:bytes(iv),additionalData:textBytes(aad)},this.aes,data);
     const result=new Uint8Array(12+encrypted.byteLength);result.set(iv);result.set(new Uint8Array(encrypted),12);return result.buffer as ArrayBuffer;
   }
   async open(data:ArrayBuffer,aad:string){
@@ -44,7 +49,7 @@ export class WebDavRepository {
   private checked=false;
   private cachedHead?:RemoteState;
   private pendingSalt?:string;
-  constructor(url:string,allowHttp:boolean,private username:string,private credentials:Credentials,private transport:Transport,private purpose:"sync"|"backup"="sync",private fileLimit:()=>number=()=>limitBytes(defaultLimits.maxFileMiB)){
+  constructor(url:string,allowHttp:boolean,private username:string,private credentials:Credentials,private transport:Transport,private purpose:"sync"|"backup"="sync",private fileLimit:()=>number=()=>limitBytes(defaultLimits.maxFileMiB),private replicated=false){
     this.url=normalizeRemoteUrl(url,allowHttp);
   }
   private async request(name:string,method:string,body?:ArrayBuffer,headers:Record<string,string>={}){
@@ -114,7 +119,7 @@ export class WebDavRepository {
     const existing=await this.request(name,"HEAD");
     if(existing.status===200)return;
     this.expect(existing,[404],"Check remote blob");
-    const sealed=await cipher.seal(data,name);
+    const sealed=await cipher.seal(data,name,this.replicated);
     for(let attempt=0;;attempt++){
       const r=await this.request(name,"PUT",sealed,{"If-None-Match":"*"});
       if(r.status===409&&attempt<2)continue;

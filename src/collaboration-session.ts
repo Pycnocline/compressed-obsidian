@@ -107,7 +107,7 @@ export class CollaborationSession {
     this.setStatus(this.initialized?"offline":"connecting");
     socket.onopen=()=>{
       if(this.socket!==socket||this.closed)return;
-      this.send({type:"auth",mode:"collab",room:this.cipher!.room,username:this.config.username,password:this.config.password});
+      this.send({type:"auth",mode:"collab",version:2,room:this.cipher!.room,username:this.config.username,password:this.config.password});
     };
     socket.onmessage=event=>{
       this.receives=this.receives.then(async()=>{
@@ -130,7 +130,7 @@ export class CollaborationSession {
   private send(value:unknown){const ws=this.socket;if(!ws||ws.readyState!==1)throw Error("Real-time connection not open");ws.send(JSON.stringify(value));}
   private async receive(message:any){
     if(message.type==="error")throw Error(message.message||"Real-time server rejected request");
-    if(message.type==="hello")return;
+    if(message.type==="hello"){if(message.version!==2)throw Error("Upgrade the collaboration service to protocol 2");return;}
     if(message.type==="waiting"){this.setStatus("waiting");return;}
     if(message.type==="bootstrap"){
       // Only the server-elected initializer can seed the document.

@@ -2,9 +2,11 @@ import {Component,MarkdownView,TFile,TFolder,Notice,requestUrl,type App} from "o
 import {SyncEngine,type SyncReport,type Resolution} from "./sync-engine";
 import {ObsidianSyncSource} from "./sync-source";
 import {SnapshotRepository} from "./sync-storage";
-import {WebDavRepository,RemoteChanged,type Credentials} from "./sync-remote";
+import {WebDavRepository,RemoteChanged,type Credentials,type Transport,type HttpRequest} from "./sync-remote";
 import {PeerLink,PeerObjectStore} from "./sync-peer";
+import {ReplicatedPeerTransport} from "./sync-peer-replica";
 import {cloudTransport,cloudFolder,initializeCloud,recoverCloudGc,type CloudKind} from "./sync-cloud";
+import {webdavMaintenance} from "./sync-webdav";
 import {s3Transport,s3Maintenance} from "./sync-s3";
 import {pluginKey} from "./sync-plugin-model";
 import {archiveUrl,normalizeRemoteUrl,limitBytes,sha256,textBytes,validKey,type SyncConfig,type Change} from "./sync-model";
@@ -13,6 +15,7 @@ import {tr} from "./settings";
 import {CollaborationSession,realtimeUrl} from "./collaboration-session";
 import type {NoteEditor} from "./obsidian-editor";
 const STARTUP_GRACE=20000;
+type ActivePeer={close():void;transport:Transport;start():void};
 export class SyncController extends Component{
   readonly engine:SyncEngine;
   readonly source:ObsidianSyncSource;
@@ -34,7 +37,8 @@ export class SyncController extends Component{
   private lastGcAttempt=0;
   private readonly debounce=1200;
   private session=new Map<string,Credentials>();
-  private peers=new Map<"sync"|"backup",{key:string;link:PeerLink}>();
+  private peers=new Map<"sync"|"backup",{key:string;link:ActivePeer}>();
+  private peerStarts=new Map<"sync"|"backup",{key:string;promise:Promise<ActivePeer>}>();
   private remotes=new Map<"sync"|"backup",{key:string;password:string;passphrase:string;repo:WebDavRepository}>();
   private listeners=new Set<()=>void>();
   private collaboration=new Map<string,CollaborationSession>();
@@ -166,13 +170,13 @@ export class SyncController extends Component{
     this.registerEvent(this.app.workspace.on("file-open",()=>{if(this.report?.deferred.length)this.queueChange();}));
     this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);void this.startPeerHosts();});
   }
-  onunload(){this.disposed=true;this.cancelled=true;if(this.timer!==undefined)clearTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.session.clear();}
+  onunload(){this.disposed=true;this.cancelled=true;if(this.timer!==undefined)clearTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();}
   configure(config:SyncConfig){
     const changed=JSON.stringify(config)!==JSON.stringify(this.config);
     if(!changed)return;
     const old=this.config;this.config={...config};
-    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region||old.s3AddressStyle!==config.s3AddressStyle||old.p2pRole!==config.p2pRole||old.p2pStun!==config.p2pStun){this.closePeer("sync");this.remotes.delete("sync");this.report=undefined;}
-    if(old.backupUrl!==config.backupUrl||old.backupUsername!==config.backupUsername||old.allowHttp!==config.allowHttp||old.backupBackend!==config.backupBackend||old.backupS3Region!==config.backupS3Region||old.backupS3AddressStyle!==config.backupS3AddressStyle||old.backupP2pRole!==config.backupP2pRole||old.backupP2pStun!==config.backupP2pStun){this.closePeer("backup");this.remotes.delete("backup");}
+    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region||old.s3AddressStyle!==config.s3AddressStyle||old.p2pTopology!==config.p2pTopology||old.p2pRole!==config.p2pRole||old.p2pStun!==config.p2pStun||old.p2pRelayOnly!==config.p2pRelayOnly){this.closePeer("sync");this.remotes.delete("sync");this.report=undefined;}
+    if(old.backupUrl!==config.backupUrl||old.backupUsername!==config.backupUsername||old.allowHttp!==config.allowHttp||old.backupBackend!==config.backupBackend||old.backupS3Region!==config.backupS3Region||old.backupS3AddressStyle!==config.backupS3AddressStyle||old.backupP2pTopology!==config.backupP2pTopology||old.backupP2pRole!==config.backupP2pRole||old.backupP2pStun!==config.backupP2pStun||old.backupP2pRelayOnly!==config.backupP2pRelayOnly){this.closePeer("backup");this.remotes.delete("backup");}
     if(old.collaborationMode!==config.collaborationMode||old.collaborationUrl!==config.collaborationUrl||old.collaborationUsername!==config.collaborationUsername||old.collaborationName!==config.collaborationName||old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp){
       for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();
     }
@@ -312,18 +316,51 @@ export class SyncController extends Component{
     const repo=await this.makeRemote(config,purpose,credentials,()=>limitBytes(this.config.maxFileMiB));
     this.remotes.set(purpose,{key,password:credentials.password,passphrase:credentials.passphrase,repo});return repo;
   }
-  private closePeer(purpose:"sync"|"backup"){this.peers.get(purpose)?.link.close();this.peers.delete(purpose);}
+  private closePeer(purpose:"sync"|"backup"){this.peerStarts.delete(purpose);this.peers.get(purpose)?.link.close();this.peers.delete(purpose);}
   private async peer(config:SyncConfig,purpose:"sync"|"backup",credentials:Credentials,fileLimit:()=>number){
     const {url,username}=this.endpoint(config,purpose),role=purpose==="sync"?config.p2pRole:config.backupP2pRole,stun=purpose==="sync"?config.p2pStun:config.backupP2pStun;
-    const key=JSON.stringify([url,username,credentials.password,role,stun,config.allowHttp]);
-    const id=await sha256(textBytes(purpose+"\\n"+url));
+    const relayOnly=purpose==="sync"?config.p2pRelayOnly:config.backupP2pRelayOnly;
+    const topology=purpose==="sync"?config.p2pTopology:config.backupP2pTopology;
+    const key=JSON.stringify([url,username,credentials.password,role,stun,relayOnly,topology,config.allowHttp]);
     const old=this.peers.get(purpose);if(old?.key===key)return old.link;
-    if(old)old.link.close();
+    const pending=this.peerStarts.get(purpose);if(pending?.key===key)return pending.promise;
+    this.closePeer(purpose);
+    const start={key,promise:undefined as unknown as Promise<ActivePeer>};
+    const publish=(link:ActivePeer)=>{
+      if(this.disposed||this.peerStarts.get(purpose)!==start){link.close();throw Error("P2P configuration changed");}
+      this.peers.set(purpose,{key,link});link.start();return link;
+    };
+    start.promise=(async()=>{
+    const id=await sha256(textBytes(purpose+"\\n"+url+(topology==="replicated"?"\\nreplicated":"")));
     const store=new PeerObjectStore(this.app.vault.adapter,this.app.vault.configDir+"/plugins/compressed-obsidian/peer-store/"+id,fileLimit);
-    const link=new PeerLink({url,username,password:credentials.password,allowHttp:config.allowHttp,role,stun,maxBody:()=>Math.max(fileLimit()+28,64*1024*1024)},role==="host"?(req=>store.handle(req,true)):undefined);
+    if(topology==="replicated"){
+      const device=await store.replicaId(),authBytes=new Uint8Array(textBytes(username+":"+credentials.password));
+      let binary="";for(let i=0;i<authBytes.length;i+=8192)binary+=String.fromCharCode(...authBytes.subarray(i,i+8192));
+      const metadata:Transport=req=>{
+        const name=new URL(req.url).pathname.split("/").pop()??"";
+        return this.rawTransport({...req,url:new URL("peer-meta/"+name,url).href,headers:{...req.headers,Authorization:"Basic "+btoa(binary)}});
+      };
+      const authorize=async(name:string,etag:string)=>(await metadata({url:new URL("delete-check-"+name,url).href,method:"GET",headers:{"If-Match":etag}})).status===204;
+      const local:Transport=req=>store.replica(req,authorize);
+      const common={url,username,password:credentials.password,allowHttp:config.allowHttp,stun,relayOnly,topology,device,maxBody:()=>Math.max(fileLimit()+28,64*1024*1024)} as const;
+      const serving=role==="host"?new PeerLink({...common,role:"host"},local):undefined;
+      const client=new PeerLink({...common,role:"client"});
+      const replica=new ReplicatedPeerTransport(url,metadata,async minimum=>{
+        if(serving)await serving.waitAuthenticated();
+        const peers=await client.replicaConnections(Math.max(0,minimum-(serving?1:0)));
+        if(serving)peers.set(device,local);
+        return peers;
+      },role==="host");
+      const link={start(){serving?.start();client.start();},close(){serving?.close();client.close();},transport:(req:HttpRequest)=>replica.handle(req)};
+      return publish(link);
+    }
+    const link=new PeerLink({url,username,password:credentials.password,allowHttp:config.allowHttp,role,stun,relayOnly,maxBody:()=>Math.max(fileLimit()+28,64*1024*1024)},role==="host"?(req=>store.handle(req,true)):undefined);
     // Only the locally configured host may administer garbage collection.
     if(role==="host")link.setClientHandler(req=>store.handle(req,false));
-    this.peers.set(purpose,{key,link});link.start();return link;
+    return publish(link);
+    })();
+    this.peerStarts.set(purpose,start);
+    try{return await start.promise;}finally{if(this.peerStarts.get(purpose)===start)this.peerStarts.delete(purpose);}
   }
   private async startPeerHosts(){
     if(!this.ready||this.disposed)return;
@@ -349,6 +386,18 @@ export class SyncController extends Component{
   async recoverCloudHistory(){
     return this.job(tr("Recovering cloud history","恢复云端历史"),async()=>{
       const config=this.settings,{backend,url,username,region}=this.endpoint(config,"sync");
+      if(backend==="p2p"&&config.p2pTopology==="replicated"){
+        const peer=await this.peer(config,"sync",await this.credentials(config,"sync"),()=>limitBytes(this.config.maxFileMiB));
+        const result=await peer.transport({url:new URL("gc-recover",url).href,method:"POST",headers:{}});
+        if(result.status!==200)throw Error("Replicated P2P recovery failed: "+result.status);
+        this.remotes.delete("sync");return;
+      }
+      if(backend==="webdav"){
+        const maintenance=webdavMaintenance(this.rawTransport,url,username,await this.credentials(config,"sync"),config.allowHttp);
+        const result=await maintenance({url:new URL("gc-recover",url).href,method:"POST",headers:{}});
+        if(result.status!==200)throw Error("WebDAV recovery failed: "+result.status);
+        this.remotes.delete("sync");return;
+      }
       if(backend==="s3"){
         const maintenance=s3Maintenance(s3Transport(this.rawTransport,username,await this.credentials(config,"sync"),region),url,config.s3AddressStyle);
         const result=await maintenance({url:new URL("gc-recover",url).href,method:"POST",headers:{}});
@@ -375,9 +424,10 @@ export class SyncController extends Component{
     }
     if(backend==="p2p"){
       const peer=await this.peer(config,purpose,credentials,fileLimit);
-      return new WebDavRepository(url,config.allowHttp,"",{password:"",passphrase:credentials.passphrase},req=>peer.transport(req),purpose,fileLimit);
+      const replicated=(purpose==="sync"?config.p2pTopology:config.backupP2pTopology)==="replicated";
+      return new WebDavRepository(replicated?new URL("peer-meta/",url).href:url,config.allowHttp,"",{password:"",passphrase:credentials.passphrase},req=>peer.transport(req),purpose,fileLimit,replicated);
     }
-    return new WebDavRepository(url,config.allowHttp,backend==="s3"?"":username,backend==="s3"?{password:"",passphrase:credentials.passphrase}:credentials,backend==="s3"?s3Maintenance(s3Transport(transport,username,credentials,region),url,purpose==="sync"?config.s3AddressStyle:config.backupS3AddressStyle):transport,purpose,fileLimit);
+    return new WebDavRepository(url,config.allowHttp,backend==="s3"?"":username,backend==="s3"?{password:"",passphrase:credentials.passphrase}:credentials,backend==="s3"?s3Maintenance(s3Transport(transport,username,credentials,region),url,purpose==="sync"?config.s3AddressStyle:config.backupS3AddressStyle):backend==="webdav"?webdavMaintenance(transport,url,username,credentials,config.allowHttp):transport,purpose,fileLimit);
   }
   async testConfiguration(config:SyncConfig,purpose:"sync"|"backup",password="",passphrase=""){
     return this.job(tr("Testing connection","测试连接"),async()=>{
@@ -385,7 +435,7 @@ export class SyncController extends Component{
       const credentials={password:password||old.password,passphrase:passphrase||old.passphrase};
       if(credentials.passphrase.length<12)throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少需要 12 个字符。"));
       const remote=await this.makeRemote(config,purpose,credentials,undefined,false);await remote.check();await remote.head();
-      if(purpose==="sync"&&(["selfhost","onedrive","gdrive","s3"].includes(config.syncBackend)||config.syncBackend==="p2p"&&config.p2pRole==="host")&&config.remoteHistoryKeep>0)await remote.checkGc();
+      if(purpose==="sync"&&(["selfhost","onedrive","gdrive","s3","webdav"].includes(config.syncBackend)||config.syncBackend==="p2p"&&config.p2pRole==="host")&&config.remoteHistoryKeep>0)await remote.checkGc();
       return {password:credentials.password,passphrase:credentials.passphrase,rotated:credentials.password!==(password||old.password)};
     });
   }
@@ -402,7 +452,7 @@ export class SyncController extends Component{
         const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);ws.close();error?reject(error):resolve();};
         const timer=setTimeout(()=>finish(Error("Real-time connection timed out")),8000);
         ws.onopen=()=>ws.send(JSON.stringify({type:"auth",mode:"probe",username,password:secret}));
-        ws.onmessage=e=>{try{const result=JSON.parse(String(e.data));if(result.type==="probe-ok")finish();else finish(Error(result.message||"Unsupported collaboration protocol"));}catch(err){finish(Error(String(err)));}};
+        ws.onmessage=e=>{try{const result=JSON.parse(String(e.data));if(result.type==="probe-ok"&&result.version===2)finish();else finish(Error(result.message||"Unsupported collaboration protocol"));}catch(err){finish(Error(String(err)));}};
         ws.onerror=()=>finish(Error("Cannot connect to real-time service"));
         ws.onclose=()=>finish(Error("Real-time authentication rejected"));
       });
@@ -446,7 +496,7 @@ export class SyncController extends Component{
         report.pushed+=next.pushed;report.pulled+=next.pulled;report.merged+=next.merged;
         report.conflicts=next.conflicts;report.deferred=next.deferred;report.errors=next.errors;report.followup=next.followup;
       }
-      if((["selfhost","onedrive","gdrive","s3"].includes(config.syncBackend)||config.syncBackend==="p2p"&&config.p2pRole==="host")&&config.remoteHistoryKeep>0&&!report.conflicts.length&&!report.deferred.length&&!report.errors.length&&Date.now()-this.lastGcAttempt>=86400000){
+      if((["selfhost","onedrive","gdrive","s3","webdav"].includes(config.syncBackend)||config.syncBackend==="p2p"&&config.p2pRole==="host")&&config.remoteHistoryKeep>0&&!report.conflicts.length&&!report.deferred.length&&!report.errors.length&&Date.now()-this.lastGcAttempt>=86400000){
         this.lastGcAttempt=Date.now();
         try{
           this.checkCancelled();this.message=tr("Cleaning remote history","清理远端历史");this.emit();
@@ -458,7 +508,7 @@ export class SyncController extends Component{
   }
   async garbageCollect(){
     const config=this.settings;
-    if(!["selfhost","onedrive","gdrive","s3"].includes(config.syncBackend)&&!(config.syncBackend==="p2p"&&config.p2pRole==="host")||!config.remoteHistoryKeep)throw Error(tr("Enable remote history retention for a supported repository first.","请先为支持清理的仓库启用远端历史保留策略。"));
+    if(!["selfhost","onedrive","gdrive","s3","webdav"].includes(config.syncBackend)&&!(config.syncBackend==="p2p"&&config.p2pRole==="host")||!config.remoteHistoryKeep)throw Error(tr("Enable remote history retention for a supported repository first.","请先为支持清理的仓库启用远端历史保留策略。"));
     return this.job(tr("Cleaning remote history","清理远端历史"),async()=>{
       const result=await (await this.remote()).garbageCollect(config.remoteHistoryKeep,()=>this.checkCancelled());
       this.lastGcAttempt=Date.now();return result;

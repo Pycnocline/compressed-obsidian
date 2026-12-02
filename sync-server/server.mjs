@@ -27,7 +27,7 @@ async function tag(path,name){
 /** Small single-process, self-hosted HTTP/WebDAV-compatible object endpoint.
  * Every namespace/object write is serialized; no directory listings or
  * filesystem access outside the dedicated server storage. Run behind TLS. */
-export function createSyncServer({root,username,password,accounts,maxFileMiB=128,enableGc=false,gcGraceMs=86400000}){
+export function createSyncServer({root,username,password,accounts,maxFileMiB=128,enableGc=false,gcGraceMs=86400000,turn}){
   if(!Number.isInteger(maxFileMiB)||maxFileMiB<1||maxFileMiB>MAX_LIMIT_MIB)throw Error("Invalid server file limit (1–512 MiB)");
   // Manifest envelopes can exceed a deliberately small file limit.
   const MAX=Math.max(maxFileMiB*1024*1024+28,64*1024*1024);
@@ -51,11 +51,48 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
     const end=(status,headers={})=>{if(!res.headersSent)res.writeHead(status,{"Cache-Control":"no-store",...headers});res.end();};
     const account=credentials.find(c=>compare(req.headers.authorization??"",c.token));
     if(!account){req.resume();end(401,{"WWW-Authenticate":'Basic realm="Compressed Sync"'});return;}
-    const m=/^\/vault\/([a-zA-Z0-9_-]{1,80})\/([a-z0-9.-]+)$/.exec(req.url??"");
-    if(!m||(!safe.test(m[2])&&m[2]!=="gc")){req.resume();end(404);return;}
-    const [,namespace,name]=m,dir=join(root,namespace),path=join(dir,name),method=req.method;
+    const m=/^\/vault\/([a-zA-Z0-9_-]{1,80})\/(peer-meta\/)?([a-z0-9.-]+)$/.exec(req.url??"");
+    if(!m){req.resume();end(404);return;}
+    const [,namespace,metaPrefix,name]=m,meta=!!metaPrefix,dir=meta?join(root,namespace,".peer-meta"):join(root,namespace),path=join(dir,name),method=req.method;
+    const checkDelete=meta&&/^delete-check-[bh]-[a-f0-9]{64}$/.test(name);
+    if(!safe.test(name)&&!(name==="gc"&&!meta)&&!(meta&&(name==="inventory"||name==="gc-check"||checkDelete))){req.resume();end(404);return;}
     if(!account.vaults.has("*")&&!account.vaults.has(namespace)){req.resume();end(403);return;}
+    const json=(value)=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store"});res.end(body);};
+    // Metadata-only coordinator: a durable CAS head plus opaque object
+    // markers. File ciphertext is never uploaded to this endpoint.
+    const deletable=async(object)=>{
+      const current=await tag(join(dir,"head.json"),"head.json");
+      if(!current||req.headers["if-match"]!==current.tag)return false;
+      const head=JSON.parse(await readFile(join(dir,"head.json"),"utf8"));
+      if(head.gcLock!==1||!/^h-[a-f0-9]{64}$/.test(head.plan)||head.plan===object)return false;
+      const raw=await readFile(join(dir,head.plan));
+      if(raw.length>MAX_GC_BYTES||"h-"+digest(raw)!==head.plan)return false;
+      const plan=JSON.parse(raw.toString("utf8"));
+      if(plan.version!==1||!Array.isArray(plan.keep)||plan.keep.length>MAX_GC_OBJECTS||plan.keep.some(x=>typeof x!=="string"||!collectible.test(x))||plan.keep.includes(object))return false;
+      const info=await stat(join(dir,object)).catch(e=>{if(!missing(e))throw e;return null;});
+      return !info||info.isFile()&&info.mtimeMs<=Date.now()-gcGraceMs;
+    };
     try{
+      if(meta&&name==="gc-check"){
+        if(method!=="GET"){end(405);return;}if(!account.gc){end(403);return;}
+        json({version:1,graceMs:gcGraceMs});return;
+      }
+      if(meta&&name==="inventory"){
+        if(method!=="GET"){end(405);return;}
+        const names=await readdir(dir,{withFileTypes:true}).catch(e=>{if(!missing(e))throw e;return [];});
+        const items=[];
+        for(const item of names){
+          if(!item.isFile()||!collectible.test(item.name))continue;
+          const info=await stat(join(dir,item.name)).catch(e=>{if(!missing(e))throw e;return null;});
+          if(info?.isFile())items.push({name:item.name,modified:info.mtimeMs,size:info.size});
+          if(items.length>MAX_GC_OBJECTS){end(413);return;}
+        }
+        json(items);return;
+      }
+      if(checkDelete){
+        if(method!=="GET"){end(405);return;}
+        await serialized(dir,async()=>end(await deletable(name.slice("delete-check-".length))?204:409));return;
+      }
       if(name==="gc"){
         if(!account.gc){req.resume();end(403);return;}
         const json=(value)=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store"});res.end(body);};
@@ -121,13 +158,18 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
       }
       if(method==="DELETE"){
         // The client may remove its own random capability probe only.
+        if(meta&&collectible.test(name)){
+          if(!account.gc){req.resume();end(403);return;}
+          await serialized(dir,async()=>{if(!await deletable(name)){end(409);return;}await serialized(path,()=>unlink(path).catch(e=>{if(!missing(e))throw e;}));end(204);});return;
+        }
         if(!name.startsWith("probe-")){req.resume();end(405);return;}
         await serialized(path,async()=>{await unlink(path).catch(e=>{if(!missing(e))throw e;});end(204);});return;
       }
       if(method!=="PUT"){req.resume();end(405);return;}
       const match=req.headers["if-match"],none=req.headers["if-none-match"];
       if((typeof match!=="string"&&none!=="*")||(match&&none)){req.resume();end(428);return;}
-      if(Number(req.headers["content-length"])>MAX){req.resume();end(413);return;}
+      const maximum=meta&&name.startsWith("b-")?256:meta?MAX_GC_BYTES:MAX;
+      if(Number(req.headers["content-length"])>maximum){req.resume();end(413);return;}
       await mkdir(dir,{recursive:true,mode:0o700});
       // Stream outside the object lock, then compare-and-swap under it.
       const tmp=join(dir,".tmp-"+randomUUID());
@@ -135,11 +177,23 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
       try{
         let received=0;
         handle=await open(tmp,"wx",0o600);
-        for await (const chunk of req){received+=chunk.length;if(received>MAX)throw Error("SIZE_LIMIT");await handle.writeFile(chunk);}
+        for await (const chunk of req){received+=chunk.length;if(received>maximum)throw Error("SIZE_LIMIT");await handle.writeFile(chunk);}
         await handle.sync();await handle.close();handle=undefined;
+        if(meta&&name.startsWith("b-")){
+          let marker;try{marker=JSON.parse(await readFile(tmp,"utf8"));}catch{end(400);return;}
+          if(marker?.version!==1||!Number.isSafeInteger(marker.size)||marker.size<28||marker.size>MAX||typeof marker.digest!=="string"||!(/^[a-f0-9]{64}$/.test(marker.digest))||Object.keys(marker).length!==3){end(400);return;}
+        }
+        if(meta&&name==="head.json"){
+          let head;try{head=JSON.parse(await readFile(tmp,"utf8"));}catch{end(400);return;}
+          if(head?.gcLock===1){if(!account.gc){end(403);return;}if(!/^h-[a-f0-9]{64}$/.test(head.plan)||typeof head.id!=="string"){end(400);return;}}
+          else if(head?.version!==1||!/^[a-f0-9]{32}$/.test(head.salt)||typeof head.data!=="string"){end(400);return;}
+        }
         await serialized(dir,()=>serialized(path,async()=>{
           const current=await tag(path,name);
           if((none==="*"&&current)||(match&&current?.tag!==match)){end(412);return;}
+          if(meta&&name==="head.json"&&current&&!account.gc){
+            const head=JSON.parse(await readFile(path,"utf8"));if(head.gcLock===1){end(423);return;}
+          }
           if(current&&(name.startsWith("b-")||name.startsWith("h-"))){end(412);return;}
           await rename(tmp,path);
           const next=await tag(path,name);
@@ -148,7 +202,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
       }finally{await handle?.close().catch(()=>{});await unlink(tmp).catch(()=>{});}
     }catch(error){if(!res.headersSent)end(error?.message==="SIZE_LIMIT"?413:500);else res.destroy();}
   });
-  attachRealtime(server,{root,authenticate:(namespace,username,password)=>credentials.some(c=>compare("Basic "+Buffer.from(username+":"+password).toString("base64"),c.token)&&(c.vaults.has("*")||c.vaults.has(namespace)))});
+  attachRealtime(server,{root,turn,authenticate:(namespace,username,password)=>credentials.some(c=>compare("Basic "+Buffer.from(username+":"+password).toString("base64"),c.token)&&(c.vaults.has("*")||c.vaults.has(namespace)))});
   server.requestTimeout=300000;
   server.headersTimeout=15000;
   return server;
@@ -156,6 +210,6 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const port=Number(process.env.SYNC_PORT??8787),host=process.env.SYNC_HOST??"127.0.0.1";
   const accounts=process.env.SYNC_ACCOUNTS_FILE?JSON.parse(await readFile(process.env.SYNC_ACCOUNTS_FILE,"utf8")):undefined;
-  const server=createSyncServer({root:process.env.SYNC_ROOT,username:process.env.SYNC_USERNAME,password:process.env.SYNC_PASSWORD,accounts,maxFileMiB:Number(process.env.SYNC_MAX_FILE_MIB??128),enableGc:process.env.SYNC_ENABLE_GC==="1"});
+  const server=createSyncServer({root:process.env.SYNC_ROOT,username:process.env.SYNC_USERNAME,password:process.env.SYNC_PASSWORD,accounts,maxFileMiB:Number(process.env.SYNC_MAX_FILE_MIB??128),enableGc:process.env.SYNC_ENABLE_GC==="1",turn:process.env.SYNC_TURN_URLS?{urls:process.env.SYNC_TURN_URLS.split(",").map(x=>x.trim()),secret:process.env.SYNC_TURN_SECRET,ttl:Number(process.env.SYNC_TURN_TTL??86400)}:undefined});
   server.listen(port,host,()=>console.log("Compressed Sync listening on "+host+":"+port));
 }
