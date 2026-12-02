@@ -114,7 +114,7 @@ export function EditorChoice({ label, value, items, onChange, disabled = false, 
   return <>
     <button ref={anchor} id={choiceId} type="button" className={"compressed-choice " + className} data-toolbar-item
       role="combobox" aria-label={label} aria-expanded={open} aria-haspopup="listbox" disabled={disabled}
-      onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={e=>{e.preventDefault();e.stopPropagation();toggle();}} onKeyDown={keyDown}>
+      onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={toggle} onKeyDown={keyDown}>
       <span className="compressed-choice-label"><span className="compressed-choice-glyph" ref={glyph}>{currentLabel}<span ref={baseline} className="compressed-choice-baseline" aria-hidden="true"/></span></span>
       <EditorIcon name="chevron-down" />
     </button>
@@ -122,7 +122,7 @@ export function EditorChoice({ label, value, items, onChange, disabled = false, 
       <div ref={popup} role="listbox" aria-label={label} className="compressed-choice-menu" data-compressed-choice-anchor={choiceId} style={style}>
         {items.map((item, i) => <button key={item.value} type="button" role="option" aria-selected={item.value === value}
           data-highlighted={index === i} className="compressed-choice-option"
-          onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={e=>{e.preventDefault();e.stopPropagation();choose(item.value);}}>
+          onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => choose(item.value)}>
           <span>{item.label}</span>{item.value === value && <EditorIcon name="check" />}
         </button>)}
       </div>, doc.body)}

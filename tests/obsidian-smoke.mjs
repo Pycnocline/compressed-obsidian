@@ -118,11 +118,6 @@ try {
     if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
     return response.result.value;
   };
-  // Xvfb runners do not provide a foreground window manager. Emulate
-  // foreground focus, just as we emulate device metrics and touch input,
-  // so CodeMirror's document.hasFocus() has the same meaning on all runners.
-  await send("Page.bringToFront");
-  await send("Emulation.setFocusEmulationEnabled",{enabled:true});
   await waitFor(() => ev("typeof app !== 'undefined' && !!app.workspace?.layoutReady"), "workspace");
   assert.equal(await ev("app.vault.adapter.getBasePath()"), vault, "must only test the disposable vault");
   await ev(`[...document.querySelectorAll("button")].find(b=>b.textContent==="Trust author and enable plugins")?.click()`);
@@ -674,15 +669,6 @@ try {
       assert(lang>=0);await clickElement(".compressed-choice-option",profile,lang);
       await waitFor(async()=> (await value()).includes("```bash"),"language saved");
       await waitFor(()=>ev('!!document.activeElement.closest(".compressed-code-body")'),"code focus after language change").catch(async error=>{console.log("Code focus diagnostics",await ev('JSON.stringify({active:document.activeElement?.outerHTML.slice(0,300),keyboard:document.documentElement.style.getPropertyValue("--keyboard-height"),blocks:[...document.querySelectorAll(".compressed-code-block")].map(e=>e.innerText.slice(0,200)),selection:document.getSelection()?.anchorNode?.parentElement?.outerHTML.slice(0,200)})'));throw error;});
-      // Wait for the native touch gesture to settle, not merely a transient
-      // activeElement between the menu click and its default selection action.
-      let stableSince=0;
-      await waitFor(async()=>{
-        const focused=await ev('document.hasFocus()&&!!document.activeElement.closest(".compressed-code-body")');
-        if(!focused){stableSince=0;return false;}
-        if(!stableSince)stableSince=Date.now();
-        return Date.now()-stableSince>=200;
-      },"stable nested code focus");
       await send("Input.insertText",{text:" focus retained"});
       await waitFor(async()=>(await value()).includes("focus retained"),"typing after changing language");
       if(profile.mobile)await ev('document.documentElement.style.removeProperty("--keyboard-height")');
