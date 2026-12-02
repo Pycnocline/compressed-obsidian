@@ -7,6 +7,8 @@ import {SyncEngine,type Source,type Scope,type Mutation} from "../src/sync-engin
 import {SnapshotRepository,type LocalStorageAdapter} from "../src/sync-storage.ts";
 import {WebDavRepository,RemoteChanged,type Transport} from "../src/sync-remote.ts";
 import {validateEntries,planMoves,reconcile,readSyncConfig,sha256,textBytes,decodeText,INDEX_KEY,type Entry} from "../src/sync-model.ts";
+import {mergeNoteText} from "../src/sync-text.ts";
+import {findPluginRepo,pluginKey,profileIds,readPluginProfile,releaseManifest} from "../src/sync-plugin-model.ts";
 import {mergeWorkspaceIndex} from "../src/sync-index.ts";
 import {readIndex,emptyIndex,defaultQuery,defaultView} from "../src/workspace-model.ts";
 import {createSyncServer} from "../sync-server/server.mjs";
@@ -28,7 +30,7 @@ class FileAdapter implements LocalStorageAdapter{
 }
 class MemorySource implements Source{
   files=new Map<string,{bytes:ArrayBuffer;mtime:number;size:number;id?:string}>();
-  reads=0;scans=0;writes=0;clock=0;open=new Set<string>();
+  reads=0;scans=0;deltaScans=0;writes=0;clock=0;open=new Set<string>();
   set(path:string,value:string,sameTime=false){
     const bytes=textBytes(value),previous=this.files.get(path);
     this.files.set(path,{bytes,mtime:sameTime&&previous?previous.mtime:++this.clock,size:bytes.byteLength,id:previous?.id});
@@ -36,6 +38,7 @@ class MemorySource implements Source{
   text(path:string){const item=this.files.get(path);return item?decodeText(item.bytes):undefined;}
   async flush(){}
   async list(scope:Scope){this.scans++;return [...this.files].filter(([path])=>path.startsWith("vault/")||scope.config&&path.startsWith("config/")).map(([path,s])=>({path,mtime:s.mtime,size:s.size,id:s.id}));}
+  async listChanges(scope:Scope,paths:readonly string[]){this.deltaScans++;return paths.flatMap(path=>{const s=this.files.get(path);return s?[{path,mtime:s.mtime,size:s.size,id:s.id}]:[];});}
   async read(path:string){this.reads++;const f=this.files.get(path);if(!f)throw Error("missing");return {...f,bytes:f.bytes.slice(0)};}
   async move(old:Entry,target:Entry,data:ArrayBuffer){
     if(this.open.has(old.path)||this.files.has(target.path)||!this.files.has(old.path)||await sha256(this.files.get(old.path)!.bytes)!==old.hash)return false;
@@ -113,7 +116,13 @@ test("two devices use real encrypted HTTP storage, preserve conflicts and histor
   a.open.clear();assert.equal((await A.sync(ra,scope)).pulled,1);assert.equal(a.text("vault/note.md"),"second version");
   a.set("vault/note.md","edit from A");b.set("vault/note.md","edit from B");A.mark("vault/note.md");B.mark("vault/note.md");
   await A.sync(ra,scope);r=await B.sync(rb,scope);assert.equal(r.conflicts.length,1);assert.equal(b.text("vault/note.md"),"edit from B");
-  const c=r.conflicts[0];r=await B.sync(rb,scope,{path:c.path,local:c.local,remote:c.remote,keep:"remote"});
+  const c=r.conflicts[0];
+  const conflictVersions=await B.conflictVersions(rb,c);
+  assert.equal(conflictVersions.find(v=>v.side==="base")?.text,"second version");
+  assert.equal(conflictVersions.find(v=>v.side==="local")?.text,"edit from B");
+  assert.equal(conflictVersions.find(v=>v.side==="remote")?.text,"edit from A");
+  assert.equal(b.text("vault/note.md"),"edit from B");
+  r=await B.sync(rb,scope,{path:c.path,local:c.local,remote:c.remote,keep:"remote"});
   assert.equal(r.conflicts.length,0);assert.equal(b.text("vault/note.md"),"edit from A");
   assert((await sb.list()).some(s=>s.reason==="before-sync"));
   a.files.delete("vault/attachment.bin");A.mark("vault/attachment.bin");assert.equal((await A.sync(ra,scope)).pushed,1);
@@ -182,4 +191,80 @@ test("workspace index merges independent resource paths, membership, appearance 
   assert.match(mergeWorkspaceIndex(stringify(base),stringify(local),stringify(remote)).conflict!,/resources.stable.path/);
   remote.resources[0].path="old.md";remote.resources[0].deleted=true;
   assert.match(mergeWorkspaceIndex(stringify(base),stringify(local),stringify(remote)).conflict!,/deleted/);
+});
+
+test("three-way line merge preserves CRLF, independent edits, and refuses overlap or ambiguous YAML",()=>{
+  const base="first\r\nsecond\r\nthird\r\n";
+  assert.equal(mergeNoteText(base,"FIRST\r\nsecond\r\nthird\r\n","first\r\nsecond\r\nTHIRD\r\n"),"FIRST\r\nsecond\r\nTHIRD\r\n");
+  assert.equal(mergeNoteText(base,"FIRST\r\nsecond\r\nthird\r\n","OTHER\r\nsecond\r\nthird\r\n"),undefined);
+  assert.equal(mergeNoteText("a\nb\n","a\nlocal\nb\n","a\nremote\nb\n"),undefined);
+  assert.equal(mergeNoteText("---\na: 1\nb: 2\n---\ntext\n","---\na: 3\nb: 2\n---\ntext\n","---\na: 1\nb: 4\n---\ntext\n"),undefined);
+  assert.equal(mergeNoteText("a\nb\nc","A\nb\nc","a\nb\nC"),"A\nb\nC");
+  assert.equal(mergeNoteText("a\nb\nc\nd\n","a\nB\nc\nd\n","a\nb\nc\nD\n"),"a\nB\nc\nD\n");
+});
+test("profile metadata and official repository identifiers are strictly scoped",()=>{
+  assert.deepEqual(profileIds(["plugin-a","plugin-a","compressed-obsidian","../x","PluginB","valid_b"]),["plugin-a","valid_b"]);
+  assert.deepEqual(pluginKey("profiles/plugin-a/settings.json"),{id:"plugin-a",kind:"settings"});
+  for(const path of ["profiles/plugin-a/main.js","profiles/compressed-obsidian/metadata.json","profiles/../metadata.json","profiles/a/data.json"])assert.equal(pluginKey(path),undefined);
+  const profile={version:1,id:"plugin-a",pluginVersion:"1.2.3",enabled:true};
+  assert.deepEqual(readPluginProfile(JSON.stringify(profile),"plugin-a"),profile);
+  assert.throws(()=>readPluginProfile(JSON.stringify({...profile,pluginVersion:"../../x"}),"plugin-a"));
+  assert.equal(findPluginRepo([{id:"plugin-a",repo:"owner/plugin"}],"plugin-a"),"owner/plugin");
+  assert.equal(findPluginRepo([{id:"plugin-a",repo:"https://bad.example/owner/plugin"}],"plugin-a"),undefined);
+  assert.throws(()=>releaseManifest({id:"other",version:"1.2.3"},"plugin-a","1.2.3"));
+  assert.equal(releaseManifest({id:"plugin-a",version:"1.2.3",name:"A",description:"",author:"test",minAppVersion:"1.8.0"},"plugin-a","1.2.3").version,"1.2.3");
+});
+test("two independent accounts collaborate, cheap conditional polling, one-file delta, and safe text convergence",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"compressed-sync-live-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const server=createSyncServer({root:join(dir,"remote"),accounts:[{username:"alice",password:"alice-test",vaults:["shared"]},{username:"bob",password:"bob-test",vaults:["shared"]},{username:"other",password:"other-test",vaults:["private"]}]});
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));t.after(()=>new Promise<void>(r=>server.close(()=>r())));
+  const baseUrl="http://127.0.0.1:"+(server.address() as {port:number}).port+"/vault/";
+  const url=baseUrl+"shared/",phrase="test shared encryption passphrase";
+  const requests:{method:string;url:string;status:number;bytes:number}[]=[];
+  const tracked:Transport=async req=>{const r=await transport(req);requests.push({method:req.method,url:req.url,status:r.status,bytes:r.arrayBuffer.byteLength});return r;};
+  const remote=(user:string,password:string)=>new WebDavRepository(url,true,user,{password,passphrase:phrase},tracked);
+  const ra=remote("alice","alice-test"),rb=remote("bob","bob-test"),a=new MemorySource(),b=new MemorySource();
+  const A=new SyncEngine(a,new SnapshotRepository(new FileAdapter(dir),"a")),B=new SyncEngine(b,new SnapshotRepository(new FileAdapter(dir),"b"));
+  a.set("vault/note.md","first\nsecond\nthird\n");for(let i=0;i<250;i++)a.set("vault/fixture-"+i+".md","same fixture");
+  assert.equal((await A.sync(ra,scope)).pushed,251);assert.equal((await B.sync(rb,scope)).pulled,251);
+  requests.length=0;assert.equal(await rb.changed(),false);
+  assert.equal(requests.length,1);assert.equal(requests[0].method,"HEAD");assert.equal(requests[0].bytes,0);
+  const priorReads=a.reads,priorScans=a.scans;
+  a.set("vault/note.md","FIRST\nsecond\nthird\n");A.mark("vault/note.md");
+  b.set("vault/note.md","first\nsecond\nTHIRD\n");B.mark("vault/note.md");
+  assert.equal((await A.sync(ra,scope,undefined,false,true)).pushed,1);
+  assert.equal(a.scans,priorScans);assert.equal(a.deltaScans,1);assert.equal(a.reads,priorReads+1);
+  assert.equal(await rb.changed(),true);
+  const merged=await B.sync(rb,scope,undefined,false,true);
+  assert.equal(merged.merged,1);assert.equal(merged.conflicts.length,0);assert.equal(b.text("vault/note.md"),"FIRST\nsecond\nTHIRD\n");
+  assert.equal((await B.sync(rb,scope,undefined,false,true)).pushed,1);
+  assert.equal((await A.sync(ra,scope,undefined,false,true)).pulled,1);assert.equal(a.text("vault/note.md"),b.text("vault/note.md"));
+  const wrong=remote("other","other-test");await assert.rejects(wrong.head(),/HTTP 403/);
+  const rejected=await fetch(baseUrl+"private/head.json",{headers:{Authorization:"Basic "+Buffer.from("alice:alice-test").toString("base64")}});assert.equal(rejected.status,403);
+  // A no-op sync must not rewrite either large checkpoint.
+  const generation=(await A.inspect()).generation;
+  await A.sync(ra,scope,undefined,false,true);
+  const settled=(await A.inspect()).generation;
+  await A.sync(ra,scope,undefined,false,true);
+  assert.equal((await A.inspect()).generation,settled);assert(settled>=generation);
+});
+
+test("unchanged scheduled backups reuse their manifest and scheduled retention preserves manual and safety versions",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"compressed-scheduled-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const source=new MemorySource(),repo=new SnapshotRepository(new FileAdapter(dir),"store"),engine=new SyncEngine(source,repo);
+  source.set("vault/note.md","version one");
+  const manual=await engine.backup(scope,"manual"),safety=await engine.backup(scope,"before-restore");
+  const first=await engine.backup(scope,"scheduled",false,2);
+  const same=await engine.backup(scope,"scheduled",false,2);
+  assert.equal(first.id,same.id);
+  assert.equal((await repo.list()).length,3);
+  source.set("vault/note.md","version two");engine.mark("vault/note.md");
+  const second=await engine.backup(scope,"scheduled",false,2);
+  source.set("vault/note.md","version three");engine.mark("vault/note.md");
+  const third=await engine.backup(scope,"scheduled",false,2);
+  const kept=await repo.list();
+  assert.deepEqual(new Set(kept.map(s=>s.id)),new Set([manual.id,safety.id,second.id,third.id]));
+  for(const s of kept)await repo.verify(s);
+  assert.equal((await engine.restore(manual.id,"vault/note.md")).restored,1);
+  assert.equal(source.text("vault/note.md"),"version one");
 });

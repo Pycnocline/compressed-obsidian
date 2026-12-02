@@ -1,3 +1,4 @@
+import {pluginKey,profileIds} from "./sync-plugin-model.ts";
 /** Portable file identities, manifests and three-way reconciliation.
  * No Obsidian or network dependencies. Missing entries are deletions only
  * if a previously acknowledged common ancestor exists. */
@@ -9,13 +10,16 @@ export type Entry={path:string;hash:string;size:number;id?:string};
 export type Manifest={version:1;entries:Entry[]};
 export type Snapshot={version:1;id:string;created:number;reason:string;entries:Entry[]};
 export type Stamp={mtime:number;size:number;hash:string;id?:string};
-export type SyncConfig={autoBackup:boolean;backupMinutes:number;autoSync:boolean;syncMinutes:number;url:string;username:string;backupConfig:boolean;backupPlugins:boolean;syncConfig:boolean;allowHttp:boolean};
-export const syncDefaults:SyncConfig={autoBackup:false,backupMinutes:60,autoSync:false,syncMinutes:5,url:"",username:"",backupConfig:true,backupPlugins:false,syncConfig:false,allowHttp:false};
+export type SyncConfig={autoBackup:boolean;backupMinutes:number;backupKeep:number;autoSync:boolean;syncMinutes:number;liveSync:boolean;pollSeconds:number;mergeNotes:boolean;profilePlugins:string[];profileData:boolean;url:string;username:string;backupConfig:boolean;backupPlugins:boolean;syncConfig:boolean;allowHttp:boolean};
+export const syncDefaults:SyncConfig={autoBackup:false,backupMinutes:60,backupKeep:0,autoSync:false,syncMinutes:5,liveSync:false,pollSeconds:5,mergeNotes:true,profilePlugins:[],profileData:false,url:"",username:"",backupConfig:true,backupPlugins:false,syncConfig:false,allowHttp:false};
 export function readSyncConfig(raw:unknown):SyncConfig{
   const v=raw&&typeof raw==="object"?raw as Record<string,unknown>:{};
   const result={...syncDefaults};
-  for(const k of ["autoBackup","autoSync","backupConfig","backupPlugins","syncConfig","allowHttp"] as const)if(typeof v[k]==="boolean")result[k]=v[k] as boolean;
+  for(const k of ["autoBackup","autoSync","liveSync","mergeNotes","profileData","backupConfig","backupPlugins","syncConfig","allowHttp"] as const)if(typeof v[k]==="boolean")result[k]=v[k] as boolean;
   for(const k of ["backupMinutes","syncMinutes"] as const)if(typeof v[k]==="number"&&Number.isInteger(v[k])&&v[k]>=1&&v[k]<=1440)result[k]=v[k];
+  if(typeof v.backupKeep==="number"&&Number.isInteger(v.backupKeep)&&v.backupKeep>=0&&v.backupKeep<=10000)result.backupKeep=v.backupKeep;
+  if(typeof v.pollSeconds==="number"&&Number.isInteger(v.pollSeconds)&&v.pollSeconds>=2&&v.pollSeconds<=60)result.pollSeconds=v.pollSeconds;
+  result.profilePlugins=profileIds(v.profilePlugins);
   for(const k of ["url","username"] as const)if(typeof v[k]==="string")result[k]=v[k].trim();
   return result;
 }
@@ -34,7 +38,7 @@ export function allowedConfig(relative:string,plugins=false):boolean{
 export function validKey(path:string,plugins=false):boolean{
   if(!portablePath(path))return false;
   if(path.startsWith("vault/"))return !path.slice(6).split("/").some(s=>s.startsWith("."));
-  return path.startsWith("config/")&&allowedConfig(path.slice(7),plugins);
+  return !!pluginKey(path)||path.startsWith("config/")&&allowedConfig(path.slice(7),plugins);
 }
 export function validateEntries(value:unknown,plugins=false):Entry[]{
   if(!Array.isArray(value)||value.length>MAX_ENTRIES)throw Error("Invalid manifest entry count");

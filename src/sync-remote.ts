@@ -42,6 +42,7 @@ export class WebDavRepository {
   private cipher?:Cipher;
   private salt?:string;
   private checked=false;
+  private cachedHead?:RemoteState;
   constructor(url:string,allowHttp:boolean,private username:string,private credentials:Credentials,private transport:Transport){
     this.url=normalizeRemoteUrl(url,allowHttp);
   }
@@ -72,9 +73,21 @@ export class WebDavRepository {
     if(this.cipher&&this.salt===salt)return this.cipher;
     this.cipher=await Cipher.derive(this.credentials.passphrase,salt);this.salt=salt;return this.cipher;
   }
+  async changed():Promise<boolean>{
+    const previous=this.cachedHead?.etag;
+    if(!previous)return true;
+    const r=await this.request("head.json","HEAD",undefined,{"If-None-Match":previous});
+    if(r.status===304)return false;
+    if(r.status===200)return this.etag(r)!==previous;
+    if(r.status===404)return true;
+    if(r.status===405||r.status===501){const h=await this.head();return h.etag!==previous;}
+    this.expect(r,[200],"Check remote version");return true;
+  }
   async head():Promise<RemoteState>{
-    const r=await this.request("head.json","GET");
-    if(r.status===404){const salt=hex(bytes(random(16)));await this.cryptoFor(salt);return {salt,entries:[]};}
+    const cached=this.cachedHead;
+    const r=await this.request("head.json","GET",undefined,cached?.etag?{"If-None-Match":cached.etag}:{});
+    if(r.status===304&&cached)return {...cached,entries:cached.entries.map(e=>({...e}))};
+    if(r.status===404){this.cachedHead=undefined;const salt=hex(bytes(random(16)));await this.cryptoFor(salt);return {salt,entries:[]};}
     this.expect(r,[200],"Read remote manifest");
     if(r.arrayBuffer.byteLength>MAX_MANIFEST_BYTES*2)throw Error("Remote manifest too large");
     const envelope=JSON.parse(decodeText(r.arrayBuffer)) as Head;
@@ -82,7 +95,8 @@ export class WebDavRepository {
     const cipher=await this.cryptoFor(envelope.salt),plain=decodeText(await cipher.open(from64(envelope.data),"manifest:v1:"+envelope.salt));
     const m=readManifest(plain),history=JSON.parse(plain).previous;
     if(history!==undefined&&!isHash(history))throw Error("Invalid history identifier");
-    return {salt:envelope.salt,etag:this.etag(r),entries:m.entries,history,created:Number(JSON.parse(plain).created)||0,raw:r.arrayBuffer};
+    const state={salt:envelope.salt,etag:this.etag(r),entries:m.entries,history,created:Number(JSON.parse(plain).created)||0,raw:r.arrayBuffer};
+    this.cachedHead=state;return {...state,entries:state.entries.map(e=>({...e}))};
   }
   async putBlob(entry:Entry,data:ArrayBuffer,salt:string){
     if(data.byteLength!==entry.size||await sha256(data)!==entry.hash)throw Error("Local blob verification failed: "+entry.path);
@@ -111,6 +125,9 @@ export class WebDavRepository {
     const r=await this.request("head.json","PUT",body,previous.etag?{"If-Match":previous.etag}:{"If-None-Match":"*"});
     if(r.status===412)throw new RemoteChanged();
     this.expect(r,[200,201,204],"Commit encrypted manifest");
+    // The response ETag is optional on PUT. Never infer an ETag from bytes.
+    const tag=Object.entries(r.headers).find(([k])=>k.toLowerCase()==="etag")?.[1];
+    this.cachedHead=tag&&/^"[^"]+"$/.test(tag)?{salt:previous.salt,etag:tag,entries:entries.map(e=>({...e})),history,created:Date.now(),raw:body}:undefined;
   }
   async history(id:string,salt:string):Promise<RemoteState>{
     if(!isHash(id))throw Error("Invalid history identifier");

@@ -1905,9 +1905,11 @@ try {
     await waitFor(()=>ev(`!${c}.busy`),"history read");
     assert(await ev('document.querySelector(".compressed-sync-panel").textContent.includes("WebDAV")'));
     assert(await ev('document.querySelectorAll(".compressed-sync-panel input[type=password]").length===2'));
+    await waitFor(()=>ev('(()=>{const e=document.querySelector(".compressed-sync-panel");if(!e)return false;const r=e.getBoundingClientRect();return r.width>100&&r.left>=-1&&r.right<=innerWidth+1})()'),"sync surface stable");
     const bounds=await ev(`(()=>{const e=document.querySelector(".compressed-sync-panel"),r=e.getBoundingClientRect();return {w:e.clientWidth,scroll:e.scrollWidth,left:r.left,right:r.right}})()`);
     assert(bounds.scroll<=bounds.w+2&&bounds.left>=-1&&bounds.right<=await ev("innerWidth")+1,JSON.stringify(bounds));
-    await ev('document.querySelector(".compressed-sync-panel").closest(".modal").querySelector(".modal-close-button,.modal-header-button")?.click()');
+    assert(await ev('!!document.querySelector(".compressed-sync-panel").closest(".cw-action-page")'));
+    await ev('(()=>{const e=document.querySelector(".compressed-sync-panel");(e.closest(".cw-in-drawer")?.querySelector(".cw-action-back")||e.closest(".modal")?.querySelector(".modal-close-button,.modal-header-button"))?.click()})()');
     await waitFor(()=>ev('!document.querySelector(".compressed-sync-panel")'),"sync panel closed");
     // Reload the plugin and prove even a populated cache is not read until
     // an explicit job. Enable automatic scheduling, then disable within grace.

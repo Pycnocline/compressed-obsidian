@@ -6,10 +6,12 @@ services:
     ports:
       - "${SYNC_BIND:-127.0.0.1}:8787:8787"
     environment:
-      SYNC_USERNAME: "${SYNC_USERNAME:?Set SYNC_USERNAME}"
-      SYNC_PASSWORD: "${SYNC_PASSWORD:?Set SYNC_PASSWORD}"
+      SYNC_USERNAME: "${SYNC_USERNAME:-}"
+      SYNC_PASSWORD: "${SYNC_PASSWORD:-}"
+      SYNC_ACCOUNTS_FILE: "${SYNC_ACCOUNTS_FILE:-}"
     volumes:
       - sync-data:/data
+      - "${SYNC_CONFIG_DIR:-./config}:/config:ro"
     cap_drop:
       - ALL
     security_opt:

@@ -2,35 +2,49 @@ import {entriesByPath,INDEX_KEY,MAX_FILE_BYTES,MAX_ENTRIES,planMoves,reconcile,s
 import {emptyCheckpoint,SnapshotRepository,type Checkpoint,type Baseline} from "./sync-storage.ts";
 import {readIndex} from "./workspace-model.ts";
 import {mergeWorkspaceIndex} from "./sync-index.ts";
+import {pluginKey} from "./sync-plugin-model.ts";
+import {mergeNoteText} from "./sync-text.ts";
 import {WebDavRepository} from "./sync-remote.ts";
-export type Scope={config:boolean;plugins:boolean};
+export type Scope={config:boolean;plugins:boolean;profiles?:string[];profileData?:boolean};
 export type FileStamp={path:string;mtime:number;size:number;id?:string};
 export type Mutation={path:string;expected?:Entry;target?:Entry;data?:ArrayBuffer;indexBase?:ArrayBuffer;mergeIndex?:boolean};
 export interface Source {
   /** Metadata only for ordinary vault files; enumeration of hidden config
    * is separate and strictly opt-in. No file contents are read here. */
   list(scope:Scope):Promise<FileStamp[]>;
+  listChanges?(scope:Scope,paths:readonly string[]):Promise<FileStamp[]>;
   read(path:string):Promise<{bytes:ArrayBuffer;mtime:number;size:number}>;
   move?(old:Entry,target:Entry,data:ArrayBuffer):Promise<boolean>;
   apply(mutation:Mutation):Promise<boolean>; // false: defer (open or changed)
   flush():Promise<void>;
 }
 export type Progress=(message:string,done?:number,total?:number)=>void;
-export type SyncReport={pushed:number;pulled:number;conflicts:Change[];deferred:string[];errors:string[]};
+export type SyncReport={pushed:number;pulled:number;conflicts:Change[];deferred:string[];errors:string[];merged:number;followup:boolean};
 export type Resolution={path:string;local?:Entry;remote?:Entry;keep:"local"|"remote"};
-export const included=(key:string,scope:Scope)=>key.startsWith("vault/")?validKey(key):scope.config&&key.startsWith("config/")&&allowedConfig(key.slice(7),scope.plugins);
+export const included=(key:string,scope:Scope)=>{
+  const profile=pluginKey(key);
+  if(profile)return !!scope.profiles?.includes(profile.id)&&(profile.kind==="metadata"||!!scope.profileData);
+  return key.startsWith("vault/")?validKey(key):scope.config&&key.startsWith("config/")&&allowedConfig(key.slice(7),scope.plugins);
+};
+const applyOrder=(path:string)=>path===INDEX_KEY?3:pluginKey(path)?.kind==="settings"?1:pluginKey(path)?.kind==="metadata"?2:0;
 const pause=()=>new Promise<void>(r=>setTimeout(r,0));
+const sameStamp=(a:Stamp|undefined,b:Stamp)=>!!a&&a.hash===b.hash&&a.size===b.size&&a.mtime===b.mtime&&a.id===b.id;
+const sameEntries=(a:readonly Entry[],b:readonly Entry[])=>a.length===b.length&&a.every((e,i)=>e.path===b[i]?.path&&sameEntry(e,b[i])&&e.id===b[i]?.id);
 export class SyncEngine {
   private state?:Checkpoint;
   private loading?:Promise<Checkpoint>;
+  private checkpointDirty=false;
   private running=false;
   private dirty=new Map<string,number>();
   private revision=0;
   private invalidated=false;
   private renames=new Map<string,string>();
+  private lastFullScan=0;
+  private scannedScope="";
   constructor(readonly source:Source,readonly storage:SnapshotRepository,readonly progress:Progress=()=>{},readonly check:()=>void=()=>{}){}
   get busy(){return this.running;}
   get lastSync(){return this.state?.lastSync??0;}
+  get pendingChanges(){return this.dirty.size>0||this.invalidated;}
   get lastBackup(){return this.state?.lastBackup??0;}
   mark(path:string){if(validKey(path,true))this.dirty.set(path,++this.revision);}
   rename(from:string,to:string){
@@ -48,17 +62,29 @@ export class SyncEngine {
   private async run<T>(task:()=>Promise<T>,needCheckpoint=true){
     if(this.running)throw Error("A sync or backup job is already running");
     this.running=true;
-    try{this.check();if(needCheckpoint)await this.inspect();return await task();}
+    try{this.check();if(needCheckpoint){await this.inspect();if(this.checkpointDirty)await this.save();}return await task();}
     finally{this.running=false;}
   }
-  private async save(){this.state=await this.storage.save(this.state??emptyCheckpoint());}
-  private async capture(scope:Scope,force=false):Promise<Entry[]>{
+  private async save(){this.checkpointDirty=true;this.state=await this.storage.save(this.state??emptyCheckpoint());this.checkpointDirty=false;}
+  private async capture(scope:Scope,force=false,incremental=false):Promise<Entry[]>{
     await this.source.flush();this.check();
     this.progress("Scanning file metadata",0,0);
-    const listed=await this.source.list(scope);
+    const state=this.state!,cache=new Map(state.cache),next=new Map(cache);
+    const dirtyBefore=new Map(this.dirty),movesBefore=new Map(this.renames),startRevision=this.revision;
+    const scopeKey=JSON.stringify(scope);
+    // Trust native events only within a live process and after a complete
+    // enumeration. Reconcile external changes every ten minutes or on demand.
+    const fast=incremental&&!force&&!this.invalidated&&this.scannedScope===scopeKey&&Date.now()-this.lastFullScan<600000&&!!this.source.listChanges;
+    const paths=[...dirtyBefore.keys()].filter(k=>included(k,scope));
+    const listed=fast?await this.source.listChanges!(scope,paths):await this.source.list(scope);
     if(listed.length>MAX_ENTRIES)throw Error("Too many files for this repository");
-    const state=this.state!,cache=new Map(state.cache),next=new Map(cache),entries:Entry[]=[];
-    const dirtyBefore=new Map(this.dirty),movesBefore=new Map(this.renames),startRevision=this.revision,full=force||this.invalidated;
+    const entries:Entry[]=[];
+    if(fast){
+      const touched=new Set(paths);
+      for(const [key,stamp] of cache)if(included(key,scope)&&key.startsWith("vault/")&&!touched.has(key))entries.push({path:key,hash:stamp.hash,size:stamp.size,...(stamp.id?{id:stamp.id}:{})});
+      for(const key of paths)next.delete(key);
+      for(const key of next.keys())if(!key.startsWith("vault/")&&included(key,scope))next.delete(key);
+    }
     const verified=new Set<string>();
     const seen=new Set<string>();let hashed=0;
     for(let i=0;i<listed.length;i++){
@@ -70,7 +96,7 @@ export class SyncEngine {
       const id=(origin?cache.get(origin)?.id:undefined)??old?.id??file.id;
       // Fast path: compare metadata and the event journal; do NOT stat or
       // hash the cached object's contents again on every startup/job.
-      if(!full&&!dirtyBefore.has(file.path)&&!this.dirty.has(file.path)&&old&&old.mtime===file.mtime&&old.size===file.size)stamp=old;
+      if(!force&&!dirtyBefore.has(file.path)&&!this.dirty.has(file.path)&&old&&old.mtime===file.mtime&&old.size===file.size)stamp=old;
       else{
         const data=await this.source.read(file.path);this.check();
         if(data.size!==data.bytes.byteLength||data.size>MAX_FILE_BYTES)throw Error("File changed or exceeds size limit: "+file.path);
@@ -90,20 +116,31 @@ export class SyncEngine {
       if(i%64===0){this.progress("Scanning files ("+hashed+" hashed)",i,listed.length);await pause();}
     }
     const validated=validateEntries(entries,scope.plugins);
-    for(const path of next.keys())if(included(path,scope)&&!seen.has(path))next.delete(path);
+    if(!fast){for(const path of next.keys())if(included(path,scope)&&!seen.has(path))next.delete(path);this.lastFullScan=Date.now();this.scannedScope=scopeKey;}
     // Only clear journal entries that existed before the scan. Changes
     // arriving while the snapshot was captured must be checked next time.
     for(const [path,version] of dirtyBefore)if(included(path,scope)&&this.dirty.get(path)===version)this.dirty.delete(path);
     for(const [to,from] of movesBefore)if(this.renames.get(to)===from&&this.dirty.get(to)===undefined)this.renames.delete(to);
     if(this.revision===startRevision)this.invalidated=false;
-    this.state={...state,cache:[...next]};await this.save();
+    if(next.size!==cache.size||[...next].some(([key,stamp])=>!sameStamp(cache.get(key),stamp))){
+      this.state={...state,cache:[...next]};try{await this.save();}catch(error){this.invalidated=true;throw error;}
+    }
     this.progress("Scan complete ("+hashed+" files hashed)",listed.length,listed.length);
     return validated;
   }
-  async backup(scope:Scope,reason="manual",force=false){return this.run(async()=>{
+  async backup(scope:Scope,reason="manual",force=false,keep=0){return this.run(async()=>{
     const entries=await this.capture(scope,force);this.check();
-    const snapshot=await this.storage.snapshot(entries,reason);
-    this.state={...this.state!,lastBackup:snapshot.created};await this.save();
+    let snapshot:Snapshot|undefined;
+    const previous=this.state!.scheduledId;
+    if(reason==="scheduled"&&previous){
+      // An unchanged scheduled check must not create thousands of identical
+      // manifests. If the previous version was pruned, write a fresh one.
+      try{const old=await this.storage.read(previous);if(old.reason==="scheduled"&&sameEntries(old.entries,entries))snapshot=old;}catch{/* new version */}
+    }
+    const fresh=!snapshot;
+    snapshot??=await this.storage.snapshot(entries,reason);
+    this.state={...this.state!,lastBackup:Date.now(),...(reason==="scheduled"?{scheduledId:snapshot.id}:{})};await this.save();
+    if(reason==="scheduled"&&fresh&&keep>0){this.check();await this.storage.prune(keep,this.state!,"scheduled");}
     return snapshot;
   });}
   async list(){return this.run(()=>this.storage.summaries(),false);}
@@ -144,7 +181,7 @@ export class SyncEngine {
   async restore(id:string,path?:string){return this.run(async()=>{
     const snapshot=await this.storage.read(id),targets=path?snapshot.entries.filter(e=>e.path===path):snapshot.entries;
     if(!targets.length)throw Error("No matching file in backup");
-    const scope={config:targets.some(e=>e.path.startsWith("config/")),plugins:targets.some(e=>e.path.startsWith("config/")&&!allowedConfig(e.path.slice(7)))};
+    const scope={config:targets.some(e=>e.path.startsWith("config/")),plugins:targets.some(e=>e.path.startsWith("config/")&&!allowedConfig(e.path.slice(7))),profiles:[...new Set(targets.flatMap(e=>{const p=pluginKey(e.path);return p?[p.id]:[]}))],profileData:targets.some(e=>pluginKey(e.path)?.kind==="settings")};
     const current=await this.capture(scope),map=entriesByPath(current);
     // Verify the entire selected restore before modifying any live file.
     await this.storage.verify({...snapshot,entries:targets},(n,t)=>{this.check();this.progress("Verifying restore",n,t);});
@@ -183,7 +220,7 @@ export class SyncEngine {
     }
     if(planned.length)await this.storage.snapshot(current,"before-restore");
     const deferred:string[]=[],errors:string[]=[];let restored=0;
-    for(const plan of [...planned].sort((a,b)=>Number(b.move)-Number(a.move)||Number(a.target.path===INDEX_KEY)-Number(b.target.path===INDEX_KEY))){
+    for(const plan of [...planned].sort((a,b)=>Number(b.move)-Number(a.move)||applyOrder(a.target.path)-applyOrder(b.target.path))){
       const {target,old,source,move}=plan;this.check();
       if(!path&&(deferred.length||errors.length)&&(move||target.path===INDEX_KEY||planned.some(x=>x.move))){deferred.push(target.path);continue;}
       try{
@@ -195,8 +232,8 @@ export class SyncEngine {
     }
     return {restored,unchanged:targets.length-planned.length,deferred,errors};
   });}
-  async sync(remote:WebDavRepository,scope:Scope,resolution?:Resolution,force=false):Promise<SyncReport>{return this.run(async()=>{
-    const local=await this.capture({...scope,plugins:false},force),state=this.state!;
+  async sync(remote:WebDavRepository,scope:Scope,resolution?:Resolution,force=false,incremental=false,mergeNotes=true):Promise<SyncReport>{return this.run(async()=>{
+    const local=await this.capture({...scope,plugins:false},force,incremental),state=this.state!;
     const localIndex=local.find(e=>e.path===INDEX_KEY);
     if(localIndex)readIndex(new TextDecoder("utf-8",{fatal:true}).decode(await this.storage.get(localIndex)));
     await remote.check();this.check();
@@ -230,15 +267,39 @@ export class SyncEngine {
       if(c.related)throw Error("Rename conflict requires resolving the original paths together.");
       c.action=resolution.keep==="local"?"push":"pull";
     }
-    const report:SyncReport={pushed:0,pulled:0,conflicts:[],deferred:[],errors:[]};
+    const mergedNotes=new Map<string,{entry:Entry;data:ArrayBuffer}>();
+    if(!resolution&&mergeNotes&&!actions.some(c=>c.related)){
+      for(const c of actions){
+        if(c.action!=="conflict"||!c.base||!c.local||!c.remote||!/^vault\/.*\.md$/i.test(c.path)||Math.max(c.base.size,c.local.size,c.remote.size)>1024*1024)continue;
+        this.check();
+        try{
+          const ancestor=await this.storage.get(c.base),local=await this.storage.get(c.local),remoteData=await remote.getBlob(c.remote,head.salt);
+          const decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
+          const merged=mergeNoteText(decoder.decode(ancestor),decoder.decode(local),decoder.decode(remoteData));
+          if(merged===undefined)continue;
+          const data=new TextEncoder().encode(merged).buffer as ArrayBuffer,entry={...c.local,hash:await sha256(data),size:data.byteLength};
+          await this.storage.put(c.remote.hash,remoteData);await this.storage.put(entry.hash,data);
+          mergedNotes.set(c.path,{entry,data});c.action="pull";
+        }catch(error){c.reason=String(error);}
+      }
+    }
+    const report:SyncReport={pushed:0,pulled:0,conflicts:[],deferred:[],errors:[],merged:0,followup:false};
     for(const c of actions){
       // Deletion of the virtual-workspace index cannot be propagated
       // automatically: it would invalidate the live organization model.
-      if(c.path===INDEX_KEY&&((c.action==="push"&&!c.local)||(c.action==="pull"&&!c.remote)))c.action="conflict";
+      if((c.path===INDEX_KEY||pluginKey(c.path)?.kind==="metadata")&&((c.action==="push"&&!c.local)||(c.action==="pull"&&!c.remote)))c.action="conflict";
       if(c.action==="conflict")report.conflicts.push(c);
       else if(c.action==="push"){if(c.local)target.set(c.path,c.local);else target.delete(c.path);}
     }
     if(report.conflicts.some(c=>c.related))return report;
+    const hasRemoteMove=moves.some(m=>m.direction==="pull");
+    if(hasRemoteMove){
+      for(const c of actions.filter(c=>c.action==="push")){
+        c.action="equal"; // postpone without acknowledging the stale bytes
+        if(c.remote)target.set(c.path,c.remote);else target.delete(c.path);
+        c.reason="postponed-for-rename";report.followup=true;
+      }
+    }
     const finalEntries=validateEntries([...target.values()]);
     // Check the resulting local namespace too, including unmodified local
     // paths. Reject case/folder collisions before any upload or write.
@@ -246,9 +307,9 @@ export class SyncEngine {
     for(const c of actions)if(c.action==="pull"){if(c.remote)resulting.set(c.path,c.remote);else resulting.delete(c.path);}
     validateEntries([...resulting.values()]);
     const pushes=actions.filter(c=>c.action==="push"),pulls=actions.filter(c=>c.action==="pull");
-    let uploaded=0;
+    let uploaded=0;const sent=new Set<string>();
     for(const c of pushes){
-      this.check();if(c.local)await remote.putBlob(c.local,await this.storage.get(c.local),head.salt);
+      this.check();if(c.local&&!sent.has(c.local.hash)){await remote.putBlob(c.local,await this.storage.get(c.local),head.salt);sent.add(c.local.hash);}
       this.progress("Uploading changes",++uploaded,pushes.length);
     }
     this.check();
@@ -262,12 +323,15 @@ export class SyncEngine {
         if(entry.id)cache.set(path,stamp?.hash===entry.hash?{...stamp,id:entry.id}:{mtime:-1,size:entry.size,hash:entry.hash,id:entry.id});
       }else {base.delete(path);cache.delete(path);}
     };
-    for(const c of actions)if(c.action==="equal"||c.action==="push")acknowledge(c.path,c.action==="equal"?c.remote??c.local:c.local);
+    for(const c of actions)if((c.action==="equal"||c.action==="push")&&c.reason!=="postponed-for-rename")acknowledge(c.path,c.action==="equal"?c.remote??c.local:c.local);
     const persistBase=async()=>{
       const b:Baseline={url:remote.url,salt:head.salt,entries:validateEntries([...base.values()])};
       const others=this.state!.baselines.filter(x=>x.url!==remote.url);
       if(others.length>=16)throw Error("Too many remote repositories configured");
-      this.state={...this.state!,cache:[...cache],baselines:[...others,b]};await this.save();
+      const previous=this.state!.baselines.find(x=>x.url===remote.url),previousCache=new Map(this.state!.cache);
+      if(!previous||previous.salt!==b.salt||!sameEntries(previous.entries,b.entries)||cache.size!==previousCache.size||[...cache].some(([k,v])=>!sameStamp(previousCache.get(k),v))){
+        this.state={...this.state!,cache:[...cache],baselines:[...others,b]};await this.save();
+      }
     };
     // Persist the remote commit acknowledgement before receiving files.
     // A crash can cause a redundant pull, never an unacknowledged deletion.
@@ -282,30 +346,54 @@ export class SyncEngine {
         const data=await remote.getBlob(next.remote!,head.salt);await this.storage.put(next.remote!.hash,data);
         this.check();
         if(await this.source.move(old.local!,next.remote!,data)){
-          acknowledge(old.path);acknowledge(next.path,next.remote);this.mark(old.path);this.mark(next.path);report.pulled+=2;
+          acknowledge(old.path);acknowledge(next.path,next.remote);this.mark(old.path);this.mark(next.path);report.pulled+=2;await persistBase();
         }else report.deferred.push(old.path,next.path);
       }catch(e){report.errors.push(old.path+" → "+next.path+": "+String(e));}
       this.progress("Receiving changes",report.pulled+report.deferred.length+report.errors.length,pulls.length);
     }
-    for(const c of [...pulls].sort((a,b)=>Number(a.path===INDEX_KEY)-Number(b.path===INDEX_KEY))){
+    for(const c of [...pulls].sort((a,b)=>applyOrder(a.path)-applyOrder(b.path))){
       if(handled.has(c.path))continue;
+      const profile=pluginKey(c.path);
+      if(profile?.kind==="metadata"){
+        const settings="profiles/"+profile.id+"/settings.json";
+        if(report.deferred.includes(settings)||report.errors.some(e=>e.startsWith(settings+":"))||report.conflicts.some(x=>x.path===settings)){report.deferred.push(c.path);continue;}
+      }
       if(moves.some(m=>m.direction==="pull")&&(report.deferred.length||report.errors.length)){report.deferred.push(c.path);continue;}
-      if(c.path===INDEX_KEY&&(report.deferred.length||report.errors.length||report.conflicts.some(x=>x.path!==INDEX_KEY))){report.deferred.push(c.path);continue;}
+      if(c.path===INDEX_KEY&&(report.deferred.some(x=>x.startsWith("vault/"))||report.errors.some(x=>x.startsWith("vault/"))||report.conflicts.some(x=>x.path!==INDEX_KEY&&x.path.startsWith("vault/")))){report.deferred.push(c.path);continue;}
       this.check();
       try{
-        const data=c.remote?await remote.getBlob(c.remote,head.salt):undefined;
-        if(c.remote&&data)await this.storage.put(c.remote.hash,data);
+        const merged=mergedNotes.get(c.path);
+        const data=merged?.data??(c.remote?await remote.getBlob(c.remote,head.salt):undefined);
+        if(c.remote&&data&&!merged)await this.storage.put(c.remote.hash,data);
         this.check();
         const mergeIndex=c.path===INDEX_KEY&&resolution?.path!==INDEX_KEY;
         const indexBase=mergeIndex?(mergeIndexBase??(c.local?await this.storage.get(c.local):undefined)):undefined;
-        if(await this.source.apply({path:c.path,expected:c.local,target:c.remote,data,mergeIndex,indexBase})){
-          acknowledge(c.path,c.remote);this.mark(c.path);report.pulled++;
+        if(await this.source.apply({path:c.path,expected:c.local,target:merged?.entry??c.remote,data,mergeIndex,indexBase})){
+          acknowledge(c.path,c.remote);this.mark(c.path);report.pulled++;if(merged)report.merged++;if(mergeIndex||merged)report.followup=true;if(report.pulled%16===0)await persistBase();
         }else report.deferred.push(c.path);
       }catch(e){report.errors.push(c.path+": "+String(e));}
       this.progress("Receiving changes",report.pulled+report.deferred.length+report.errors.length,pulls.length);
     }
-    await persistBase();this.state={...this.state!,lastSync:Date.now()};await this.save();
+    await persistBase();
+    const now=Date.now(),previous=this.state!.lastSync;
+    this.state={...this.state!,lastSync:now};
+    if(report.pushed||report.pulled||now-previous>=300000||!previous)await this.save();
     return report;
+  });}
+  async conflictVersions(remote:WebDavRepository,change:Change){return this.run(async()=>{
+    const head=await remote.head(),baseline=this.state!.baselines.find(b=>b.url===remote.url);
+    if(baseline&&head.salt!==baseline.salt)throw Error("Remote repository changed");
+    const versions:{side:"base"|"local"|"remote";entry?:Entry;text?:string;truncated?:boolean}[]=[];
+    for(const side of ["base","local","remote"] as const){
+      this.check();const entry=change[side];if(!entry){versions.push({side});continue;}
+      const textual=/\.(md|txt|json|base|canvas|css|link|csv|xml|ya?ml|html?)$/i.test(entry.path);
+      if(!textual||entry.size>256*1024){versions.push({side,entry});continue;}
+      const data=side==="remote"?await remote.getBlob(entry,head.salt):await this.storage.get(entry);
+      let text:string|undefined;
+      try{text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(data);if(text.includes("\0"))text=undefined;}catch{}
+      versions.push({side,entry,text:text?.slice(0,24000),truncated:text!==undefined&&text.length>24000});
+    }
+    return versions;
   });}
   async remoteHistory(remote:WebDavRepository){return this.run(async()=>{
     const head=await remote.head();if(!head.etag)return [];

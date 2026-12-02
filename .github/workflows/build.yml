@@ -36,6 +36,8 @@ jobs:
           echo "OBSIDIAN_TEST_EXECUTABLE=$RUNNER_TEMP/obsidian-${OBSIDIAN_VERSION}/obsidian" >> "$GITHUB_ENV"
       - name: Test desktop, tablet and phone layouts in Obsidian
         run: npm run test:host
+      - name: Test two independent Obsidian sync clients
+        run: npm run test:sync-host
       - uses: actions/upload-artifact@v4
         with:
           name: compressed-obsidian

@@ -1,14 +1,19 @@
-import {TFile,TFolder,type App} from "obsidian";
+import {TFile,TFolder,MarkdownView,type App} from "obsidian";
 import {allowedConfig,decodeText,INDEX_KEY,MAX_FILE_BYTES,MAX_ENTRIES,portablePath,sha256,validKey} from "./sync-model";
 import {type Source,type Scope,type FileStamp,type Mutation} from "./sync-engine";
 import type {Entry} from "./sync-model";
 import {readIndex} from "./workspace-model";
 import {mergeWorkspaceIndex} from "./sync-index";
+import {PluginProfiles} from "./sync-plugins";
+import {pluginKey} from "./sync-plugin-model";
 import type {WorkspaceStore} from "./workspace-store";
 const yieldNow=()=>new Promise<void>(r=>setTimeout(r,0));
 /** Native vault events and writes, not filesystem Node APIs: works on mobile. */
 export class ObsidianSyncSource implements Source{
-  constructor(readonly app:App,private workspace:()=>WorkspaceStore|undefined,private check:()=>void){}
+  readonly profiles:PluginProfiles;
+  constructor(readonly app:App,private workspace:()=>WorkspaceStore|undefined,private check:()=>void,approval:()=>{ids:string[];data:boolean}=()=>({ids:[],data:false})){
+    this.profiles=new PluginProfiles(app,approval,check);
+  }
   private get adapter(){return this.app.vault.adapter;}
   physical(key:string){
     if(!validKey(key,true))throw Error("Invalid vault path: "+key);
@@ -16,9 +21,19 @@ export class ObsidianSyncSource implements Source{
     if(key.startsWith("vault/")&&(physical===this.app.vault.configDir||physical.startsWith(this.app.vault.configDir+"/")))throw Error("Cannot write vault data inside configuration directory");
     return physical;
   }
-  async flush(){await this.workspace()?.flush();}
-  async list(scope:Scope){
-    const out:FileStamp[]=[],files=this.app.vault.getFiles();
+  async flush(){
+    const views:MarkdownView[]=[];
+    for(const leaf of this.app.workspace.getLeavesOfType("markdown"))if(leaf.view instanceof MarkdownView&&leaf.view.file&&leaf.view.getMode()==="source")views.push(leaf.view);
+    for(const view of views){this.check();await view.save();}
+    await this.workspace()?.flush();
+  }
+  async listChanges(scope:Scope,paths:readonly string[]){
+    const files=paths.filter(k=>k.startsWith("vault/")).map(k=>this.app.vault.getFileByPath(k.slice(6))).filter((f):f is TFile=>!!f);
+    return this.enumerate(scope,files);
+  }
+  async list(scope:Scope){return this.enumerate(scope,this.app.vault.getFiles());}
+  private async enumerate(scope:Scope,files:TFile[]){
+    const out:FileStamp[]=[];
     // Reuse the host's in-memory file metadata. No stat/read on unchanged
     // ordinary files, and yield regularly even with a very large vault.
     for(let i=0;i<files.length;i++){
@@ -57,9 +72,11 @@ export class ObsidianSyncSource implements Source{
         }
       }
     }
+    if(scope.profiles?.length)out.push(...await this.profiles.list(scope));
     return out;
   }
   async read(key:string){
+    if(pluginKey(key))return this.profiles.read(key);
     const path=this.physical(key);
     for(let attempt=0;attempt<3;attempt++){
       this.check();const before=await this.adapter.stat(path);
@@ -112,6 +129,7 @@ export class ObsidianSyncSource implements Source{
     return true;
   }
   async apply(change:Mutation){
+    if(pluginKey(change.path))return this.profiles.apply(change);
     const {path:key,expected,target,data}=change,path=this.physical(key),config=key.startsWith("config/"),vault=this.app.vault;
     if(target&&(!data||target.path!==key||target.size!==data.byteLength||await sha256(data)!==target.hash))throw Error("Incoming file verification failed");
     if(!target&&key===INDEX_KEY)throw Error("Cannot delete the workspace index by sync");

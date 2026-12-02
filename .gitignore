@@ -5,3 +5,4 @@ dist/
 .env
 sync-server/.env
 sync-server/data/
+sync-server/config/

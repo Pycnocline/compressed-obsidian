@@ -30,7 +30,7 @@ export default class CompressedObsidian extends Plugin {
     this.syncController=this.addChild(new SyncController(this,this.app,this.editorSettings.sync,()=>this.workspaceController?.store));
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors));
-    this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings),()=>void this.openSync()));
+    this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings),()=>void this.openSync(true)));
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("layout-change", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("active-leaf-change", this.refreshEditors));
@@ -103,7 +103,8 @@ export default class CompressedObsidian extends Plugin {
     for (const editor of this.editors) editor.schedule();
   };
 
-  private async openSync(){
+  private async openSync(fromSettings=false){
+    if(fromSettings)(this.app as unknown as {setting?:{close:()=>void}}).setting?.close();
     if(!this.syncController)return;
     const {SyncPanel}=await import("./sync-panel");new SyncPanel(this.app,this.syncController,()=>this.editorSettings,s=>this.updateSettings(s)).open();
   }

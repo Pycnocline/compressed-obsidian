@@ -12,7 +12,7 @@ export interface LocalStorageAdapter {
   remove(path:string):Promise<void>;
 }
 export type Baseline={url:string;salt:string;entries:Entry[]};
-export type Checkpoint={version:1;generation:number;cache:[string,Stamp][];baselines:Baseline[];lastBackup:number;lastSync:number};
+export type Checkpoint={version:1;generation:number;cache:[string,Stamp][];baselines:Baseline[];lastBackup:number;lastSync:number;scheduledId?:string};
 export const emptyCheckpoint=():Checkpoint=>({version:1,generation:0,cache:[],baselines:[],lastBackup:0,lastSync:0});
 function parseCheckpoint(raw:string):Checkpoint{
   if(raw.length>MAX_MANIFEST_BYTES*4)throw Error("Checkpoint too large");
@@ -28,7 +28,7 @@ function parseCheckpoint(raw:string):Checkpoint{
     if(!b||typeof b.url!=="string"||!/^https?:\/\//.test(b.url)||typeof b.salt!=="string"||!/^[a-f0-9]{32}$/.test(b.salt))throw Error("Invalid baseline");
     return {url:b.url,salt:b.salt,entries:validateEntries(b.entries)};
   });
-  return {version:1,generation:v.generation,cache:[...cache],baselines,lastBackup:Number.isFinite(v.lastBackup)?v.lastBackup:0,lastSync:Number.isFinite(v.lastSync)?v.lastSync:0};
+  return {version:1,generation:v.generation,cache:[...cache],baselines,lastBackup:Number.isFinite(v.lastBackup)?v.lastBackup:0,lastSync:Number.isFinite(v.lastSync)?v.lastSync:0,...(typeof v.scheduledId==="string"&&/^[a-f0-9-]{36}$/.test(v.scheduledId)?{scheduledId:v.scheduledId}:{})};
 }
 const idPattern=/^[a-f0-9-]{36}$/;
 export class SnapshotRepository {
@@ -133,13 +133,22 @@ export class SnapshotRepository {
       if(done%32===0)await new Promise<void>(r=>setTimeout(r,0));
     }
   }
-  async prune(keep:number,state:Checkpoint){
+  async prune(keep:number,state:Checkpoint,reason?:string){
     if(!Number.isInteger(keep)||keep<1)throw Error("Keep at least one backup");
-    const all=await this.summaries(),retained=all.slice(0,keep),discarded=all.slice(keep),live=new Set<string>();
+    const all=await this.summaries(),eligible=reason?all.filter(s=>s.reason===reason):all,discarded=eligible.slice(keep);
+    if(reason&&!discarded.length)return {snapshots:0,objects:0,bytes:0};
+    const removed=new Set(discarded.map(s=>s.id)),retained=all.filter(s=>!removed.has(s.id)),live=new Set<string>(),verified=new Set<string>();let processed=0;
     for(const [,s] of state.cache)live.add(s.hash);
     // Baselines are metadata-only, but keep any locally cached ancestor.
     for(const b of state.baselines)for(const e of b.entries)live.add(e.hash);
-    for(const summary of retained){const s=await this.read(summary.id);await this.verify(s);for(const e of s.entries)live.add(e.hash);}
+    for(const summary of retained){
+      const s=await this.read(summary.id);
+      for(const e of s.entries){
+        if(!verified.has(e.hash)){await this.get(e);verified.add(e.hash);}
+        live.add(e.hash);
+        if(++processed%128===0)await new Promise<void>(r=>setTimeout(r,0));
+      }
+    }
     for(const s of discarded)await this.adapter.remove(this.snapshots+"/"+s.id+".json");
     let objects=0,bytes=0;
     if(await this.adapter.exists(this.objects)){
