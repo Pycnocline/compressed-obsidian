@@ -1,0 +1,248 @@
+import * as Y from "yjs";
+import {Awareness,applyAwarenessUpdate,encodeAwarenessUpdate,removeAwarenessStates} from "y-protocols/awareness";
+import type {Provider} from "@lexical/yjs";
+import {normalizeRemoteUrl,sha256,textBytes,decodeText} from "./sync-model.ts";
+const MAX_UPDATE=8*1024*1024;
+const bytes=(a:Uint8Array)=>Uint8Array.from(a).buffer;
+function b64(a:Uint8Array){let s="";for(let i=0;i<a.length;i+=16384)s+=String.fromCharCode(...a.subarray(i,i+16384));return btoa(s);}
+function un64(s:string){if(s.length>12*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(s))throw Error("Invalid encrypted frame");return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
+export function realtimeUrl(value:string,allowHttp:boolean){
+  const url=new URL(normalizeRemoteUrl(value,allowHttp));
+  if(!/^\/vault\/[a-zA-Z0-9_-]{1,80}\/$/.test(url.pathname))throw Error("Real-time service must be a dedicated /vault/<name>/ URL");
+  url.protocol=url.protocol==="https:"?"wss:":"ws:";url.pathname+="realtime";return url.href;
+}
+export type RealtimeConfig={url:string;allowHttp:boolean;username:string;password:string;passphrase:string;document:string;displayName:string};
+export interface CollabCache{read():Promise<string|undefined>;write(data:string):Promise<void>;}
+export class RoomCrypto {
+  private constructor(readonly room:string,private key:CryptoKey){}
+  static async create(config:RealtimeConfig){
+    if(config.passphrase.length<12)throw Error("Collaboration encryption passphrase must have at least 12 characters");
+    // Scope room identity to the logical namespace, not a device-specific host URL.
+    const namespace=new URL(realtimeUrl(config.url,config.allowHttp)).pathname;
+    const salt=textBytes("compressed-realtime-v1:"+namespace+":"+config.document);
+    const root=await crypto.subtle.importKey("raw",textBytes(config.passphrase),"PBKDF2",false,["deriveBits"]);
+    const material=await crypto.subtle.deriveBits({name:"PBKDF2",salt,iterations:600000,hash:"SHA-256"},root,512);
+    const room=await sha256(material.slice(0,32)),key=await crypto.subtle.importKey("raw",material.slice(32),{name:"AES-GCM"},false,["encrypt","decrypt"]);
+    new Uint8Array(material).fill(0);return new RoomCrypto(room,key);
+  }
+  async seal(data:Uint8Array,purpose:"update"|"awareness"|"cache"){
+    if(data.byteLength>MAX_UPDATE)throw Error("Collaboration document/update exceeds 8 MiB");
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const cipher=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:textBytes(this.room+":"+purpose)},this.key,bytes(data)));
+    const joined=new Uint8Array(12+cipher.length);joined.set(iv);joined.set(cipher,12);return b64(joined);
+  }
+  async open(value:string,purpose:"update"|"awareness"|"cache"){
+    const encrypted=un64(value);
+    if(encrypted.length<28||encrypted.length>MAX_UPDATE+28)throw Error("Invalid collaboration frame length");
+    return new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM",iv:encrypted.subarray(0,12),additionalData:textBytes(this.room+":"+purpose)},this.key,bytes(encrypted.subarray(12))));
+  }
+}
+const REMOTE=Symbol("remote"),CACHE=Symbol("cache");
+type Status="connecting"|"waiting"|"online"|"offline"|"error"|"closed";
+type WSLike=Pick<WebSocket,"readyState"|"send"|"close"|"onopen"|"onmessage"|"onerror"|"onclose">;
+type SocketFactory=(url:string)=>WSLike;
+export class CollaborationSession {
+  readonly doc=new Y.Doc();
+  readonly awareness=new Awareness(this.doc);
+  readonly provider:Provider;
+  readonly listeners=new Set<()=>void>();
+  status:Status="connecting";
+  error="";
+  initialized=false;
+  private closed=false;
+  private socket?:WSLike;
+  private cipher?:RoomCrypto;
+  private cache?:CollabCache;
+  onDispose?: (confirmed:boolean)=>void;
+  private sequence=0;
+  private sinceCompact=0;
+  private pending=new Set<string>();
+  private dirty=false;
+  private bootstrapping=false;
+  private ready=false;
+  private cached?:Uint8Array;
+  private saveTimer?:ReturnType<typeof setTimeout>;
+  private retryTimer?:ReturnType<typeof setTimeout>;
+  private retry=1000;
+  private writes=Promise.resolve();
+  private sends=Promise.resolve();
+  private receives=Promise.resolve();
+  private remoteClients=new Map<string,number>();
+  private bootstrap?:()=>void|Promise<void>;
+  private statusChanged?:()=>void;
+  private localError?:unknown;
+  private started=false;
+  constructor(readonly config:RealtimeConfig,private cacheFactory?:(room:string)=>CollabCache,private socketFactory:SocketFactory=url=>new WebSocket(url)){
+    const empty=()=>{};
+    this.provider={awareness:this.awareness as unknown as Provider["awareness"],connect:()=>{},disconnect:()=>{},on:empty,off:empty};
+    this.doc.on("update",this.onDoc);
+    this.awareness.on("update",this.onAwareness);
+  }
+  subscribe(fn:()=>void){this.listeners.add(fn);return()=>this.listeners.delete(fn);}
+  private emit(){for(const fn of this.listeners)fn();this.statusChanged?.();}
+  get members(){return [...this.awareness.getStates()].map(([id,state])=>({id,name:typeof state.name==="string"?state.name.slice(0,80):"",color:typeof state.color==="string"&&/^#[a-f0-9]{6}$/i.test(state.color)?state.color:"#888888",local:id===this.doc.clientID})).filter(s=>s.name);}
+  get confirmed(){return this.initialized&&!this.dirty&&!this.pending.size&&this.ready&&!this.localError;}
+  get editable(){return this.initialized&&this.status!=="error"&&this.status!=="closed";}
+  private setStatus(status:Status,error=""){this.status=status;this.error=error;this.emit();}
+  async start(bootstrap:()=>void|Promise<void>,statusChanged:()=>void){
+    if(this.started)throw Error("Collaboration room already has an editor");
+    this.started=true;this.bootstrap=bootstrap;this.statusChanged=statusChanged;
+    try{
+      this.cipher=await RoomCrypto.create(this.config);
+      this.cache=this.cacheFactory?.(this.cipher.room);
+      const saved=await this.cache?.read();
+      if(saved)this.cached=await this.cipher.open(saved,"cache");
+      if(!this.closed)this.connect();
+    }catch(e){this.fail(e);}
+  }
+  private fail(error:unknown){
+    if(this.closed)return;
+    this.setStatus("error",error instanceof Error?error.message:String(error));this.ready=false;
+    this.socket?.close(4008,"Client error");
+  }
+  private connect(){
+    if(this.closed)return;
+    this.ready=false;this.sequence=0;this.pending.clear();this.sinceCompact=0;
+    const socket=this.socketFactory(realtimeUrl(this.config.url,this.config.allowHttp));this.socket=socket;
+    this.setStatus(this.initialized?"offline":"connecting");
+    socket.onopen=()=>{
+      if(this.socket!==socket||this.closed)return;
+      this.send({type:"auth",mode:"collab",room:this.cipher!.room,username:this.config.username,password:this.config.password});
+    };
+    socket.onmessage=event=>{
+      this.receives=this.receives.then(async()=>{
+        if(this.socket!==socket||this.closed)return;
+        if(typeof event.data!=="string"||event.data.length>12*1024*1024)throw Error("Invalid collaboration response");
+        await this.receive(JSON.parse(event.data));
+      }).catch(e=>this.fail(e));
+    };
+    socket.onerror=()=>{if(this.socket===socket&&this.status!=="error")this.setStatus("offline","Connection interrupted");};
+    socket.onclose=event=>{
+      if(this.socket!==socket||this.closed)return;
+      if(this.pending.size)this.dirty=true;this.pending.clear();this.ready=false;
+      for(const client of this.remoteClients.values())removeAwarenessStates(this.awareness,[client],REMOTE);
+      this.remoteClients.clear();
+      if(this.status==="error"||event.code===1008){this.setStatus("error",this.error||"Collaboration authentication or protocol rejected");return;}
+      this.setStatus("offline","Reconnecting");
+      this.retryTimer=setTimeout(()=>this.connect(),this.retry);this.retry=Math.min(15000,this.retry*2);
+    };
+  }
+  private send(value:unknown){const ws=this.socket;if(!ws||ws.readyState!==1)throw Error("Real-time connection not open");ws.send(JSON.stringify(value));}
+  private async receive(message:any){
+    if(message.type==="error")throw Error(message.message||"Real-time server rejected request");
+    if(message.type==="hello")return;
+    if(message.type==="waiting"){this.setStatus("waiting");return;}
+    if(message.type==="bootstrap"){
+      // Only the server-elected initializer can seed the document.
+      this.bootstrapping=true;
+      try{
+        if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;}
+        else if(this.doc.get("root",Y.XmlText).length===0)await this.bootstrap!();
+        if(this.doc.get("root",Y.XmlText).length===0)throw Error("Unable to initialize collaborative document");
+        this.dirty=true;this.queueUpdate(Y.encodeStateAsUpdate(this.doc),true);
+      }finally{this.bootstrapping=false;}
+      return;
+    }
+    if(message.type==="update"){
+      if(!Number.isSafeInteger(message.seq)||message.seq<=this.sequence||(this.sequence&&message.seq!==this.sequence+1))throw Error("Collaboration sequence mismatch");
+      Y.applyUpdate(this.doc,await this.cipher!.open(message.data,"update"),REMOTE);
+      this.sequence=message.seq;this.sinceCompact++;return;
+    }
+    if(message.type==="ready"){
+      if(message.seq!==this.sequence)throw Error("Collaboration replay incomplete");
+      this.ready=true;this.retry=1000;
+      if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;this.dirty=true;}
+      this.initialized=true;
+      if(this.dirty&&!this.pending.size)this.queueUpdate(Y.encodeStateAsUpdate(this.doc));
+      this.setStatus("online");this.publishAwareness();this.scheduleSave();return;
+    }
+    if(message.type==="ack"){
+      if(!this.pending.delete(message.id)||!Number.isSafeInteger(message.seq)||message.seq!==this.sequence+1)throw Error("Invalid update acknowledgment");
+      this.sequence=message.seq;this.sinceCompact++;
+      if(!this.pending.size)this.dirty=false;
+      this.maybeCompact();this.emit();return;
+    }
+    if(message.type==="compacted"){this.sinceCompact=0;return;}
+    if(message.type==="compact-retry"){this.sinceCompact=128;return;}
+    if(message.type==="awareness"){
+      if(typeof message.peer!=="string"||!Number.isInteger(message.client)||message.client===this.doc.clientID)return;
+      const update=await this.cipher!.open(message.data,"awareness");
+      // A presence frame must contain only its sender's client ID.
+      const decoded=decodeAwarenessIds(update);
+      if(decoded.length!==1||decoded[0]!==message.client)throw Error("Invalid awareness identity");
+      this.remoteClients.set(message.peer,message.client);
+      applyAwarenessUpdate(this.awareness,update,REMOTE);this.emit();return;
+    }
+    if(message.type==="left"){
+      const id=this.remoteClients.get(message.peer);
+      if(id!==undefined){this.remoteClients.delete(message.peer);removeAwarenessStates(this.awareness,[id],REMOTE);this.emit();}
+    }
+  }
+  private onDoc=(update:Uint8Array,origin:unknown)=>{
+    if(this.closed)return;
+    this.scheduleSave();
+    if(origin===REMOTE||origin===CACHE||this.bootstrapping)return;
+    this.dirty=true;
+    if(this.ready)this.queueUpdate(update);
+  };
+  private queueUpdate(update:Uint8Array,bootstrap=false){
+    const socket=this.socket,id=crypto.randomUUID();
+    this.pending.add(id);this.dirty=true;
+    this.sends=this.sends.then(async()=>{
+      const data=await this.cipher!.seal(update,"update");
+      if(this.closed||socket!==this.socket||socket?.readyState!==1||!bootstrap&&!this.ready){this.pending.delete(id);this.dirty=true;return;}
+      this.send({type:"update",id,data});
+    }).catch(e=>this.fail(e));
+  }
+  private maybeCompact(){
+    if(this.sinceCompact<256||this.pending.size||!this.ready)return;
+    this.sinceCompact=0;const seq=this.sequence,socket=this.socket,update=Y.encodeStateAsUpdate(this.doc);
+    this.sends=this.sends.then(async()=>{
+      const data=await this.cipher!.seal(update,"update");
+      if(socket===this.socket&&this.ready&&seq===this.sequence&&!this.pending.size)this.send({type:"compact",seq,data});
+    }).catch(e=>this.fail(e));
+  }
+  private onAwareness=({added,updated,removed}:{added:number[];updated:number[];removed:number[]},origin:unknown)=>{
+    if(origin===REMOTE||this.closed)return;
+    if([...added,...updated,...removed].includes(this.doc.clientID))this.publishAwareness();
+    this.emit();
+  };
+  private publishAwareness(){
+    if(!this.ready||this.closed)return;
+    const socket=this.socket,update=encodeAwarenessUpdate(this.awareness,[this.doc.clientID]);
+    this.sends=this.sends.then(async()=>{
+      const data=await this.cipher!.seal(update,"awareness");
+      if(socket===this.socket&&this.ready)this.send({type:"awareness",client:this.doc.clientID,data});
+    }).catch(e=>this.fail(e));
+  }
+  private scheduleSave(){
+    if(!this.cache||!this.cipher||!this.initialized&&!this.bootstrapping||this.saveTimer!==undefined)return;
+    this.saveTimer=setTimeout(()=>{this.saveTimer=undefined;void this.save();},250);
+  }
+  private async save(){
+    if(!this.cache||!this.cipher||!this.doc.get("root",Y.XmlText).length)return;
+    const state=Y.encodeStateAsUpdate(this.doc);
+    this.writes=this.writes.catch(()=>{}).then(async()=>{await this.cache!.write(await this.cipher!.seal(state,"cache"));this.localError=undefined;}).catch(e=>{this.localError=e;this.emit();});
+    await this.writes;
+  }
+  async flush(timeout=10000){
+    const until=Date.now()+timeout;
+    while((!this.initialized||this.dirty||this.pending.size||!this.ready)&&Date.now()<until&&this.status!=="error"&&!this.closed)await new Promise(r=>setTimeout(r,25));
+    await this.save();
+    if(this.localError)throw this.localError;
+    if(!this.initialized||this.dirty||this.pending.size||!this.ready)throw Error("Collaboration changes are not confirmed by the server; reconnect before leaving");
+  }
+  dispose(){
+    if(this.closed)return;
+    const confirmed=this.confirmed;
+    this.closed=true;this.statusChanged=undefined;clearTimeout(this.retryTimer);clearTimeout(this.saveTimer);
+    void this.save();this.awareness.setLocalState(null);this.socket?.close(1000,"Leaving");
+    this.awareness.destroy();this.doc.destroy();this.setStatus("closed");this.listeners.clear();this.onDispose?.(confirmed);
+  }
+}
+// Read the awareness wire format without interpreting arbitrary remote state.
+function decodeAwarenessIds(value:Uint8Array){
+  let at=0;const uint=()=>{let n=0,m=1;for(let i=0;i<6;i++){const b=value[at++];if(b===undefined)throw Error("Invalid awareness");n+=(b&127)*m;if(!(b&128))return n;m*=128;}throw Error("Invalid awareness");};
+  const count=uint();if(count!==1)throw Error("Invalid awareness count");
+  const id=uint();uint();const length=uint();if(at+length!==value.length)throw Error("Invalid awareness length");return [id];
+}

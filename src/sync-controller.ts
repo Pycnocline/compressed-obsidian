@@ -1,13 +1,16 @@
-import {Component,MarkdownView,TFile,TFolder,requestUrl,type App} from "obsidian";
+import {Component,MarkdownView,TFile,TFolder,Notice,requestUrl,type App} from "obsidian";
 import {SyncEngine,type SyncReport,type Resolution} from "./sync-engine";
 import {ObsidianSyncSource} from "./sync-source";
 import {SnapshotRepository} from "./sync-storage";
 import {WebDavRepository,RemoteChanged,type Credentials} from "./sync-remote";
-import {s3Transport} from "./sync-s3";
+import {PeerLink,PeerObjectStore} from "./sync-peer";
+import {cloudTransport,cloudFolder,initializeCloud,recoverCloudGc,type CloudKind} from "./sync-cloud";
+import {s3Transport,s3Maintenance} from "./sync-s3";
 import {pluginKey} from "./sync-plugin-model";
 import {archiveUrl,normalizeRemoteUrl,limitBytes,sha256,textBytes,validKey,type SyncConfig,type Change} from "./sync-model";
 import type {WorkspaceStore} from "./workspace-store";
 import {tr} from "./settings";
+import {CollaborationSession,realtimeUrl} from "./collaboration-session";
 import type {NoteEditor} from "./obsidian-editor";
 const STARTUP_GRACE=20000;
 export class SyncController extends Component{
@@ -31,9 +34,37 @@ export class SyncController extends Component{
   private lastGcAttempt=0;
   private readonly debounce=1200;
   private session=new Map<string,Credentials>();
+  private peers=new Map<"sync"|"backup",{key:string;link:PeerLink}>();
   private remotes=new Map<"sync"|"backup",{key:string;password:string;passphrase:string;repo:WebDavRepository}>();
   private listeners=new Set<()=>void>();
-  private collaboration=new Set<string>();
+  private collaboration=new Map<string,CollaborationSession>();
+  private paused=new Map<string,string>();
+  private pausedLoaded?:Promise<void>;
+  private pausedWrites=Promise.resolve();
+  private joining=new Set<string>();
+  private get collaborationDir(){return this.app.vault.configDir+"/plugins/compressed-obsidian/collaboration";}
+  private async ensureCollaborationDir(){
+    const a=this.app.vault.adapter,dir=this.collaborationDir;
+    if(!await a.exists(dir))try{await a.mkdir(dir);}catch(e){if(!await a.exists(dir))throw e;}
+  }
+  private loadPaused(){
+    return this.pausedLoaded??= (async()=>{
+      const a=this.app.vault.adapter,path=this.collaborationDir+"/paused.json";
+      if(!await a.exists(path))return;
+      const raw=JSON.parse(await a.read(path));
+      if(!Array.isArray(raw)||raw.length>10000||raw.some(x=>!Array.isArray(x)||x.length!==2||typeof x[0]!=="string"||!validKey("vault/"+x[0])||typeof x[1]!=="string"||x[1].length>4096))throw Error("Invalid protected collaboration records");
+      this.paused=new Map(raw);
+    })();
+  }
+  private persistPaused(){
+    const content=JSON.stringify([...this.paused]);
+    this.pausedWrites=this.pausedWrites.catch(()=>{}).then(async()=>{
+      await this.ensureCollaborationDir();await this.app.vault.adapter.write(this.collaborationDir+"/paused.json",content);
+    });
+    return this.pausedWrites;
+  }
+  private reportCollaborationError(e:unknown){new Notice(tr("Collaboration: ","协作：")+String(e),8000);}
+
   message="";
   done=0;total=0;
   report?:SyncReport;
@@ -51,12 +82,51 @@ export class SyncController extends Component{
   get busy(){return this.jobRunning||this.engine.busy;}
   subscribe(listener:()=>void){this.listeners.add(listener);return()=>this.listeners.delete(listener);}
   private emit(){for(const fn of this.listeners)fn();}
-  canCollaborate(path:string){return this.isCollaborating(path)||(this.liveSync&&this.config.mergeNotes&&/\.md$/i.test(path)&&validKey("vault/"+path));}
-  isCollaborating(path:string){return this.liveSync&&this.config.mergeNotes&&this.collaboration.has(path);}
-  toggleCollaboration(path:string){
-    if(!this.canCollaborate(path))return false;
-    if(this.collaboration.delete(path)){this.emit();return false;}
-    this.collaboration.add(path);this.engine.mark("vault/"+path);this.queueChange();this.emit();return true;
+  canCollaborate(path:string){return this.isCollaborating(path)||(!this.joining.has(path)&&this.config.collaborationMode!=="off"&&!!(this.config.collaborationMode==="server"?this.config.collaborationUrl:this.config.url)&&/\.md$/i.test(path)&&validKey("vault/"+path));}
+  isCollaborating(path:string){return this.collaboration.has(path);}
+  collaborationFor(path:string){return this.collaboration.get(path);}
+  async toggleCollaboration(path:string){
+    const existing=this.collaboration.get(path);
+    if(existing){
+      // A normal exit requires durable server confirmation; a closed tab
+      // or crashed process keeps its file protected until the room is joined again.
+      await existing.flush();this.collaboration.delete(path);this.paused.delete(path);
+      await this.persistPaused();existing.dispose();this.engine.mark("vault/"+path);this.queueChange();this.emit();return false;
+    }
+    if(!this.canCollaborate(path))throw Error(tr("Configure a collaboration service first.","请先配置实时协作服务。"));
+    this.joining.add(path);
+    try{
+      await this.loadPaused();
+      const views=this.app.workspace.getLeavesOfType("markdown").map(l=>l.view).filter(v=>v instanceof MarkdownView&&v.file?.path===path&&v.getMode()==="source") as MarkdownView[];
+      if(views.length!==1)throw Error(tr("Open the note in exactly one editing pane.","请仅在一个编辑窗格中打开此笔记。"));
+      const config=this.settings,custom=config.collaborationMode==="server";
+      const purpose=custom?"collaboration":"sync",url=custom?config.collaborationUrl:config.url,username=custom?config.collaborationUsername:config.username;
+      realtimeUrl(url,config.allowHttp);
+      const credentials=await this.credentials(config,purpose);
+      const document=this.paused.get(path)||path;
+      // Always retain the previous Markdown as a safety snapshot. The existing
+      // room may contain a newer rich-text state than this device.
+      await this.job(tr("Protecting note before collaboration","加入协作前保护笔记"),()=>this.engine.protectNote("vault/"+path));
+      this.paused.set(path,document);await this.persistPaused();
+      const session=new CollaborationSession({url,allowHttp:config.allowHttp,username,password:credentials.password,passphrase:credentials.passphrase,document,displayName:config.collaborationName||username},room=>{
+        const cache=this.collaborationDir+"/"+room+".state",a=this.app.vault.adapter;
+        return {read:async()=>await a.exists(cache)?a.read(cache):undefined,write:async data=>{await this.ensureCollaborationDir();await a.write(cache,data);}};
+      });
+      session.onDispose=confirmed=>{
+        if(this.collaboration.get(path)!==session)return;
+        this.collaboration.delete(path);
+        if(confirmed){this.paused.delete(path);void this.persistPaused().catch(e=>this.reportCollaborationError(e));}
+        this.engine.mark("vault/"+path);this.queueChange();this.emit();
+      };
+      this.collaboration.set(path,session);this.emit();return true;
+    }finally{this.joining.delete(path);}
+  }
+  async releaseProtectedNote(path:string){
+    await this.loadPaused();
+    if(this.collaboration.has(path))throw Error("Leave collaboration before releasing a protected note");
+    if(!this.paused.has(path))return;
+    await this.job(tr("Protecting note before release","释放保护前备份笔记"),()=>this.engine.protectNote("vault/"+path));
+    this.paused.delete(path);await this.persistPaused();this.engine.mark("vault/"+path);this.queueChange();
   }
   onload(){
     const vault=this.app.vault;
@@ -71,7 +141,10 @@ export class SyncController extends Component{
       if(!this.ready)return;
       const move=(from:string,to:string)=>{
         this.engine.rename("vault/"+from,"vault/"+to);
-        if(this.collaboration.delete(from))this.collaboration.add(to);
+        const session=this.collaboration.get(from);
+        if(session){this.collaboration.delete(from);session.dispose();}
+        const room=this.paused.get(from);
+        if(room){this.paused.delete(from);this.paused.set(to,room);void this.persistPaused().catch(e=>this.reportCollaborationError(e));}
       };
       if(file instanceof TFile)move(old,file.path);
       else if(file instanceof TFolder){
@@ -91,18 +164,20 @@ export class SyncController extends Component{
     }));
     this.registerEvent(this.app.workspace.on("layout-change",()=>{if(this.report?.deferred.length)this.queueChange();}));
     this.registerEvent(this.app.workspace.on("file-open",()=>{if(this.report?.deferred.length)this.queueChange();}));
-    this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);});
+    this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);void this.startPeerHosts();});
   }
-  onunload(){this.disposed=true;this.cancelled=true;if(this.timer!==undefined)clearTimeout(this.timer);this.listeners.clear();this.remotes.clear();this.session.clear();}
+  onunload(){this.disposed=true;this.cancelled=true;if(this.timer!==undefined)clearTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.session.clear();}
   configure(config:SyncConfig){
     const changed=JSON.stringify(config)!==JSON.stringify(this.config);
     if(!changed)return;
     const old=this.config;this.config={...config};
-    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region){this.remotes.delete("sync");this.report=undefined;}
-    if(old.backupUrl!==config.backupUrl||old.backupUsername!==config.backupUsername||old.allowHttp!==config.allowHttp||old.backupBackend!==config.backupBackend||old.backupS3Region!==config.backupS3Region)this.remotes.delete("backup");
-    if(!this.liveSync||!config.mergeNotes||old.url!==config.url)this.collaboration.clear();
+    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region||old.s3AddressStyle!==config.s3AddressStyle||old.p2pRole!==config.p2pRole||old.p2pStun!==config.p2pStun){this.closePeer("sync");this.remotes.delete("sync");this.report=undefined;}
+    if(old.backupUrl!==config.backupUrl||old.backupUsername!==config.backupUsername||old.allowHttp!==config.allowHttp||old.backupBackend!==config.backupBackend||old.backupS3Region!==config.backupS3Region||old.backupS3AddressStyle!==config.backupS3AddressStyle||old.backupP2pRole!==config.backupP2pRole||old.backupP2pStun!==config.backupP2pStun){this.closePeer("backup");this.remotes.delete("backup");}
+    if(old.collaborationMode!==config.collaborationMode||old.collaborationUrl!==config.collaborationUrl||old.collaborationUsername!==config.collaborationUsername||old.collaborationName!==config.collaborationName||old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp){
+      for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();
+    }
     if(old.url!==config.url||old.remoteHistoryKeep!==config.remoteHistoryKeep||old.syncBackend!==config.syncBackend)this.lastGcAttempt=0;
-    this.reschedule(true);this.emit();
+    this.reschedule(true);this.emit();void this.startPeerHosts();
   }
   private get archiveAutomatically(){return this.config.autoBackup&&this.config.archiveScheduled&&!!this.config.backupUrl;}
   private get liveSync(){return this.config.autoSync&&this.config.liveSync&&!!this.config.url;}
@@ -202,26 +277,27 @@ export class SyncController extends Component{
       if(this.liveSync){this.nextRetry=now+this.retryDelay;this.retryDelay=Math.min(this.retryDelay*2,120000);}
     }finally{this.scheduling=false;this.reschedule();}
   }
-  private endpoint(config:SyncConfig,purpose:"sync"|"backup"){
+  private endpoint(config:SyncConfig,purpose:"sync"|"backup"|"collaboration"){
+    if(purpose==="collaboration")return {url:normalizeRemoteUrl(config.collaborationUrl,config.allowHttp),username:config.collaborationUsername,backend:"selfhost" as const,region:""};
     return purpose==="sync"?{url:normalizeRemoteUrl(config.url,config.allowHttp),username:config.username,backend:config.syncBackend,region:config.s3Region}:
       {url:archiveUrl(config),username:config.backupUsername,backend:config.backupBackend,region:config.backupS3Region};
   }
-  private async identity(config:SyncConfig,purpose:"sync"|"backup"){
+  private async identity(config:SyncConfig,purpose:"sync"|"backup"|"collaboration"){
     const {url,username,backend,region}=this.endpoint(config,purpose);
-    const prefix=(purpose==="backup"?"backup\n":"")+(backend==="s3"?"s3\n"+region+"\n":"");
+    const prefix=(purpose==="backup"?"backup\n":purpose==="collaboration"?"collaboration\n":"")+(backend==="s3"?"s3\n"+region+"\n":backend==="p2p"||backend==="onedrive"||backend==="gdrive"?backend+"\n":"");
     return (await sha256(textBytes(prefix+this.app.vault.getName()+"\n"+url+"\n"+username))).slice(0,32);
   }
-  async setCredentials(password:string,passphrase:string,purpose:"sync"|"backup"="sync"){
+  async setCredentials(password:string,passphrase:string,purpose:"sync"|"backup"|"collaboration"="sync"){
     const config=this.settings,id=await this.identity(config,purpose),old=await this.credentials(config,purpose,true);
     const credentials={password:password||old.password,passphrase:passphrase||old.passphrase};
     if(credentials.passphrase.length<12)throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少需要 12 个字符。"));
     this.session.set(id,credentials);
     const storage=this.app.secretStorage;
     if(storage?.setSecret){storage.setSecret("compressed-sync-"+id+"-password",credentials.password);storage.setSecret("compressed-sync-"+id+"-phrase",credentials.passphrase);}
-    this.remotes.delete(purpose);this.reschedule(true);this.emit();
+    if(purpose!=="collaboration"){this.closePeer(purpose);this.remotes.delete(purpose);}this.reschedule(true);this.emit();void this.startPeerHosts();
     return !!storage?.setSecret;
   }
-  private async credentials(config:SyncConfig,purpose:"sync"|"backup",optional=false):Promise<Credentials>{
+  private async credentials(config:SyncConfig,purpose:"sync"|"backup"|"collaboration",optional=false):Promise<Credentials>{
     const id=await this.identity(config,purpose);
     const session=this.session.get(id);if(session)return session;
     const store=this.app.secretStorage,passphrase=store?.getSecret("compressed-sync-"+id+"-phrase")??"",password=store?.getSecret("compressed-sync-"+id+"-password")??"";
@@ -233,24 +309,103 @@ export class SyncController extends Component{
     const credentials=await this.credentials(config,purpose),key=backend+"\n"+region+"\n"+url+"\n"+username;
     const cached=this.remotes.get(purpose);
     if(cached&&cached.key===key&&cached.password===credentials.password&&cached.passphrase===credentials.passphrase)return cached.repo;
-    const repo=this.makeRemote(config,purpose,credentials,()=>limitBytes(this.config.maxFileMiB));
+    const repo=await this.makeRemote(config,purpose,credentials,()=>limitBytes(this.config.maxFileMiB));
     this.remotes.set(purpose,{key,password:credentials.password,passphrase:credentials.passphrase,repo});return repo;
   }
-  private makeRemote(config:SyncConfig,purpose:"sync"|"backup",credentials:Credentials,fileLimit=()=>limitBytes(config.maxFileMiB)){
-    const {url,username,backend,region}=this.endpoint(config,purpose);
-    const transport:import("./sync-remote").Transport=async req=>{
-      const result=await requestUrl({url:req.url,method:req.method,headers:req.headers,body:req.body,throw:false});
+  private closePeer(purpose:"sync"|"backup"){this.peers.get(purpose)?.link.close();this.peers.delete(purpose);}
+  private async peer(config:SyncConfig,purpose:"sync"|"backup",credentials:Credentials,fileLimit:()=>number){
+    const {url,username}=this.endpoint(config,purpose),role=purpose==="sync"?config.p2pRole:config.backupP2pRole,stun=purpose==="sync"?config.p2pStun:config.backupP2pStun;
+    const key=JSON.stringify([url,username,credentials.password,role,stun,config.allowHttp]);
+    const id=await sha256(textBytes(purpose+"\\n"+url));
+    const old=this.peers.get(purpose);if(old?.key===key)return old.link;
+    if(old)old.link.close();
+    const store=new PeerObjectStore(this.app.vault.adapter,this.app.vault.configDir+"/plugins/compressed-obsidian/peer-store/"+id,fileLimit);
+    const link=new PeerLink({url,username,password:credentials.password,allowHttp:config.allowHttp,role,stun,maxBody:()=>Math.max(fileLimit()+28,64*1024*1024)},role==="host"?(req=>store.handle(req,true)):undefined);
+    // Only the locally configured host may administer garbage collection.
+    if(role==="host")link.setClientHandler(req=>store.handle(req,false));
+    this.peers.set(purpose,{key,link});link.start();return link;
+  }
+  private async startPeerHosts(){
+    if(!this.ready||this.disposed)return;
+    const config=this.settings;
+    for(const purpose of ["sync","backup"] as const){
+      const enabled=purpose==="sync"?config.syncBackend==="p2p"&&config.p2pRole==="host"&&config.url:config.backupBackend==="p2p"&&config.backupP2pRole==="host"&&config.backupUrl;
+      if(!enabled)continue;
+      try{await this.peer(config,purpose,await this.credentials(config,purpose),()=>limitBytes(this.config.maxFileMiB));}catch(e){console.warn("Compressed P2P host",String(e));}
+    }
+  }
+  private readonly rawTransport:import("./sync-remote").Transport=async req=>{
+    try{const result=await requestUrl({url:req.url,method:req.method,headers:req.headers,body:req.body,throw:false});
       return {status:result.status,headers:result.headers,arrayBuffer:result.arrayBuffer};
-    };
-    return new WebDavRepository(url,config.allowHttp,backend==="s3"?"":username,backend==="s3"?{password:"",passphrase:credentials.passphrase}:credentials,backend==="s3"?s3Transport(transport,username,credentials,region):transport,purpose,fileLimit);
+    }catch{throw Error("Remote network request failed");}
+  };
+  async initializeCloudRepository(kind:CloudKind,url:string,secret:string,purpose:"sync"|"backup"){
+    return this.job(tr("Preparing cloud repository","准备云端仓库"),async()=>{
+      const config=this.settings;
+      if(!secret){const current=this.endpoint(config,purpose);if(current.backend!==kind||current.url!==cloudFolder(kind,url))throw Error("Enter OAuth credentials first");secret=(await this.credentials(config,purpose,true)).password;}
+      const id=await initializeCloud(kind,cloudFolder(kind,url),this.rawTransport,secret,value=>{secret=value;});return {id,secret};
+    });
+  }
+  async recoverCloudHistory(){
+    return this.job(tr("Recovering cloud history","恢复云端历史"),async()=>{
+      const config=this.settings,{backend,url,username,region}=this.endpoint(config,"sync");
+      if(backend==="s3"){
+        const maintenance=s3Maintenance(s3Transport(this.rawTransport,username,await this.credentials(config,"sync"),region),url,config.s3AddressStyle);
+        const result=await maintenance({url:new URL("gc-recover",url).href,method:"POST",headers:{}});
+        if(result.status!==200)throw Error("S3 recovery failed: "+result.status);
+        this.remotes.delete("sync");return;
+      }
+      if(backend!=="onedrive"&&backend!=="gdrive")throw Error("Not a cloud drive repository");
+      await recoverCloudGc(backend,url,username,(await this.credentials(config,"sync")).password,this.rawTransport);
+      this.remotes.delete("sync");
+    });
+  }
+  private async makeRemote(config:SyncConfig,purpose:"sync"|"backup",credentials:Credentials,fileLimit=()=>limitBytes(config.maxFileMiB),persist=true){
+    const {url,username,backend,region}=this.endpoint(config,purpose),transport=this.rawTransport;
+    if(backend==="onedrive"||backend==="gdrive"){
+      const id=await this.identity(config,purpose);
+      const adapter=cloudTransport(backend,cloudFolder(backend,url),username,credentials.password,transport,secret=>{
+        const previous=credentials.password;credentials.password=secret;
+        if(!persist)return;
+        const current=this.session.get(id);if(current&&current.password!==previous&&current.password!==secret)return;
+        this.session.set(id,{...credentials});this.app.secretStorage?.setSecret("compressed-sync-"+id+"-password",secret);
+        const cached=this.remotes.get(purpose);if(cached?.password===previous)cached.password=secret;
+      });
+      return new WebDavRepository(url,false,"",{password:"",passphrase:credentials.passphrase},adapter,purpose,fileLimit);
+    }
+    if(backend==="p2p"){
+      const peer=await this.peer(config,purpose,credentials,fileLimit);
+      return new WebDavRepository(url,config.allowHttp,"",{password:"",passphrase:credentials.passphrase},req=>peer.transport(req),purpose,fileLimit);
+    }
+    return new WebDavRepository(url,config.allowHttp,backend==="s3"?"":username,backend==="s3"?{password:"",passphrase:credentials.passphrase}:credentials,backend==="s3"?s3Maintenance(s3Transport(transport,username,credentials,region),url,purpose==="sync"?config.s3AddressStyle:config.backupS3AddressStyle):transport,purpose,fileLimit);
   }
   async testConfiguration(config:SyncConfig,purpose:"sync"|"backup",password="",passphrase=""){
     return this.job(tr("Testing connection","测试连接"),async()=>{
       const old=await this.credentials(config,purpose,true);
       const credentials={password:password||old.password,passphrase:passphrase||old.passphrase};
       if(credentials.passphrase.length<12)throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少需要 12 个字符。"));
-      const remote=this.makeRemote(config,purpose,credentials);await remote.check();await remote.head();
-      if(purpose==="sync"&&config.syncBackend==="selfhost"&&config.remoteHistoryKeep>0)await remote.checkGc();
+      const remote=await this.makeRemote(config,purpose,credentials,undefined,false);await remote.check();await remote.head();
+      if(purpose==="sync"&&(["selfhost","onedrive","gdrive","s3"].includes(config.syncBackend)||config.syncBackend==="p2p"&&config.p2pRole==="host")&&config.remoteHistoryKeep>0)await remote.checkGc();
+      return {password:credentials.password,passphrase:credentials.passphrase,rotated:credentials.password!==(password||old.password)};
+    });
+  }
+  async testCollaboration(config:SyncConfig,password="",passphrase="",syncPassword="",syncPhrase=""){
+    return this.job(tr("Testing collaboration service","测试实时协作服务"),async()=>{
+      if(config.collaborationMode==="off")return;
+      const custom=config.collaborationMode==="server",purpose=custom?"collaboration":"sync",old=await this.credentials(config,purpose,true);
+      const secret=(custom?password:syncPassword)||old.password,phrase=(custom?passphrase:syncPhrase)||old.passphrase;
+      if(phrase.length<12)throw Error("Encryption passphrase must have at least 12 characters");
+      const url=realtimeUrl(custom?config.collaborationUrl:config.url,config.allowHttp);
+      const username=custom?config.collaborationUsername:config.username;
+      await new Promise<void>((resolve,reject)=>{
+        const ws=new WebSocket(url);let done=false;
+        const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);ws.close();error?reject(error):resolve();};
+        const timer=setTimeout(()=>finish(Error("Real-time connection timed out")),8000);
+        ws.onopen=()=>ws.send(JSON.stringify({type:"auth",mode:"probe",username,password:secret}));
+        ws.onmessage=e=>{try{const result=JSON.parse(String(e.data));if(result.type==="probe-ok")finish();else finish(Error(result.message||"Unsupported collaboration protocol"));}catch(err){finish(Error(String(err)));}};
+        ws.onerror=()=>finish(Error("Cannot connect to real-time service"));
+        ws.onclose=()=>finish(Error("Real-time authentication rejected"));
+      });
     });
   }
   private checkCancelled(){if(this.disposed||this.cancelled)throw Error("Job cancelled");}
@@ -274,12 +429,12 @@ export class SyncController extends Component{
   async sync(resolution?:Resolution,force=false,incremental=false){
     const config=this.settings;
     return this.job(tr("Synchronizing","同步中"),async()=>{
-      const remote=await this.remote();if(this.cancelled||this.disposed)throw Error("Job cancelled");
+      await this.loadPaused();const remote=await this.remote();if(this.cancelled||this.disposed)throw Error("Job cancelled");
       const scope={config:config.syncConfig,plugins:false,profiles:config.profilePlugins,profileData:config.profileData};
       const collaborative=(key:string)=>key.startsWith("vault/")&&this.isCollaborating(key.slice(6));
       const run=async(selected?:Resolution,full=false,delta=false)=>{
         for(let retry=0;;retry++){
-          try{return await this.engine.sync(remote,scope,selected,full,delta,config.mergeNotes,collaborative);}
+          try{return await this.engine.sync(remote,scope,selected,full,delta,config.mergeNotes,()=>false,key=>key.startsWith("vault/")&&this.paused.has(key.slice(6)));}
           catch(error){if(selected||!(error instanceof RemoteChanged)||retry>=2)throw error;this.checkCancelled();delta=true;full=false;}
         }
       };
@@ -291,7 +446,7 @@ export class SyncController extends Component{
         report.pushed+=next.pushed;report.pulled+=next.pulled;report.merged+=next.merged;
         report.conflicts=next.conflicts;report.deferred=next.deferred;report.errors=next.errors;report.followup=next.followup;
       }
-      if(config.syncBackend==="selfhost"&&config.remoteHistoryKeep>0&&!report.conflicts.length&&!report.deferred.length&&!report.errors.length&&Date.now()-this.lastGcAttempt>=86400000){
+      if((["selfhost","onedrive","gdrive","s3"].includes(config.syncBackend)||config.syncBackend==="p2p"&&config.p2pRole==="host")&&config.remoteHistoryKeep>0&&!report.conflicts.length&&!report.deferred.length&&!report.errors.length&&Date.now()-this.lastGcAttempt>=86400000){
         this.lastGcAttempt=Date.now();
         try{
           this.checkCancelled();this.message=tr("Cleaning remote history","清理远端历史");this.emit();
@@ -303,7 +458,7 @@ export class SyncController extends Component{
   }
   async garbageCollect(){
     const config=this.settings;
-    if(config.syncBackend!=="selfhost"||!config.remoteHistoryKeep)throw Error(tr("Enable remote history retention for the self-hosted server first.","请先为自托管服务启用远端历史保留策略。"));
+    if(!["selfhost","onedrive","gdrive","s3"].includes(config.syncBackend)&&!(config.syncBackend==="p2p"&&config.p2pRole==="host")||!config.remoteHistoryKeep)throw Error(tr("Enable remote history retention for a supported repository first.","请先为支持清理的仓库启用远端历史保留策略。"));
     return this.job(tr("Cleaning remote history","清理远端历史"),async()=>{
       const result=await (await this.remote()).garbageCollect(config.remoteHistoryKeep,()=>this.checkCancelled());
       this.lastGcAttempt=Date.now();return result;

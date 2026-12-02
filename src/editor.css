@@ -895,3 +895,8 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 .compressed-conflict-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;background:var(--background-secondary);padding:var(--size-4-3);border-radius:var(--radius-s);font-family:var(--font-monospace);font-size:var(--font-ui-smaller);}
 
 .compressed-sync-inline-detail:not(:empty){border-top:1px solid var(--background-modifier-border);border-bottom:1px solid var(--background-modifier-border);margin-block:var(--size-4-3);padding-block:var(--size-4-2);}
+
+.compressed-collab-status{display:flex;flex-wrap:wrap;align-items:center;gap:var(--size-2-2,4px);padding:var(--size-2-2,4px) var(--size-4-2,8px);font-size:var(--font-ui-smaller);color:var(--text-muted);border-bottom:1px solid var(--background-modifier-border);}
+.compressed-collab-state{font-weight:var(--font-medium);margin-inline-end:4px;}
+.compressed-collab-member{border:1px solid;border-radius:var(--radius-s);padding:1px 5px;max-width:120px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--text-normal);}
+.compressed-collab-cursors{pointer-events:none;position:absolute;inset:0;z-index:var(--layer-popover,30);}

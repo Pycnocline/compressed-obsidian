@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {WebDavRepository,RemoteChanged} from "../src/sync-remote.ts";
-import {s3Transport} from "../src/sync-s3.ts";
+import {s3Transport,s3Maintenance} from "../src/sync-s3.ts";
 import {sha256,textBytes,decodeText} from "../src/sync-model.ts";
 // Dedicated fixture bucket, never use an existing bucket or real vault.
 const endpoint=process.env.S3_TEST_ENDPOINT,accessKey=process.env.S3_TEST_ACCESS_KEY,secret=process.env.S3_TEST_SECRET_KEY;
@@ -15,7 +15,7 @@ const raw=async req=>{
   const r=await fetch(req.url,{method:req.method,headers:req.headers,body:req.body,redirect:"error"});
   return {status:r.status,headers:Object.fromEntries(r.headers),arrayBuffer:await r.arrayBuffer()};
 };
-const make=(purpose="sync",suffix="sync/")=>new WebDavRepository(new URL(prefix+suffix,base).href,true,"",{password:"",passphrase:credentials.passphrase},s3Transport(raw,accessKey,credentials,process.env.S3_TEST_REGION||"us-east-1"),purpose);
+const make=(purpose="sync",suffix="sync/")=>new WebDavRepository(new URL(prefix+suffix,base).href,true,"",{password:"",passphrase:credentials.passphrase},s3Maintenance(s3Transport(raw,accessKey,credentials,process.env.S3_TEST_REGION||"us-east-1"),new URL(prefix+suffix,base).href,"path"),purpose);
 const a=make(),b=make();
 await a.check();await b.check();
 const initial=await a.head();assert.equal(initial.entries.length,0);
@@ -25,7 +25,9 @@ const fetched=await b.head();assert.deepEqual(fetched.entries,[entry]);assert.eq
 assert.equal(await b.changed(),false);
 await a.commit(await a.head(),[entry]);await assert.rejects(b.commit(fetched,[entry]),RemoteChanged);
 assert.equal(await b.changed(),true);const latest=await b.head();assert(latest.history);assert.deepEqual((await b.history(latest.history,latest.salt)).entries,[entry]);
+const old=await b.head();const compact=await a.garbageCollect(1);assert.equal(compact.retained,1);assert.equal(compact.deleted,0);
+const compacted=await b.head();assert.equal(compacted.history,undefined);assert.equal(decodeText(await b.getBlob(entry,compacted.salt)),"synthetic content");await assert.rejects(a.commit(old,[entry]),RemoteChanged);
 const backup=make("backup","backup/");await backup.check();const backupHead=await backup.head();
 await backup.putBlob(entry,data,backupHead.salt);await backup.commit(backupHead,[entry]);
 assert.equal(decodeText(await backup.getBlob(entry,(await backup.head()).salt)),"synthetic content");
-console.log("PASS signed S3 conditional writes, encrypted blob round trip, concurrent stale-head rejection, polling, history and independent backup repository");
+console.log("PASS signed S3 conditional writes, encrypted blob round trip, concurrent stale-head rejection, polling, history, S3 maintenance fencing and independent backup repository");

@@ -1,4 +1,5 @@
 import http from "node:http";
+import {attachRealtime} from "./realtime.mjs";
 import {createHash,timingSafeEqual,randomUUID} from "node:crypto";
 import {createReadStream} from "node:fs";
 import {mkdir,open,readFile,readdir,rename,stat,unlink} from "node:fs/promises";
@@ -12,18 +13,15 @@ const safe=/^(?:head\.json|b-[a-f0-9]{64}|h-[a-f0-9]{64}|probe-[a-f0-9]{32})$/;
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
 const compare=(a,b)=>timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)));
 const missing=err=>err?.code==="ENOENT";
-async function tag(path,name,cache){
+async function tag(path,name){
   try{
     const s=await stat(path,{bigint:true});
     if(!s.isFile())throw Error("Object path occupied");
     // Immutable names are content identities; head and probe can change.
     if(name.startsWith("b-")||name.startsWith("h-"))return {tag:'"'+name+'"',size:Number(s.size)};
-    const signature=[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(":");
-    const prior=cache.get(path);
-    if(prior?.signature===signature)return prior.result;
-    const result={tag:'"'+digest(await readFile(path))+'"',size:Number(s.size)};
-    if(name==="head.json"){if(cache.size>=256)cache.delete(cache.keys().next().value);cache.set(path,{signature,result});}
-    return result;
+    // A mutable head must be hashed from its current bytes. Filesystems
+    // can report identical timestamps for two writes in one clock tick.
+    return {tag:'"'+digest(await readFile(path))+'"',size:Number(s.size)};
   }catch(e){if(missing(e))return null;throw e;}
 }
 /** Small single-process, self-hosted HTTP/WebDAV-compatible object endpoint.
@@ -42,7 +40,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
     if(typeof row?.username!=="string"||!row.username||row.username.includes(":")||row.username.length>128||typeof row.password!=="string"||!row.password||row.password.length>4096||users.has(row.username)||!Array.isArray(row.vaults)||!row.vaults.length||row.vaults.some(v=>typeof v!=="string"||!(v==="*"||/^[a-zA-Z0-9_-]{1,80}$/.test(v))))throw Error("Invalid sync account");
     users.add(row.username);credentials.push({token:"Basic "+Buffer.from(row.username+":"+row.password).toString("base64"),vaults:new Set(row.vaults),gc:enableGc&&row.gc===true});
   }
-  root=resolve(root);const queues=new Map(),tags=new Map();
+  root=resolve(root);const queues=new Map();
   const serialized=async(key,fn)=>{
     const previous=queues.get(key)??Promise.resolve();
     const task=previous.catch(()=>{}).then(fn);
@@ -83,7 +81,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
           // No object PUT may commit while GC holds the namespace lock.
           // Change the head before deletion, so stale writers cannot commit
           // references to collected objects. A crash leaves surplus data.
-          const current=await tag(headPath,"head.json",tags);
+          const current=await tag(headPath,"head.json");
           if(!current||current.tag!==expected){end(412);return;}
           if(current.tag==='"'+digest(head)+'"'){end(400);return;}
           const listing=await readdir(dir,{withFileTypes:true});
@@ -94,7 +92,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
             await serialized(headPath,async()=>{
               const h=await open(temp,"wx",0o600);
               try{await h.writeFile(head);await h.sync();}finally{await h.close();}
-              await rename(temp,headPath);tags.delete(headPath);
+              await rename(temp,headPath);
             });
           }finally{await unlink(temp).catch(e=>{if(!missing(e))throw e;});}
           let deleted=0,bytes=0;
@@ -114,7 +112,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
       }
       if(method==="GET"||method==="HEAD"){
         await serialized(path,async()=>{
-          const current=await tag(path,name,tags);if(!current){end(404);return;}
+          const current=await tag(path,name);if(!current){end(404);return;}
           if(req.headers["if-none-match"]===current.tag){end(304,{ETag:current.tag});return;}
           res.writeHead(200,{"Content-Type":"application/octet-stream","Content-Length":current.size,ETag:current.tag,"Cache-Control":"no-store"});
           if(method==="HEAD"){res.end();return;}
@@ -140,16 +138,17 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
         for await (const chunk of req){received+=chunk.length;if(received>MAX)throw Error("SIZE_LIMIT");await handle.writeFile(chunk);}
         await handle.sync();await handle.close();handle=undefined;
         await serialized(dir,()=>serialized(path,async()=>{
-          const current=await tag(path,name,tags);
+          const current=await tag(path,name);
           if((none==="*"&&current)||(match&&current?.tag!==match)){end(412);return;}
           if(current&&(name.startsWith("b-")||name.startsWith("h-"))){end(412);return;}
           await rename(tmp,path);
-          const next=await tag(path,name,tags);
+          const next=await tag(path,name);
           end(current?204:201,{ETag:next.tag});
         }));
       }finally{await handle?.close().catch(()=>{});await unlink(tmp).catch(()=>{});}
     }catch(error){if(!res.headersSent)end(error?.message==="SIZE_LIMIT"?413:500);else res.destroy();}
   });
+  attachRealtime(server,{root,authenticate:(namespace,username,password)=>credentials.some(c=>compare("Basic "+Buffer.from(username+":"+password).toString("base64"),c.token)&&(c.vaults.has("*")||c.vaults.has(namespace)))});
   server.requestTimeout=300000;
   server.headersTimeout=15000;
   return server;

@@ -58,15 +58,17 @@ export class WebDavRepository {
    * ignoring these headers cannot safely host this protocol. */
   async check(){
     if(this.checked)return;
-    const name="probe-"+hex(bytes(random(16))),data=bytes(random(24));
+    const name="probe-"+hex(bytes(random(16))),data=bytes(random(24)),replacement=bytes(random(24));
     let created=false;
     try{
       const create=await this.request(name,"PUT",data,{"If-None-Match":"*"});this.expect(create,[200,201,204],"Create WebDAV probe");created=true;
       const got=await this.request(name,"GET");this.expect(got,[200],"Read WebDAV probe");const tag=this.etag(got);
       if(await sha256(got.arrayBuffer)!==await sha256(data))throw Error("WebDAV probe content differs");
       this.expect(await this.request(name,"PUT",data,{"If-None-Match":"*"}),[412],"Conditional create");
-      this.expect(await this.request(name,"PUT",data,{"If-Match":'"compressed-invalid-'+name+'"'}),[412],"Conditional update");
-      this.expect(await this.request(name,"PUT",data,{"If-Match":tag}),[200,201,204],"Compare-and-swap update");
+      this.expect(await this.request(name,"PUT",replacement,{"If-Match":'"compressed-invalid-'+name+'"'}),[412],"Conditional update");
+      this.expect(await this.request(name,"PUT",replacement,{"If-Match":tag}),[200,201,204],"Compare-and-swap update");
+      const updated=await this.request(name,"GET");this.expect(updated,[200],"Read updated probe");if(await sha256(updated.arrayBuffer)!==await sha256(replacement)||this.etag(updated)===tag)throw Error("Conditional write did not update content and ETag");
+      this.expect(await this.request(name,"PUT",data,{"If-Match":tag}),[412],"Reject a previously valid stale ETag");
       this.checked=true;
     }finally{if(created)await this.request(name,"DELETE").catch(()=>{});}
   }

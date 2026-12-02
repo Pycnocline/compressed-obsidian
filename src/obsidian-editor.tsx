@@ -6,6 +6,7 @@ import { nativeReason, textChange, type NativeReason } from "./compatibility";
 import { preserveFormatting } from "./markdown-format";
 import { editorChanges } from "./sync-text";
 import { RichEditor } from "./rich-editor";
+import type {CollaborationSession} from "./collaboration-session";
 import { tr, type EditorSettings } from "./settings";
 
 const reasons: Record<NativeReason, [string, string]> = {
@@ -25,6 +26,7 @@ interface Snapshot {
   original: string;
   format?: (markdown: string) => string;
   revision: number;
+  collaboration?:CollaborationSession;
 }
 
 let labelCount = 0;
@@ -63,6 +65,7 @@ export class NoteEditor {
     private readonly settings: () => EditorSettings,
     private readonly instances: Set<NoteEditor>,
     private readonly collaborating: (path: string) => boolean,
+    private readonly collaborationFor:(path:string)=>CollaborationSession|undefined,
   ) {
     const document = cm.dom.ownerDocument;
     this.host = document.createElement("div");
@@ -133,6 +136,7 @@ export class NoteEditor {
     this.schedule();
   }
 
+  get richActive(){return this.host.classList.contains("compressed-editor-active");}
   get owner(): MarkdownView | undefined {
     const info = this.cm.state.field(editorInfoField, false);
     return info instanceof MarkdownView ? info : undefined;
@@ -265,7 +269,7 @@ export class NoteEditor {
     const view = this.owner;
     const path = view?.file?.path;
     const settings = this.settings();
-    if (!view || !path || this.collaborating(path) || !this.cm.dom.parentElement || !this.isEnabled(view, settings)) {
+    if (!view || !path || !this.cm.dom.parentElement || !this.isEnabled(view, settings)) {
       this.deactivate();
       this.host.remove();
       return;
@@ -291,10 +295,11 @@ export class NoteEditor {
     this.host.classList.remove("compressed-native-fallback");
     this.host.classList.toggle("compressed-readable", settings.readableLineLength);
     this.syncChrome(view, settings);
-    const needsSnapshot = !this.snapshot || this.snapshot.path !== path || this.syncedDoc !== doc;
+    const collaboration=this.collaborationFor(path);
+    const needsSnapshot = !this.snapshot || this.snapshot.path !== path || this.syncedDoc !== doc || this.snapshot.collaboration!==collaboration;
     if (!needsSnapshot && this.renderedSettings === settings) return;
     if (needsSnapshot) {
-      this.snapshot = { path, original: markdown, revision: ++this.revision };
+      this.snapshot = { path, original: markdown, revision: ++this.revision, collaboration };
       this.syncedDoc = doc;
     }
     const snapshot = this.snapshot;
@@ -310,6 +315,7 @@ export class NoteEditor {
         path={path}
         source={snapshot.original}
         settings={settings}
+        collaboration={collaboration}
         autoSpacing={this.autoSpacing}
         overlay={this.host}
         toolbarHost={this.toolbarSlot}
@@ -329,13 +335,13 @@ export class NoteEditor {
   private accept(snapshot: Snapshot, markdown: string, initial: boolean): void {
     if (this.snapshot !== snapshot || this.syncedDoc !== this.cm.state.doc ||
       this.owner?.file?.path !== snapshot.path || this.failedDoc === this.cm.state.doc) return;
-    if (initial) {
+    if (initial && !snapshot.collaboration) {
       snapshot.format = preserveFormatting(snapshot.original, markdown);
       return;
     }
     const previous = this.cm.state.doc.toString();
     const format = snapshot.format ??= preserveFormatting(snapshot.original, snapshot.original.trimEnd());
-    const next = format(markdown);
+    const next = snapshot.collaboration?(markdown.trimEnd()?markdown.trimEnd()+"\n":""):format(markdown);
     if (next === previous) return;
     this.writing = true;
     try {
@@ -502,6 +508,6 @@ export class NoteEditor {
   }
 }
 
-export function editorExtension(app: App, getSettings: () => EditorSettings, instances: Set<NoteEditor>, collaborating: (path: string) => boolean) {
-  return ViewPlugin.define(cm => new NoteEditor(cm, app, getSettings, instances, collaborating));
+export function editorExtension(app: App, getSettings: () => EditorSettings, instances: Set<NoteEditor>, collaborating: (path: string) => boolean, collaborationFor:(path:string)=>CollaborationSession|undefined) {
+  return ViewPlugin.define(cm => new NoteEditor(cm, app, getSettings, instances, collaborating,collaborationFor));
 }

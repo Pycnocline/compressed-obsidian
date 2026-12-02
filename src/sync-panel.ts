@@ -2,6 +2,8 @@ import {Modal,Notice,Setting,type App} from "obsidian";
 import type {SyncController} from "./sync-controller";
 import {tr,type EditorSettings} from "./settings";
 import {archiveUrl,normalizeRemoteUrl,readSyncConfig,limitBytes,zipInputLimit,validLimitMiB,MAX_LIMIT_MIB,syncSchedule,type RemoteSelection,type RemoteBackend,INDEX_KEY,type SyncConfig,type Snapshot} from "./sync-model";
+import {cloudFolder} from "./sync-cloud";
+import {realtimeUrl} from "./collaboration-session";
 import {pluginKey,profileIds,validPluginId} from "./sync-plugin-model";
 import {deliveryFile,prepareDelivery,type Delivery} from "./file-delivery";
 type BackupRow={id:string;created:number;reason:string;count:number;bytes:number};
@@ -80,7 +82,7 @@ export class SyncSettingsView {
     };
     let syncBackend:RemoteSelection=this.draft.url?this.draft.syncBackend:"off";
     let backupBackend:RemoteSelection=this.draft.backupUrl?this.draft.backupBackend:"off";
-    let password="",passphrase="",backupPassword="",backupPhrase="";
+    let password="",passphrase="",backupPassword="",backupPhrase="",collabPassword="",collabPhrase="";
     let idsText=this.draft.profilePlugins.join(", ");
     const choice=(parent:HTMLElement,backup:boolean,initial:RemoteSelection,update:(mode:RemoteSelection)=>void)=>{
       new Setting(parent).setName(backup?tr("Backup destination","备份位置"):tr("Synchronization method","同步方式"))
@@ -89,6 +91,7 @@ export class SyncSettingsView {
           .addOption("selfhost",tr("Self-hosted sync server","自托管同步服务"))
           .addOption("webdav",tr("WebDAV","WebDAV"))
           .addOption("s3",tr("S3-compatible object storage","S3 兼容对象存储"))
+          .addOption("p2p",tr("Direct P2P (WebRTC)","设备直连 P2P（WebRTC）")).addOption("onedrive","OneDrive").addOption("gdrive","Google Drive")
           .setValue(initial).onChange(v=>{update(v as RemoteSelection);change();}));
     };
     const connectionInputs:HTMLInputElement[]=[];
@@ -99,17 +102,30 @@ export class SyncSettingsView {
       connectionInputs.push(url);
       const regionBox=parent.createDiv();
       text(regionBox,tr("S3 region","S3 区域"),this.draft[regionKey],v=>this.draft[regionKey]=v,"us-east-1");
+      const styleKey=backup?"backupS3AddressStyle":"s3AddressStyle";
+      new Setting(regionBox).setName(tr("Bucket addressing","存储桶寻址")).setDesc(tr("For history cleanup; choose the URL style used by the provider.","用于历史清理，选择服务商的 URL 格式。")).addDropdown(d=>d.addOption("auto",tr("Automatic","自动")).addOption("path",tr("Path style","路径式")).addOption("virtual",tr("Virtual host","虚拟主机式")).setValue(this.draft[styleKey]).onChange(v=>{this.draft[styleKey]=v==="path"||v==="virtual"?v:"auto";change();}));
+      const roleKey=backup?"backupP2pRole":"p2pRole",stunKey=backup?"backupP2pStun":"p2pStun";
+      const peerBox=parent.createDiv();
+      new Setting(peerBox).setName(tr("Device role","设备角色")).addDropdown(d=>d.addOption("host",tr("Host (stores encrypted data)","主机（保存加密数据）")).addOption("client",tr("Peer","连接设备")).setValue(this.draft[roleKey]).onChange(v=>{this.draft[roleKey]=v==="host"?"host":"client";if(!backup)updateSyncVisibility();change();}));
+      text(peerBox,tr("STUN server (optional)","STUN 服务（可选）"),this.draft[stunKey],v=>this.draft[stunKey]=v,"stun:stun.example.org:3478",false,tr("Leave blank for LAN. Direct connectivity depends on the network; no TURN relay is used.","局域网留空。跨网连接取决于网络条件，不使用 TURN 中继。"));
       const userRow=new Setting(parent);
-      userRow.addText(t=>t.setValue(this.draft[usernameKey]).onChange(v=>{this.draft[usernameKey]=v;change();}));
+      let userInput!:HTMLInputElement;
+      userRow.addText(t=>{userInput=t.inputEl;t.setValue(this.draft[usernameKey]).onChange(v=>{this.draft[usernameKey]=v;change();});});
       const secretRow=new Setting(parent).setDesc(tr("Leave blank to retain saved credentials for this connection.","留空保留此连接已保存的凭证。"));
       secretRow.addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{if(backup)backupPassword=v;else password=v;change();});});
+      const cloudBox=parent.createDiv();
+      this.button(new Setting(cloudBox).setName(tr("Repository pointer","仓库指针")).setDesc(tr("Find or initialize a dedicated folder once. Share this pointer ID with the other devices.","首次查找或初始化专用文件夹，其他设备使用同一个指针 ID。")),tr("Find / initialize","查找 / 初始化"),()=>void this.run(async()=>{
+        const mode=backup?backupBackend:syncBackend;if(mode!=="onedrive"&&mode!=="gdrive")throw Error("Select a cloud drive");
+        return this.controller.initializeCloudRepository(mode,this.draft[urlKey],backup?backupPassword:password,backup?"backup":"sync");
+      },result=>{this.draft[usernameKey]=result.id;userInput.value=result.id;if(backup)backupPassword=result.secret;else password=result.secret;change();new Notice(tr("Cloud repository pointer ready.","云端仓库指针已就绪。"));}),false,true);
       text(parent,tr("Encryption passphrase","加密口令"),"",v=>{if(backup)backupPhrase=v;else passphrase=v;},"",true,tr("At least 12 characters. Save it somewhere safe; it cannot be recovered from the server.","至少 12 字符，请妥善保管；无法从服务端找回。"));
       return (mode:RemoteSelection)=>{
-        parent.hidden=mode==="off";regionBox.hidden=mode!=="s3";
-        userRow.setName(mode==="s3"?tr("Access key ID","访问密钥 ID"):tr("Username","用户名"));
-        secretRow.setName(mode==="s3"?tr("Secret access key","访问密钥"):tr("Password","密码"));
-        url.placeholder=mode==="s3"?"https://bucket.s3.region.amazonaws.com/prefix/":mode==="selfhost"?"https://host/vault/my-vault/":"https://host/dav/collection/";
-        instructions.setText(mode==="s3"?tr("Create a private bucket or dedicated prefix with conditional PutObject support. Enter its full HTTPS URL and an access key scoped to it.","创建支持条件 PutObject 的私有存储桶或专用前缀，填写完整 HTTPS 地址及仅对此范围授权的密钥。"):
+        parent.hidden=mode==="off";regionBox.hidden=mode!=="s3";peerBox.hidden=mode!=="p2p";const cloud=mode==="onedrive"||mode==="gdrive";cloudBox.hidden=!cloud;
+        userRow.setName(cloud?tr("Pointer ID","指针 ID"):mode==="s3"?tr("Access key ID","访问密钥 ID"):tr("Username","用户名"));
+        secretRow.setName(cloud?tr("OAuth credentials","OAuth 凭证"):mode==="s3"?tr("Secret access key","访问密钥"):tr("Password","密码"));
+        secretRow.setDesc(cloud?tr("Access token or JSON with clientId, refreshToken, optional clientSecret. Saved in Obsidian secret storage.","填写访问令牌或包含 clientId、refreshToken（可选 clientSecret）的 JSON，凭证保存在 Obsidian 密钥存储中。"):tr("Leave blank to retain saved credentials for this connection.","留空保留此连接已保存的凭证。"));
+        url.placeholder=mode==="s3"?"https://bucket.s3.region.amazonaws.com/prefix/":mode==="selfhost"||mode==="p2p"?"https://host/vault/my-vault/":mode==="onedrive"?"https://graph.microsoft.com/v1.0/me/drive/items/FOLDER_ID/":mode==="gdrive"?"https://drive.google.com/drive/folders/FOLDER_ID/":"https://host/dav/collection/";
+        instructions.setText(mode==="p2p"?tr("Use the updated sync-server for authenticated signaling only. Choose one always-online host; other devices connect directly to it.","使用新版同步服务进行身份验证与信令交换。选定一台保持在线的主机，其余设备直接连接。"):cloud?tr("Create a dedicated cloud folder, enter its API address and OAuth credentials, then find or initialize its pointer. Use the same folder and pointer on all devices.","新建专用云盘目录，填写 API 地址及 OAuth 凭证，再查找或初始化仓库指针。所有设备使用同一目录与指针。"):mode==="s3"?tr("Create a private bucket or dedicated prefix with conditional PutObject support. Enter its full HTTPS URL and an access key scoped to it.","创建支持条件 PutObject 的私有存储桶或专用前缀，填写完整 HTTPS 地址及仅对此范围授权的密钥。"):
           mode==="selfhost"?tr("Use the sync-server from this project. Enter its /vault/<name>/ URL; LAN connections require an explicit HTTP opt-in below.","使用本项目的 sync-server，填写 /vault/仓库名/ 地址；局域网 HTTP 需要在下方明确开启。"):
           tr("Create a dedicated empty WebDAV collection. The server must support strong ETags and conditional writes.","创建专用的空 WebDAV 目录，服务端必须支持强 ETag 和条件写入。"));
       };
@@ -149,7 +165,7 @@ export class SyncSettingsView {
         "0 表示关闭自动清理。需要服务端明确授权 GC。数量包含当前版本；过期对象在服务端宽限期后清理。"));
     updateSyncVisibility=()=>{
       syncSection.hidden=syncBackend==="off";updateSyncConnection(syncBackend);
-      syncInterval.hidden=schedule==="manual";remotePoll.hidden=schedule!=="live";gcSettings.hidden=syncBackend!=="selfhost";
+      syncInterval.hidden=schedule==="manual";remotePoll.hidden=schedule!=="live";gcSettings.hidden=!["selfhost","onedrive","gdrive","s3"].includes(syncBackend)&&!(syncBackend==="p2p"&&this.draft.p2pRole==="host");
     };
     updateSyncVisibility();
     heading(configuration,tr("Backup","备份"));
@@ -174,6 +190,23 @@ export class SyncSettingsView {
       upload.hidden=backupBackend==="off";
     };
     updateBackupVisibility();
+    heading(configuration,tr("Real-time collaboration","实时协作"));
+    let collabMode=this.draft.collaborationMode;
+    let updateCollab=()=>{};
+    new Setting(configuration).setName(tr("Collaboration service","协作服务"))
+      .setDesc(tr("Rich-text collaboration uses a separate real-time channel. Join a note from the command palette.","富文本协作使用独立实时通道，从命令面板加入当前笔记。"))
+      .addDropdown(d=>d.addOption("off",tr("Disabled","关闭")).addOption("sync",tr("Use synchronization service","使用同步服务"))
+        .addOption("server",tr("Separate real-time service","独立实时服务")).setValue(collabMode).onChange(v=>{collabMode=v as typeof collabMode;updateCollab();change();}));
+    const collabOptions=configuration.createDiv();
+    const collabConnection=collabOptions.createDiv();
+    guide(collabConnection,tr("Use the updated self-hosted server at /vault/<name>/. All participants need the same room passphrase.","使用新版自托管服务的 /vault/仓库名/ 地址；参与者需使用相同的加密口令。"));
+    text(collabConnection,tr("Service URL","服务地址"),this.draft.collaborationUrl,v=>this.draft.collaborationUrl=v,"https://host/vault/shared/");
+    text(collabConnection,tr("Username","用户名"),this.draft.collaborationUsername,v=>this.draft.collaborationUsername=v);
+    text(collabConnection,tr("Password","密码"),"",v=>collabPassword=v,"",true,tr("Leave blank to keep saved credentials.","留空保留已保存的凭证。"));
+    text(collabConnection,tr("Encryption passphrase","加密口令"),"",v=>collabPhrase=v,"",true);
+    text(collabOptions,tr("Display name","协作显示名称"),this.draft.collaborationName,v=>this.draft.collaborationName=v,"",false,tr("Defaults to your service username.","默认使用服务用户名。"));
+    guide(collabOptions,tr("A safety snapshot is taken before joining. While a note is collaborative, ordinary file synchronization is deferred. Rejoin after an interrupted session before releasing its protection.","加入前创建保护快照。协作期间暂停该笔记的普通文件同步；意外中断后应重新加入协作，再解除保护。"));
+    updateCollab=()=>{collabOptions.hidden=collabMode==="off";collabConnection.hidden=collabMode!=="server";};updateCollab();
     const advanced=details(configuration,tr("Connection and capacity limits","连接与容量限制"));
     toggle(advanced,tr("Allow insecure HTTP","允许非加密 HTTP"),"allowHttp",tr("Only for trusted LAN or loopback. HTTP authentication and traffic metadata are not TLS protected.","仅用于可信局域网或回环地址。HTTP 认证与流量元数据不受 TLS 保护。"));
     number(advanced,tr("Maximum single file (MiB)","单文件大小上限（MiB）"),"maxFileMiB",1,MAX_LIMIT_MIB,tr("Applies to synchronization and backup. Large files increase memory usage; the remote server may impose a smaller limit.","适用于同步与备份。大文件会增加内存占用，远端服务可能有更小的限制。"));
@@ -183,6 +216,7 @@ export class SyncSettingsView {
         syncBackend:syncBackend==="off"?this.draft.syncBackend:syncBackend as RemoteBackend,
         backupBackend:backupBackend==="off"?this.draft.backupBackend:backupBackend as RemoteBackend,
         url:syncBackend==="off"?"":this.draft.url,backupUrl:backupBackend==="off"?"":this.draft.backupUrl,
+        collaborationMode:collabMode,
         autoSync:syncBackend!=="off"&&schedule!=="manual",liveSync:syncBackend!=="off"&&schedule==="live",
         autoBackup:backupTiming==="scheduled",
         archiveScheduled:backupTiming==="scheduled"&&backupBackend!=="off"&&this.draft.archiveScheduled};
@@ -197,10 +231,12 @@ export class SyncSettingsView {
       if(syncBackend!=="off"&&!draft.url.trim())throw Error(tr("Enter the sync repository URL.","请输入同步仓库地址。"));
       if(backupBackend!=="off"&&!draft.backupUrl.trim())throw Error(tr("Enter the backup repository URL.","请输入备份仓库地址。"));
       for(const [backend,region] of [[syncBackend,draft.s3Region],[backupBackend,draft.backupS3Region]] as const)if(backend==="s3"&&!/^[a-z0-9-]{1,64}$/.test(region))throw Error(tr("Invalid S3 region.","S3 区域无效。"));
-      if([passphrase,backupPhrase].some(value=>value&&value.length<12))throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少 12 字符。"));
+      if([passphrase,backupPhrase,collabPhrase].some(value=>value&&value.length<12))throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少 12 字符。"));
       const c=readSyncConfig(draft);
-      if(c.url)c.url=normalizeRemoteUrl(c.url,c.allowHttp);
-      if(c.backupUrl)c.backupUrl=archiveUrl(c);
+      if(c.url)c.url=c.syncBackend==="onedrive"||c.syncBackend==="gdrive"?cloudFolder(c.syncBackend,c.url):normalizeRemoteUrl(c.url,c.allowHttp);
+      if(c.backupUrl){c.backupUrl=archiveUrl(c);if(c.backupBackend==="onedrive"||c.backupBackend==="gdrive")c.backupUrl=cloudFolder(c.backupBackend,c.backupUrl);}
+      if(c.collaborationMode==="server"){realtimeUrl(c.collaborationUrl,c.allowHttp);c.collaborationUrl=normalizeRemoteUrl(c.collaborationUrl,c.allowHttp);}
+      if(c.collaborationMode==="sync"){if(c.syncBackend!=="selfhost"&&c.syncBackend!=="p2p"&&c.syncBackend!=="webdav")throw Error(tr("Cloud storage requires a separate real-time service.","云端存储需要独立实时协作服务。"));realtimeUrl(c.url,c.allowHttp);}
       return c;
     };
     const testRow=new Setting(configuration).setName(tr("Validate and save","验证并保存"))
@@ -209,10 +245,12 @@ export class SyncSettingsView {
       const c=currentConfig(),old=this.controller.settings;
       this.saving=true;configuration.inert=true;this.updateStatus();
       try{
-      if(c.url&&(c.url!==old.url||c.username!==old.username||c.syncBackend!==old.syncBackend||c.s3Region!==old.s3Region||c.allowHttp!==old.allowHttp||password||passphrase||c.autoSync&&!old.autoSync||c.remoteHistoryKeep!==old.remoteHistoryKeep))
-        await this.controller.testConfiguration(c,"sync",password,passphrase);
-      if(c.backupUrl&&(c.backupUrl!==old.backupUrl||c.backupUsername!==old.backupUsername||c.backupBackend!==old.backupBackend||c.backupS3Region!==old.backupS3Region||c.allowHttp!==old.allowHttp||backupPassword||backupPhrase||c.archiveScheduled&&!old.archiveScheduled))
-        await this.controller.testConfiguration(c,"backup",backupPassword,backupPhrase);
+      if(c.url&&(c.url!==old.url||c.username!==old.username||c.syncBackend!==old.syncBackend||c.s3Region!==old.s3Region||c.s3AddressStyle!==old.s3AddressStyle||c.p2pRole!==old.p2pRole||c.p2pStun!==old.p2pStun||c.allowHttp!==old.allowHttp||password||passphrase||c.autoSync&&!old.autoSync||c.remoteHistoryKeep!==old.remoteHistoryKeep))
+        {const result=await this.controller.testConfiguration(c,"sync",password,passphrase);if(result.rotated)password=result.password;}
+      if(c.backupUrl&&(c.backupUrl!==old.backupUrl||c.backupUsername!==old.backupUsername||c.backupBackend!==old.backupBackend||c.backupS3Region!==old.backupS3Region||c.backupS3AddressStyle!==old.backupS3AddressStyle||c.backupP2pRole!==old.backupP2pRole||c.backupP2pStun!==old.backupP2pStun||c.allowHttp!==old.allowHttp||backupPassword||backupPhrase||c.archiveScheduled&&!old.archiveScheduled))
+        {const result=await this.controller.testConfiguration(c,"backup",backupPassword,backupPhrase);if(result.rotated)backupPassword=result.password;}
+      if(c.collaborationMode!=="off"&&(c.collaborationMode!==old.collaborationMode||c.collaborationUrl!==old.collaborationUrl||c.collaborationUsername!==old.collaborationUsername||c.url!==old.url||c.username!==old.username||c.allowHttp!==old.allowHttp||collabPassword||collabPhrase||password||passphrase))
+        await this.controller.testCollaboration(c,collabPassword,collabPhrase,password,passphrase);
       await this.save({...this.read(),sync:c});
       if(c.url&&(password||passphrase)){
         if(!await this.controller.setCredentials(password,passphrase))new Notice(tr("Credentials remain in this session only on this Obsidian version.","当前 Obsidian 版本不支持密钥存储，凭证仅保留于本次会话。"));
@@ -220,7 +258,8 @@ export class SyncSettingsView {
       if(c.backupUrl&&(backupPassword||backupPhrase)){
         if(!await this.controller.setCredentials(backupPassword,backupPhrase,"backup"))new Notice(tr("Backup credentials are available in this session only.","备份凭证仅在本次会话有效。"));
       }
-      password="";passphrase="";backupPassword="";backupPhrase="";
+      if(c.collaborationMode==="server"&&(collabPassword||collabPhrase))await this.controller.setCredentials(collabPassword,collabPhrase,"collaboration");
+      password="";passphrase="";backupPassword="";backupPhrase="";collabPassword="";collabPhrase="";
       root.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(input=>input.value="");
       this.draft=this.controller.settings;connectionInputs[0]!.value=this.draft.url;connectionInputs[1]!.value=this.draft.backupUrl;this.unsaved=false;
       updateActionVisibility();this.renderBackups();this.updateStatus();
@@ -228,9 +267,12 @@ export class SyncSettingsView {
       }finally{this.saving=false;configuration.inert=false;this.updateStatus();}
     }),true,true);
     const testSync=new Setting(configuration).setName(tr("Sync connection","同步连接"));
-    this.button(testSync,tr("Test connection","测试连接"),()=>void this.run(()=>this.controller.testConfiguration(currentConfig(),"sync",password,passphrase),()=>{new Notice(tr("Connection and conditional writes verified.","连接及条件写入验证通过。"));}),false,true);
+    this.button(testSync,tr("Test connection","测试连接"),()=>void this.run(()=>this.controller.testConfiguration(currentConfig(),"sync",password,passphrase),result=>{if(result.rotated){password=result.password;change();}new Notice(tr("Connection and conditional writes verified.","连接及条件写入验证通过。"));}),false,true);
     const testBackup=new Setting(configuration).setName(tr("Backup connection","备份连接"));
-    this.button(testBackup,tr("Test backup connection","测试备份连接"),()=>void this.run(()=>this.controller.testConfiguration(currentConfig(),"backup",backupPassword,backupPhrase),()=>{new Notice(tr("Backup connection verified.","备份连接验证通过。"));}),false,true);
+    this.button(testBackup,tr("Test backup connection","测试备份连接"),()=>void this.run(()=>this.controller.testConfiguration(currentConfig(),"backup",backupPassword,backupPhrase),result=>{if(result.rotated){backupPassword=result.password;change();}new Notice(tr("Backup connection verified.","备份连接验证通过。"));}),false,true);
+    const testCollab=new Setting(configuration).setName(tr("Real-time service","实时协作服务"));
+    this.button(testCollab,tr("Test collaboration connection","测试协作连接"),()=>void this.run(()=>this.controller.testCollaboration(currentConfig(),collabPassword,collabPhrase,password,passphrase),()=>{new Notice(tr("Real-time service verified.","实时协作连接验证通过。"));}),false,true);
+    const originalUpdateCollab=updateCollab;updateCollab=()=>{originalUpdateCollab();testCollab.settingEl.hidden=collabMode==="off";};updateCollab();
     heading(root,tr("Operations and history","操作与历史"));
     const job=new Setting(root).setName(tr("Local backup","本地备份"));
     this.button(job,tr("Backup now","立即备份"),()=>void this.run(()=>this.controller.backup(),()=>this.refreshBackups()));
@@ -268,11 +310,13 @@ export class SyncSettingsView {
     this.button(gcRow,tr("Clean now","立即清理"),()=>confirm(this.app,tr("Clean remote history","清理远端历史"),
       tr("Only the configured number of recent versions is retained. Expired remote versions cannot be restored after collection.","仅保留设置中的最近版本数量。清理后的远端历史无法恢复。"),
       async()=>{const result=await this.controller.garbageCollect();new Notice(tr("Removed objects: ","已清理对象：")+result.deleted+" · "+fmt(result.bytes));this.remoteEl.empty();}));
+    const recover=new Setting(remoteHistory).setName(tr("Recover interrupted cloud cleanup","恢复中断的云端清理"));
+    this.button(recover,tr("Recover pointer","恢复指针"),()=>confirm(this.app,tr("Recover cloud pointer","恢复云端指针"),tr("Only proceed after every other device has stopped cleanup. This releases the interrupted maintenance lock.","确认其他设备均已停止清理后再继续。此操作将解除中断的维护锁。"),()=>this.controller.recoverCloudHistory()));
     this.remoteEl=remoteHistory.createDiv();
     const updateActionVisibility=()=>{
       const c=this.controller.settings;
       testSync.settingEl.hidden=syncBackend==="off";testBackup.settingEl.hidden=backupBackend==="off";
-      sync.settingEl.hidden=!c.url;archiveHistory.hidden=!c.backupUrl;remoteHistory.hidden=!c.url;gcRow.settingEl.hidden=c.syncBackend!=="selfhost"||!c.remoteHistoryKeep;
+      recover.settingEl.hidden=!c.url||!["onedrive","gdrive","s3"].includes(c.syncBackend);sync.settingEl.hidden=!c.url;archiveHistory.hidden=!c.backupUrl;remoteHistory.hidden=!c.url;gcRow.settingEl.hidden=(!["selfhost","onedrive","gdrive","s3"].includes(c.syncBackend)&&!(c.syncBackend==="p2p"&&c.p2pRole==="host"))||!c.remoteHistoryKeep;
     };
     const oldSyncVisibility=updateSyncVisibility;updateSyncVisibility=()=>{oldSyncVisibility();updateActionVisibility();};
     const oldBackupVisibility=updateBackupVisibility;updateBackupVisibility=()=>{oldBackupVisibility();updateActionVisibility();};

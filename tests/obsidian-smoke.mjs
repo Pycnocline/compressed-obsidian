@@ -1916,12 +1916,9 @@ try {
     await waitFor(()=>ev(`!${c}.busy`),"history read");
     assert(await ev('document.querySelector(".compressed-sync-settings").textContent.includes("WebDAV")'));
     const credentials=await ev('[...document.querySelectorAll(".compressed-sync-settings input[type=password]")].map(input=>({label:input.closest(".setting-item").querySelector(".setting-item-name").textContent,value:input.value}))');
-    assert.deepEqual(credentials,[
-      {label:"Backup password",value:""},
-      {label:"Backup encryption passphrase",value:""},
-      {label:"WebDAV password",value:""},
-      {label:"Encryption passphrase",value:""},
-    ]);
+    assert.equal(credentials.length,6,"sync, backup and independent collaboration credential fields");
+    assert.deepEqual(credentials.map(x=>x.label),Array.from({length:3},()=>["Password","Encryption passphrase"]).flat());
+    assert(credentials.every(x=>x.value===""),"stored secrets are never rendered into settings inputs");
     await waitFor(()=>ev('(()=>{const e=document.querySelector(".compressed-sync-settings");if(!e)return false;const r=e.getBoundingClientRect();return r.width>100&&r.left>=-1&&r.right<=innerWidth+1})()'),"sync surface stable");
     const bounds=await ev(`(()=>{const e=document.querySelector(".compressed-sync-settings"),r=e.getBoundingClientRect();return {w:e.clientWidth,scroll:e.scrollWidth,left:r.left,right:r.right}})()`);
     assert(bounds.scroll<=bounds.w+2&&bounds.left>=-1&&bounds.right<=await ev("innerWidth")+1,JSON.stringify(bounds));

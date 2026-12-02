@@ -1,0 +1,156 @@
+import {WebSocketServer} from "ws";
+import {mkdir,readFile,open,rename,stat,unlink} from "node:fs/promises";
+import {join} from "node:path";
+import {randomUUID} from "node:crypto";
+const MAX_FRAME=12*1024*1024,MAX_LOG=96*1024*1024,MAX_CLIENTS=32;
+const token=/^[a-f0-9]{64}$/;
+const validCipher=(v,max=MAX_FRAME-1024)=>typeof v==="string"&&v.length>=40&&v.length<=max&&/^[A-Za-z0-9+/]+={0,2}$/.test(v);
+const send=(ws,value)=>{if(ws.readyState!==1)return;if(ws.bufferedAmount>MAX_LOG){ws.close(1013,"Backpressure");return;}ws.send(JSON.stringify(value));};
+const safeId=v=>typeof v==="string"&&/^[a-f0-9-]{36}$/.test(v);
+export function attachRealtime(server,{root,authenticate}){
+  const wss=new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false,maxFragments:4096});
+  const rooms=new Map(),peers=new Map();
+  function queue(room,fn){const p=room.queue.catch(()=>{}).then(fn);room.queue=p;return p;}
+  function roomFor(namespace,id){
+    const key=namespace+"/"+id;
+    let room=rooms.get(key);
+    if(!room){
+      if(rooms.size>=128)throw Error("Too many active rooms");
+      const dir=join(root,namespace,".realtime"),file=join(dir,id+".jsonl");
+      room={key,dir,file,clients:new Set(),owner:null,seq:0,bytes:0,queue:Promise.resolve(),loaded:false,awareness:new Map()};
+      rooms.set(key,room);
+    }
+    return room;
+  }
+  async function load(room){
+    if(room.loaded)return;
+    await mkdir(room.dir,{recursive:true,mode:0o700});
+    try{
+      const info=await stat(room.file);if(info.size>MAX_LOG)throw Error("Room log too large");
+      const raw=await readFile(room.file,"utf8");room.bytes=info.size;
+      const frames=raw.trim().split("\n").filter(Boolean).map(JSON.parse);
+      let seq=0;
+      for(const frame of frames){
+        if(!Number.isSafeInteger(frame.seq)||frame.seq<=seq||!validCipher(frame.data))throw Error("Corrupt collaboration history");
+        seq=frame.seq;
+      }
+      room.seq=seq;
+    }catch(e){if(e.code!=="ENOENT")throw e;}
+    room.loaded=true;
+  }
+  async function replay(room,ws){
+    if(!room.seq)return;
+    const raw=await readFile(room.file,"utf8");
+    for(const line of raw.trim().split("\n")){
+      if(ws.readyState!==1)return;
+      const frame=JSON.parse(line);
+      // Send sequentially so a late join cannot buffer an unbounded replay.
+      await new Promise((resolve,reject)=>ws.send(JSON.stringify({type:"update",...frame}),e=>e?reject(e):resolve()));
+    }
+  }
+  function promote(room){
+    if(room.seq||room.owner)return;
+    const next=[...room.clients].find(c=>c.readyState===1);
+    if(next){room.owner=next;send(next,{type:"bootstrap"});}
+  }
+  const broadcast=(room,value,except)=>{for(const c of room.clients)if(c!==except)send(c,value);};
+  server.on("upgrade",(req,socket,head)=>{
+    const match=/^\/vault\/([a-zA-Z0-9_-]{1,80})\/realtime$/.exec(req.url??"");
+    if(!match){socket.destroy();return;}
+    if(wss.clients.size>=256){socket.destroy();return;}
+    wss.handleUpgrade(req,socket,head,ws=>wss.emit("connection",ws,match[1]));
+  });
+  wss.on("connection",(ws,namespace)=>{
+    let context,room,peerRoom,authenticated=false,closed=false,chain=Promise.resolve(),pending=0;
+    const id=randomUUID();
+    const authTimer=setTimeout(()=>ws.close(1008,"Authentication required"),8000);
+    let alive=true;ws.on("pong",()=>{alive=true;});
+    const timer=setInterval(()=>{if(!alive){ws.terminate();return;}alive=false;ws.ping();},25000);
+    const close=()=>{
+      if(closed)return;closed=true;clearTimeout(authTimer);clearInterval(timer);
+      if(room)void queue(room,async()=>{
+        room.clients.delete(ws);room.awareness.delete(ws);broadcast(room,{type:"left",peer:id});
+        if(room.owner===ws)room.owner=null;
+        promote(room);
+        if(!room.clients.size)rooms.delete(room.key);
+      });
+      if(peerRoom){
+        peerRoom.clients.delete(id);
+        if(peerRoom.host===id)peerRoom.host=null;
+        for(const c of peerRoom.clients.values())send(c,{type:"peer-left",peer:id});
+        if(!peerRoom.clients.size)peers.delete(namespace);
+      }
+    };
+    ws.on("close",close);ws.on("error",()=>ws.terminate());
+    ws.on("message",(raw,binary)=>{
+      if(binary||closed||++pending>64){ws.close(1008,"Invalid frame");return;}
+      chain=chain.then(async()=>{
+        if(closed)return;
+        const msg=JSON.parse(raw.toString());
+        if(!authenticated){
+          if(msg.type!=="auth"||typeof msg.username!=="string"||msg.username.length>128||typeof msg.password!=="string"||msg.password.length>4096||!authenticate(namespace,msg.username,msg.password))throw Error("Unauthorized");
+          authenticated=true;clearTimeout(authTimer);
+          if(msg.mode==="probe"){send(ws,{type:"probe-ok",version:1});return;}
+          if(msg.mode==="collab"&&token.test(msg.room)){
+            room=roomFor(namespace,msg.room);context="collab";
+            await queue(room,async()=>{
+              if(room.clients.size>=MAX_CLIENTS)throw Error("Room is full");
+              await load(room);if(closed)return;
+              room.clients.add(ws);
+              send(ws,{type:"hello",peer:id});
+              await replay(room,ws);
+              if(room.seq){send(ws,{type:"ready",seq:room.seq});for(const a of room.awareness.values())send(ws,a);}
+              else if(!room.owner){room.owner=ws;send(ws,{type:"bootstrap"});}
+              else send(ws,{type:"waiting"});
+            });
+            return;
+          }
+          if(msg.mode==="peer"&&(msg.role==="host"||msg.role==="client")){
+            context="peer";
+            peerRoom=peers.get(namespace);
+            if(!peerRoom){peerRoom={clients:new Map(),host:null};peers.set(namespace,peerRoom);}
+            if(peerRoom.clients.size>=MAX_CLIENTS)throw Error("Peer room is full");
+            if(msg.role==="host"&&peerRoom.host)throw Error("A host is already connected");
+            peerRoom.clients.set(id,ws);if(msg.role==="host")peerRoom.host=id;
+            send(ws,{type:"peer-hello",peer:id,host:peerRoom.host,clients:[...peerRoom.clients.keys()].filter(p=>p!==id)});
+            if(msg.role==="host")for(const [p,c] of peerRoom.clients)if(p!==id)send(c,{type:"peer-host",peer:id});
+            return;
+          }
+          throw Error("Unknown real-time protocol");
+        }
+        if(context==="peer"){
+          const target=peerRoom.clients.get(msg.to);
+          if(msg.type!=="signal"||!target||msg.to===id||(![id,msg.to].includes(peerRoom.host))||typeof msg.data!=="string"||msg.data.length>65536)throw Error("Invalid peer signal");
+          send(target,{type:"signal",from:id,data:msg.data});return;
+        }
+        await queue(room,async()=>{
+          if(!room.clients.has(ws))throw Error("Room not joined");
+          if(msg.type==="awareness"){
+            if(!room.seq||!validCipher(msg.data,65536)||!Number.isInteger(msg.client)||msg.client<0||msg.client>4294967295)throw Error("Invalid presence update");
+            const frame={type:"awareness",peer:id,client:msg.client,data:msg.data};room.awareness.set(ws,frame);broadcast(room,frame,ws);return;
+          }
+          if(msg.type==="compact"){
+            if(!room.seq||msg.seq!==room.seq){send(ws,{type:"compact-retry",seq:room.seq});return;}
+            if(!validCipher(msg.data))throw Error("Invalid compacted state");
+            const line=JSON.stringify({seq:room.seq,data:msg.data})+"\n",temp=room.file+"."+randomUUID()+".tmp";
+            try{const h=await open(temp,"wx",0o600);try{await h.writeFile(line);await h.sync();}finally{await h.close();}await rename(temp,room.file);room.bytes=Buffer.byteLength(line);}finally{await unlink(temp).catch(()=>{});}
+            send(ws,{type:"compacted",seq:room.seq});return;
+          }
+          if(msg.type!=="update"||!validCipher(msg.data)||!safeId(msg.id))throw Error("Invalid collaboration update");
+          if(!room.seq&&room.owner!==ws)throw Error("Room not initialized");
+          const first=!room.seq,seq=room.seq+1,line=JSON.stringify({seq,data:msg.data})+"\n",size=Buffer.byteLength(line);
+          if(room.bytes+size>MAX_LOG)throw Error("Room log capacity exceeded");
+          const h=await open(room.file,"a",0o600);
+          try{await h.writeFile(line);await h.sync();}finally{await h.close();}
+          room.seq=seq;room.bytes+=size;
+          broadcast(room,{type:"update",seq,data:msg.data},ws);
+          send(ws,{type:"ack",seq,id:msg.id});
+          if(first){room.owner=null;broadcast(room,{type:"ready",seq},null);}
+        });
+      }).catch(e=>{send(ws,{type:"error",message:String(e.message??e).slice(0,200)});ws.close(1008,"Protocol rejected");}).finally(()=>{pending--;});
+    });
+  });
+  const close=()=>{for(const ws of wss.clients)ws.terminate();wss.close();};
+  server.on("close",close);
+  return {close};
+}

@@ -20,7 +20,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile){
   const vault=join(root,name,"vault"),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid),debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -38,9 +38,9 @@ async function launch(name,mobile){
   const ws=new WebSocket(target.webSocketDebuggerUrl);host.ws=ws;
   await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});
   let serial=0;const pending=new Map();
-  ws.onmessage=({data})=>{const m=JSON.parse(data),task=pending.get(m.id);if(!task)return;pending.delete(m.id);clearTimeout(task.timer);m.error?task.reject(Error(JSON.stringify(m.error))):task.resolve(m.result);};
+  ws.onmessage=({data})=>{const m=JSON.parse(data);if(m.method==="Runtime.exceptionThrown"||m.method==="Runtime.consoleAPICalled"&&["error","warning"].includes(m.params?.type)){host.logs.push(JSON.stringify(m.params).slice(0,5000));if(host.logs.length>40)host.logs.shift();}const task=pending.get(m.id);if(!task)return;pending.delete(m.id);clearTimeout(task.timer);m.error?task.reject(Error(JSON.stringify(m.error))):task.resolve(m.result);};
   const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout "+method));},30000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}));});
-  const ev=host.ev=async expression=>{const r=await send("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description??r.exceptionDetails.text);return r.result.value;};
+  await send("Runtime.enable");host.send=send;const ev=host.ev=async expression=>{const r=await send("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description??r.exceptionDetails.text);return r.result.value;};
   await wait(()=>ev("typeof app!=='undefined'&&app.workspace.layoutReady"),name+" ready");
   assert.equal(await ev("app.vault.adapter.getBasePath()"),vault);
   await ev('[...document.querySelectorAll("button")].find(b=>b.textContent==="Trust author and enable plugins")?.click()');
@@ -59,7 +59,7 @@ const disk=(host,path)=>readFile(join(host.vault,path),"utf8");
 const close=(host,path)=>host.ev("app.workspace.iterateAllLeaves(l=>{if(l.getViewState()?.state?.file==="+JSON.stringify(path)+")l.detach()})");
 const assertClean=r=>{assert.deepEqual(r.conflicts,[],JSON.stringify(r));assert.deepEqual(r.deferred,[],JSON.stringify(r));};
 try{
-  server=createSyncServer({root:join(root,"remote"),enableGc:true,accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared"],gc:true},{username:"phone",password:"phone-fixture",vaults:["shared"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
+  server=createSyncServer({root:join(root,"remote"),enableGc:true,accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared","peer-fixture"],gc:true},{username:"phone",password:"phone-fixture",vaults:["shared","peer-fixture"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   const url="http://127.0.0.1:"+server.address().port+"/vault/shared/",phrase="synthetic shared sync passphrase";
   const a=await launch("desktop",false),b=await launch("phone",true);
@@ -153,45 +153,44 @@ try{
     await wait(async()=>await disk(b,"Start.md")==="automatic live change\n","automatic propagation",30000);
     assert.equal(await b.ev("window.__full"),before.full);assert(await b.ev("window.__delta")>before.delta);
   });
-  await step("Open note coediting merges simultaneous same-line edits and updates the mounted native editors",async()=>{
+  await step("Rich-text CRDT collaboration converges concurrent character edits, formatting and presence",async()=>{
     const file="Start.md",base="alpha center omega 😀\n";
+    if(process.env.COLLAB_ONLY==="1"){assertClean(await sync(a));assertClean(await sync(b));}
     await modify(a,file,base);
+    if(process.env.COLLAB_ONLY==="1"){assertClean(await sync(a));assertClean(await sync(b));}
     await wait(async()=>await disk(b,file)===base,"coediting base propagation");
-    const native="app.workspace.getActiveViewOfType(app.workspace.activeLeaf.view.constructor)";
-    for(const host of [a,b]){
+    const native="app.workspace.activeLeaf.view";
+    const rich='document.querySelector(".workspace-leaf.mod-active .compressed-note-content")';
+    const session=controller+".collaborationFor('Start.md')";
+    for(const [host,name] of [[a,"Desktop author"],[b,"Phone author"]]){
+      await settings(host,{collaborationMode:"sync",collaborationName:name});
       await host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath('Start.md'),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:true});"));
-      await wait(()=>host.ev(native+"?.file?.path==='Start.md'&&"+native+"?.editor?.getValue()==="+JSON.stringify(base)),"live editors mounted");
+      await wait(()=>host.ev(native+"?.file?.path==='Start.md'&&"+native+"?.editor?.getValue()==="+JSON.stringify(base)+"&&!!("+rich+")"),"rich editors mounted");
+      await wait(()=>host.ev("!"+controller+".busy"),"controller idle");
       assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:collaborate-note')"));
-      await wait(()=>host.ev(controller+".isCollaborating('Start.md')&&!document.querySelector('.compressed-editor-active')"),"native collaboration editor");
+      await wait(()=>host.ev(session+"?.status==='online'&&("+rich+")?.isContentEditable"),"rich collaboration online",12000).catch(async e=>{console.log("Collaboration startup diagnostic",await host.ev("JSON.stringify({session:"+session+"?{status:"+session+".status,error:"+session+".error,initialized:"+session+".initialized,started:"+session+".started}:null,rich:!!("+rich+"),editable:("+rich+")?.isContentEditable,notice:[...document.querySelectorAll('.notice')].map(x=>x.textContent),state:document.querySelector('.compressed-collab-status')?.textContent})"));throw e;});
     }
-    const replace=(host,from,to,text)=>host.ev(expression("const e="+native+".editor;e.replaceRange("+JSON.stringify(text)+",{line:0,ch:"+from+"},{line:0,ch:"+to+"});e.setCursor({line:0,ch:9});"));
-    await Promise.all([replace(a,0,5,"First"),replace(b,13,18,"Last")]);
-    const expected="First center Last 😀\n";
-    await wait(async()=>await disk(a,file)===expected&&await disk(b,file)===expected,"open clients converge",30000);
+    for(const host of [a,b])await wait(()=>host.ev(session+"?.members.length===2"),"two visible collaborators");
+    const edit=(host,code)=>host.ev(expression("const el="+rich+",editor=el.__lexicalEditor;if(!editor)throw Error('Lexical root missing');editor.update(()=>{const root=editor.getEditorState()._nodeMap.get('root'),node=root.getFirstChild().getFirstChild();"+code+"},{discrete:true})"));
+    // Disconnect both clients, then edit the same location concurrently. Both
+    // updates must survive reconnection; no line-based conflict resolution.
+    await Promise.all([a.ev(session+".socket.close(4000,'fixture reconnect')"),b.ev(session+".socket.close(4000,'fixture reconnect')")]);
+    await Promise.all([a,b].map(host=>wait(()=>host.ev(session+"?.status==='offline'"),"offline state")));
+    await Promise.all([edit(a,"node.spliceText(6,0,'LEFT ',true)"),edit(b,"node.spliceText(6,0,'RIGHT ',true)")]);
+    await wait(async()=>{const x=await disk(a,file),y=await disk(b,file);return x===y&&x.includes("LEFT ")&&x.includes("RIGHT ");},"concurrent offline character convergence",30000);
+    await edit(a,"node.toggleFormat('bold')");
+    await wait(async()=>{const x=await disk(a,file),y=await disk(b,file);return x===y&&x.includes('**');},"rich formatting convergence",30000);
+    await a.ev(expression("const el="+rich+",editor=el.__lexicalEditor;el.focus();editor.update(()=>{editor.getEditorState()._nodeMap.get('root').getFirstChild().getFirstChild().select(2,2)},{discrete:true})"));
+    await wait(()=>b.ev(session+".members.length===2&&[..."+session+".awareness.getStates().values()].some(s=>s.name==='Desktop author'&&s.anchorPos!==null)"),"remote relative cursor position");
+    await wait(()=>b.ev("document.querySelector('.compressed-collab-cursors')?.childElementCount>0"),"rendered remote cursor");
+    const before=await disk(a,file);assert.equal(before,await disk(b,file));
     for(const host of [a,b]){
-      assert.equal(await host.ev(native+".editor.getValue()"),expected);
-      assert.deepEqual(await host.ev(native+".editor.getCursor()"),{line:0,ch:9});
-    }
-    await Promise.all([replace(a,6,12,"LEFT"),replace(b,6,12,"RIGHT")]);
-    const losing=await wait(async()=>{
-      for(const host of [a,b]){
-        if(await host.ev("!"+controller+".busy&&"+controller+".report?.conflicts?.some(c=>c.path==='vault/Start.md')"))return host;
-      }
-      return null;
-    },"conflicting replacements are preserved");
-    const versions=await losing.ev(controller+".conflictVersions("+controller+".report.conflicts.find(c=>c.path==='vault/Start.md'))");
-    assert(versions.some(x=>x.side==="base"&&x.text===expected),JSON.stringify(versions));
-    assert(!new Set(versions.filter(x=>x.side!=="base").map(x=>x.text)).has(expected));
-    const resolved=await losing.ev(controller+".resolve("+controller+".report.conflicts.find(c=>c.path==='vault/Start.md'),'remote')");
-    assertClean(resolved);assert.deepEqual(resolved.errors,[]);
-    const winning=versions.find(x=>x.side==="remote").text;
-    for(const host of [a,b]){
-      assert.equal(await host.ev(native+".editor.getValue()"),winning);
       assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:collaborate-note')"));
-      assert(!await host.ev(controller+".isCollaborating('Start.md')"));
+      await wait(()=>host.ev("!"+controller+".isCollaborating('Start.md')"),"leave collaboration");
       await close(host,file);
     }
-    await settings(a,{autoSync:false,liveSync:false});await settings(b,{autoSync:false,liveSync:false});
+    await settings(a,{autoSync:false,liveSync:false,collaborationMode:"off"});await settings(b,{autoSync:false,liveSync:false,collaborationMode:"off"});
+    assertClean(await sync(a));assertClean(await sync(b));assert.equal(await disk(a,file),await disk(b,file));
   });
   await step("Encrypted off-device backup can be downloaded and restored independently of synchronized content",async()=>{
     const archiveUrl="http://127.0.0.1:"+server.address().port+"/vault/archive/";
@@ -234,13 +233,26 @@ try{
       const row=(name)=>'[...('+page+').querySelectorAll(".setting-item")].find(row=>row.querySelector(".setting-item-name")?.textContent==='+JSON.stringify(name)+')';
       const change=(name,value)=>host.ev(expression("const input=("+row(name)+").querySelector('select');input.value="+JSON.stringify(value)+";input.dispatchEvent(new Event('change',{bubbles:true}))"));
       const visible=async name=>host.ev("!!("+row(name)+")?.getClientRects().length");
-      assert.equal(await host.ev("("+page+").querySelectorAll('input[type=password]').length"),4);
+      assert.equal(await host.ev("("+page+").querySelectorAll('input[type=password]').length"),6);
       await change("Synchronization method","off");
       assert(!await visible("When to sync"),"disabled sync hides connection and scheduling");
       await change("Synchronization method","s3");
       assert(await visible("When to sync"),"S3 shows connection and scheduling");
       assert(await host.ev("Array.from(("+page+").querySelectorAll('.setting-item')).some(row=>row.querySelector('.setting-item-name')?.textContent==='S3 region'&&row.getClientRects().length)"));
+      await change("Synchronization method","p2p");
+      assert(await visible("Device role"),"peer configuration is available");
+      assert(!await visible("S3 region"),"peer mode hides S3-only controls");
+      for(const mode of ["onedrive","gdrive"]){
+        await change("Synchronization method",mode);
+        assert(await visible("Pointer ID"),mode+" pointer ID");
+        assert(await visible("OAuth credentials"),mode+" OAuth credential");
+        assert(!await visible("Device role"),mode+" hides peer-only controls");
+      }
       await change("Synchronization method","webdav");
+      await change("Collaboration service","server");
+      assert(await visible("Service URL"),"independent collaboration endpoint");
+      await change("Collaboration service","off");
+      assert(!await visible("Service URL"),"disabled collaboration hides endpoint");
       await change("When to back up","scheduled");
       assert(await visible("Backup interval (minutes)"),"scheduled mode reveals interval");
       await host.ev(expression("const input=("+row("Backup interval (minutes)") +").querySelector('input');input.value='73';input.dispatchEvent(new Event('input',{bubbles:true}));("+button("Save")+").click()"));
@@ -273,8 +285,27 @@ try{
     assert(Math.abs((geometry.left.top+geometry.left.bottom)/2-(geometry.right.top+geometry.right.bottom)/2)<=2,JSON.stringify(geometry));
     assert(Math.abs(geometry.left.height-geometry.rightRow.height)<=2,JSON.stringify(geometry));
   });
+  await step("Direct WebRTC peer synchronization uses the device host, not server object storage",async()=>{
+    await close(a,"Start.md");await close(b,"Start.md");
+    const peerUrl="http://127.0.0.1:"+server.address().port+"/vault/peer-fixture/";
+    for(const [host,username,role] of [[a,"desktop","host"],[b,"phone","client"]]){
+      await settings(host,{url:peerUrl,username,syncBackend:"p2p",p2pRole:role,p2pStun:"",autoSync:false,autoBackup:false,collaborationMode:"off",remoteHistoryKeep:0});
+      await host.ev(controller+".setCredentials("+JSON.stringify(username+"-fixture")+","+JSON.stringify(phrase)+")");
+    }
+    await a.ev(expression("await app.vault.create('Peer-only.md','Initial peer note');await app.vault.createBinary('Peer-data.bin',Uint8Array.from({length:100000},(_,i)=>i%251).buffer)"));
+    assertClean(await sync(a));assertClean(await sync(b));
+    assert.equal(await disk(b,"Peer-only.md"),"Initial peer note");
+    assert.deepEqual(await readFile(join(a.vault,"Peer-data.bin")),await readFile(join(b.vault,"Peer-data.bin")));
+    await modify(b,"Peer-only.md","Changed from peer");
+    assertClean(await sync(b));assertClean(await sync(a));
+    assert.equal(await disk(a,"Peer-only.md"),"Changed from peer");
+    await assert.rejects(readFile(join(root,"remote","peer-fixture","head.json")));
+    await settings(a,{remoteHistoryKeep:1});
+    assert.equal((await a.ev(controller+".garbageCollect()")).retained,1);
+    assertClean(await sync(b));
+  });
   console.log("PASS "+count+" two-host synchronization checks (desktop and emulated phone).");
-}catch(e){console.error(e);for(const host of hosts)console.error(host.logs.join("").slice(-3000));process.exitCode=1;}
+}catch(e){console.error(e);for(const host of hosts)console.error(host.logs.join("\n").slice(-20000));process.exitCode=1;}
 finally{
   for(const host of hosts){host.ws?.close();try{process.kill(-host.child.pid,"SIGTERM");}catch{}}
   await sleep(500);

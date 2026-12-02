@@ -247,7 +247,13 @@ export class SyncEngine {
     }
     return {restored,unchanged:targets.length-planned.length,deferred,errors};
   });}
-  async sync(remote:WebDavRepository,scope:Scope,resolution?:Resolution,force=false,incremental=false,mergeNotes=true,collaborative:(key:string)=>boolean=()=>false):Promise<SyncReport>{return this.run(async()=>{
+  async protectNote(path:string){return this.run(async()=>{
+    await this.source.flush();const item=await this.source.read(path);
+    if(item.size>this.fileLimit)throw Error("File exceeds configured limit");
+    const hash=await sha256(item.bytes);await this.storage.put(hash,item.bytes);
+    await this.protectSync([{path,hash,size:item.size}]);
+  });}
+  async sync(remote:WebDavRepository,scope:Scope,resolution?:Resolution,force=false,incremental=false,mergeNotes=true,collaborative:(key:string)=>boolean=()=>false,paused:(key:string)=>boolean=()=>false):Promise<SyncReport>{return this.run(async()=>{
     const local=await this.capture({...scope,plugins:false},force,incremental),state=this.state!;
     const localIndex=local.find(e=>e.path===INDEX_KEY);
     if(localIndex)readIndex(new TextDecoder("utf-8",{fatal:true}).decode(await this.storage.get(localIndex)));
@@ -256,7 +262,13 @@ export class SyncEngine {
     if(baseline&&(!head.etag||baseline.salt!==head.salt))throw Error("Known remote repository is missing or replaced; refusing to recreate it. Use a new collection URL or restore the remote repository.");
     if(!baseline&&state.baselines.length>=16)throw Error("Too many remote repositories configured");
     const base=entriesByPath(baseline?.entries??[]),l=entriesByPath(local),target=entriesByPath(head.entries);
-    const actions=reconcile(local,head.entries,baseline?.entries??[],path=>included(path,scope));
+    const allActions=reconcile(local,head.entries,baseline?.entries??[],path=>included(path,scope));
+    const pausedIds=new Set(allActions.filter(c=>paused(c.path)).flatMap(c=>[c.local?.id,c.remote?.id,c.base?.id].filter(Boolean)));
+    const protectedAction=(c:Change)=>paused(c.path)||[c.local?.id,c.remote?.id,c.base?.id].some(id=>id&&pausedIds.has(id));
+    const pausedDeferred=allActions.filter(c=>protectedAction(c)&&c.action!=="equal").map(c=>c.path);
+    // Do not publish a coupled rename or its index until the session closes.
+    if(allActions.some(c=>protectedAction(c)&&!paused(c.path)))return {pushed:0,pulled:0,conflicts:[],deferred:pausedDeferred,errors:[],merged:0,followup:false};
+    const actions=allActions.filter(c=>!protectedAction(c));
     const incomingIndex=head.entries.find(e=>e.path===INDEX_KEY);
     const indexAction=actions.find(c=>c.path===INDEX_KEY);
     if(incomingIndex&&indexAction?.action!=="equal"){
@@ -313,7 +325,7 @@ export class SyncEngine {
         }catch(error){c.reason=String(error);}
       }
     }
-    const report:SyncReport={pushed:0,pulled:0,conflicts:[],deferred:[],errors:[],merged:0,followup:false};
+    const report:SyncReport={pushed:0,pulled:0,conflicts:[],deferred:pausedDeferred,errors:[],merged:0,followup:false};
     for(const c of actions){
       // Deletion of the virtual-workspace index cannot be propagated
       // automatically: it would invalidate the live organization model.
