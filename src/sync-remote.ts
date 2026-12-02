@@ -43,7 +43,8 @@ export class WebDavRepository {
   private salt?:string;
   private checked=false;
   private cachedHead?:RemoteState;
-  constructor(url:string,allowHttp:boolean,private username:string,private credentials:Credentials,private transport:Transport){
+  private pendingSalt?:string;
+  constructor(url:string,allowHttp:boolean,private username:string,private credentials:Credentials,private transport:Transport,private purpose:"sync"|"backup"="sync"){
     this.url=normalizeRemoteUrl(url,allowHttp);
   }
   private async request(name:string,method:string,body?:ArrayBuffer,headers:Record<string,string>={}){
@@ -87,16 +88,22 @@ export class WebDavRepository {
     const cached=this.cachedHead;
     const r=await this.request("head.json","GET",undefined,cached?.etag?{"If-None-Match":cached.etag}:{});
     if(r.status===304&&cached)return {...cached,entries:cached.entries.map(e=>({...e}))};
-    if(r.status===404){this.cachedHead=undefined;const salt=hex(bytes(random(16)));await this.cryptoFor(salt);return {salt,entries:[]};}
+    if(r.status===404){
+      this.cachedHead=undefined;
+      const salt=this.pendingSalt??=hex(bytes(random(16)));
+      await this.cryptoFor(salt);return {salt,entries:[]};
+    }
     this.expect(r,[200],"Read remote manifest");
     if(r.arrayBuffer.byteLength>MAX_MANIFEST_BYTES*2)throw Error("Remote manifest too large");
     const envelope=JSON.parse(decodeText(r.arrayBuffer)) as Head;
     if(envelope?.version!==1||typeof envelope.salt!=="string"||typeof envelope.data!=="string")throw Error("Unsupported remote repository");
     const cipher=await this.cryptoFor(envelope.salt),plain=decodeText(await cipher.open(from64(envelope.data),"manifest:v1:"+envelope.salt));
-    const m=readManifest(plain),history=JSON.parse(plain).previous;
+    const payload=JSON.parse(plain);
+    if((payload.kind??"sync")!==this.purpose)throw Error("Repository is configured for a different purpose (sync or backup)");
+    const m=readManifest(plain),history=payload.previous;
     if(history!==undefined&&!isHash(history))throw Error("Invalid history identifier");
-    const state={salt:envelope.salt,etag:this.etag(r),entries:m.entries,history,created:Number(JSON.parse(plain).created)||0,raw:r.arrayBuffer};
-    this.cachedHead=state;return {...state,entries:state.entries.map(e=>({...e}))};
+    const state={salt:envelope.salt,etag:this.etag(r),entries:m.entries,history,created:Number(payload.created)||0,raw:r.arrayBuffer};
+    this.pendingSalt=undefined;this.cachedHead=state;return {...state,entries:state.entries.map(e=>({...e}))};
   }
   async putBlob(entry:Entry,data:ArrayBuffer,salt:string){
     if(data.byteLength!==entry.size||await sha256(data)!==entry.hash)throw Error("Local blob verification failed: "+entry.path);
@@ -119,7 +126,7 @@ export class WebDavRepository {
     const cipher=await this.cryptoFor(previous.salt);
     let history:string|undefined;
     if(previous.raw){history=await sha256(previous.raw);const stored=await this.request("h-"+history,"PUT",previous.raw,{"If-None-Match":"*"});this.expect(stored,[200,201,204,412],"Preserve remote history");}
-    const plain=textBytes(JSON.stringify({version:1,entries,previous:history,created:Date.now()}));
+    const plain=textBytes(JSON.stringify({version:1,...(this.purpose==="backup"?{kind:"backup"}:{}),entries,previous:history,created:Date.now()}));
     if(plain.byteLength>MAX_MANIFEST_BYTES)throw Error("Remote manifest too large");
     const body=textBytes(JSON.stringify({version:1,salt:previous.salt,data:b64(await cipher.seal(plain,"manifest:v1:"+previous.salt))}));
     const r=await this.request("head.json","PUT",body,previous.etag?{"If-Match":previous.etag}:{"If-None-Match":"*"});
@@ -127,15 +134,16 @@ export class WebDavRepository {
     this.expect(r,[200,201,204],"Commit encrypted manifest");
     // The response ETag is optional on PUT. Never infer an ETag from bytes.
     const tag=Object.entries(r.headers).find(([k])=>k.toLowerCase()==="etag")?.[1];
-    this.cachedHead=tag&&/^"[^"]+"$/.test(tag)?{salt:previous.salt,etag:tag,entries:entries.map(e=>({...e})),history,created:Date.now(),raw:body}:undefined;
+    this.pendingSalt=undefined;this.cachedHead=tag&&/^"[^"]+"$/.test(tag)?{salt:previous.salt,etag:tag,entries:entries.map(e=>({...e})),history,created:Date.now(),raw:body}:undefined;
   }
   async history(id:string,salt:string):Promise<RemoteState>{
     if(!isHash(id))throw Error("Invalid history identifier");
     const r=await this.request("h-"+id,"GET");this.expect(r,[200],"Read remote history");
     if(r.arrayBuffer.byteLength>MAX_MANIFEST_BYTES*2||await sha256(r.arrayBuffer)!==id)throw Error("Damaged history");
     const h=JSON.parse(decodeText(r.arrayBuffer)) as Head;if(h.version!==1||h.salt!==salt)throw Error("Invalid history");
-    const plain=decodeText(await (await this.cryptoFor(salt)).open(from64(h.data),"manifest:v1:"+salt)),manifest=readManifest(plain),previous=JSON.parse(plain).previous;
+    const plain=decodeText(await (await this.cryptoFor(salt)).open(from64(h.data),"manifest:v1:"+salt)),manifest=readManifest(plain),payload=JSON.parse(plain),previous=payload.previous;
+    if((payload.kind??"sync")!==this.purpose)throw Error("Repository is configured for a different purpose (sync or backup)");
     if(previous!==undefined&&!isHash(previous))throw Error("Invalid history identifier");
-    return {salt,entries:manifest.entries,history:previous,created:Number(JSON.parse(plain).created)||0,raw:r.arrayBuffer};
+    return {salt,entries:manifest.entries,history:previous,created:Number(payload.created)||0,raw:r.arrayBuffer};
   }
 }

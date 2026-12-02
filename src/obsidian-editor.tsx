@@ -1,9 +1,10 @@
-import type { Text } from "@codemirror/state";
+import { Transaction, type Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { MarkdownView, Notice, Platform, setIcon, editorInfoField, editorLivePreviewField, type App } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
 import { nativeReason, textChange, type NativeReason } from "./compatibility";
 import { preserveFormatting } from "./markdown-format";
+import { editorChanges } from "./sync-text";
 import { RichEditor } from "./rich-editor";
 import { tr, type EditorSettings } from "./settings";
 
@@ -61,6 +62,7 @@ export class NoteEditor {
     private readonly app: App,
     private readonly settings: () => EditorSettings,
     private readonly instances: Set<NoteEditor>,
+    private readonly collaborating: (path: string) => boolean,
   ) {
     const document = cm.dom.ownerDocument;
     this.host = document.createElement("div");
@@ -134,6 +136,16 @@ export class NoteEditor {
   get owner(): MarkdownView | undefined {
     const info = this.cm.state.field(editorInfoField, false);
     return info instanceof MarkdownView ? info : undefined;
+  }
+
+  applyCollaborativeEdit(previous: string, next: string): boolean {
+    const view = this.owner;
+    if (!view?.file || !this.collaborating(view.file.path) || view.getMode() !== "source" ||
+      this.destroyed || this.cm.state.readOnly || this.cm.composing || this.cm.compositionStarted ||
+      this.host.classList.contains("compressed-editor-active") || this.cm.state.doc.toString() !== previous) return false;
+    const changes = editorChanges(previous, next) ?? [textChange(previous, next)];
+    this.cm.dispatch({ changes, annotations: Transaction.addToHistory.of(false) });
+    return this.cm.state.doc.toString() === next;
   }
 
   update(update: ViewUpdate): void {
@@ -253,7 +265,7 @@ export class NoteEditor {
     const view = this.owner;
     const path = view?.file?.path;
     const settings = this.settings();
-    if (!view || !path || !this.cm.dom.parentElement || !this.isEnabled(view, settings)) {
+    if (!view || !path || this.collaborating(path) || !this.cm.dom.parentElement || !this.isEnabled(view, settings)) {
       this.deactivate();
       this.host.remove();
       return;
@@ -338,7 +350,7 @@ export class NoteEditor {
   async format(interactive: boolean): Promise<void> {
     const view = this.owner;
     const file = view?.file;
-    if (!view || !file || view.getMode() !== "source" || this.cm.state.readOnly || this.destroyed) return;
+    if (!view || !file || (!interactive && this.collaborating(file.path)) || view.getMode() !== "source" || this.cm.state.readOnly || this.destroyed) return;
     const doc = this.cm.state.doc;
     const path = file.path;
     if (this.formattingDoc === doc || (!interactive && this.dirtyPath !== path)) return;
@@ -490,6 +502,6 @@ export class NoteEditor {
   }
 }
 
-export function editorExtension(app: App, getSettings: () => EditorSettings, instances: Set<NoteEditor>) {
-  return ViewPlugin.define(cm => new NoteEditor(cm, app, getSettings, instances));
+export function editorExtension(app: App, getSettings: () => EditorSettings, instances: Set<NoteEditor>, collaborating: (path: string) => boolean) {
+  return ViewPlugin.define(cm => new NoteEditor(cm, app, getSettings, instances, collaborating));
 }

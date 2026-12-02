@@ -2,7 +2,7 @@ import {Modal,Notice,Setting,type App} from "obsidian";
 import {InlinePanel} from "./inline-panel";
 import {SyncController} from "./sync-controller";
 import {tr,type EditorSettings} from "./settings";
-import {normalizeRemoteUrl,readSyncConfig,INDEX_KEY,type SyncConfig,type Snapshot,type Change} from "./sync-model";
+import {archiveUrl,normalizeRemoteUrl,readSyncConfig,INDEX_KEY,type SyncConfig,type Snapshot,type Change} from "./sync-model";
 import {pluginKey,profileIds,validPluginId} from "./sync-plugin-model";
 import {deliveryFile,prepareDelivery,type Delivery} from "./file-delivery";
 type BackupRow={id:string;created:number;reason:string;count:number;bytes:number};
@@ -21,6 +21,7 @@ export class SyncPanel extends InlinePanel {
   private reportEl!:HTMLElement;
   private backupEl!:HTMLElement;
   private remoteEl!:HTMLElement;
+  private archiveEl!:HTMLElement;
   private pluginPickerEl!:HTMLElement;
   private backupDetailEl!:HTMLElement;
   private deliveryEl!:HTMLElement;
@@ -28,6 +29,7 @@ export class SyncPanel extends InlinePanel {
   private delivery?:Delivery;
   private live=false;
   private rows:BackupRow[]=[];
+  private backupLimit=100;
   private renderedReport:unknown;
   private renderedBusy?:boolean;
   private previews=new Map<string,Awaited<ReturnType<SyncController["conflictVersions"]>>>();
@@ -45,8 +47,8 @@ export class SyncPanel extends InlinePanel {
     this.contentEl.empty();this.actions=[];const root=this.contentEl;
     this.status=root.createDiv({cls:"compressed-sync-status",attr:{role:"status","aria-live":"polite"}});
     new Setting(root).setName(tr("Local versioned backups","本地版本备份")).setHeading();
-    root.createEl("p",{text:tr("Backups are deduplicated by SHA-256 and kept in this device's vault configuration directory. They are not protection against losing the device; export ZIP or use encrypted remote history for another copy.","备份按 SHA-256 去重并存放于本机仓库配置目录。它不能防止整台设备丢失，请导出 ZIP 或使用加密远端版本作为异地副本。")});
-    const toggle=(parent:HTMLElement,label:string,key:"autoBackup"|"backupConfig"|"backupPlugins"|"autoSync"|"liveSync"|"mergeNotes"|"profileData"|"syncConfig"|"allowHttp",desc?:string)=>{
+    root.createEl("p",{text:tr("Backups are deduplicated by SHA-256 and kept in this device's vault configuration directory. Export a ZIP or upload an encrypted copy for recovery on another device.","备份按 SHA-256 去重并存放于本机仓库配置目录。可以导出 ZIP 或上传加密副本，用于在另一台设备恢复。")});
+    const toggle=(parent:HTMLElement,label:string,key:"autoBackup"|"archiveScheduled"|"backupConfig"|"backupPlugins"|"autoSync"|"liveSync"|"mergeNotes"|"profileData"|"syncConfig"|"allowHttp",desc?:string)=>{
       const s=new Setting(parent).setName(label);if(desc)s.setDesc(desc);s.addToggle(t=>t.setValue(this.draft[key]).onChange(v=>{this.draft[key]=v;}));
     };
     const interval=(parent:HTMLElement,label:string,key:"backupMinutes"|"syncMinutes")=>new Setting(parent).setName(label).addText(t=>{t.inputEl.type="number";t.inputEl.min="1";t.inputEl.max="1440";t.setValue(String(this.draft[key])).onChange(v=>{this.draft[key]=Number(v);});});
@@ -55,6 +57,13 @@ export class SyncPanel extends InlinePanel {
     new Setting(root).setName(tr("Scheduled backups to keep","保留定时备份数量")).setDesc(tr("0 keeps all versions. Manual, imported and safety snapshots are never removed by scheduled retention.","0 表示全部保留。自动保留策略不会删除手动、导入及保护快照。")).addText(t=>{t.inputEl.type="number";t.inputEl.min="0";t.inputEl.max="10000";t.setValue(String(this.draft.backupKeep)).onChange(v=>{this.draft.backupKeep=Number(v);});});
     toggle(root,tr("Include vault settings","备份仓库配置"),"backupConfig",tr("Appearance, hotkeys, core plugin list, themes and snippets.","外观、快捷键、核心插件列表、主题与 CSS 片段。"));
     toggle(root,tr("Include community plugins","备份社区插件"),"backupPlugins",tr("Also saves the enabled list, manifest, JS, CSS and data.json. Plugin data may contain secrets. Restore requires a restart; no automatic execution.","同时备份启用列表、manifest、JS、CSS 与 data.json。插件配置可能含有密钥；恢复需要重启，不自动执行。"));
+    new Setting(root).setName(tr("Encrypted off-device backups","加密异地备份")).setHeading();
+    new Setting(root).setName(tr("Backup collection URL","备份目录 URL")).setDesc(tr("Use a dedicated WebDAV collection with access limited to backup operators.","使用独立的 WebDAV 目录，仅授权备份管理员访问。")).addText(t=>t.setPlaceholder("https://host/dav/my-backups/").setValue(this.draft.backupUrl).onChange(v=>{this.draft.backupUrl=v;}));
+    new Setting(root).setName(tr("Backup username","备份用户名")).addText(t=>t.setValue(this.draft.backupUsername).onChange(v=>{this.draft.backupUsername=v;}));
+    let backupPassword="",backupPhrase="";
+    new Setting(root).setName(tr("Backup password","备份密码")).addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{backupPassword=v;});});
+    new Setting(root).setName(tr("Backup encryption passphrase","备份加密口令")).setDesc(tr("Use at least 12 characters. Blank credential fields keep the saved values.","至少 12 字符。凭证留空时保留已保存的值。")).addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{backupPhrase=v;});});
+    toggle(root,tr("Upload scheduled backups","上传定时备份"),"archiveScheduled",tr("Requires automatic backups. Failed uploads retry while Obsidian stays open. Local retention runs after the upload.","需要启用自动备份。Obsidian 打开期间会重试失败的上传，上传成功后执行本地保留策略。"));
     new Setting(root).setName(tr("WebDAV encrypted synchronization","WebDAV 加密同步")).setHeading();
     root.createEl("p",{text:tr("Use a dedicated existing collection (not your ordinary vault folder). The endpoint must enforce conditional writes and strong ETags. All remote paths/content are encrypted. Never run a second sync tool on the same vault.","使用专用的已创建 WebDAV 目录（不要直接使用普通仓库目录）。服务端必须支持条件写入和强 ETag，远端文件路径和内容均加密。不要同时用另一同步工具写入同一仓库。")});
     new Setting(root).setName(tr("Collection URL","目录 URL")).addText(t=>t.setPlaceholder("https://host/dav/my-vault/").setValue(this.draft.url).onChange(v=>{this.draft.url=v;}));
@@ -64,7 +73,7 @@ export class SyncPanel extends InlinePanel {
     new Setting(root).setName(tr("Encryption passphrase","加密口令")).setDesc(tr("At least 12 characters. Use the same strong passphrase on every device. It cannot be recovered from the server.","至少 12 字符，每台设备使用同一强口令。无法从服务端找回。")).addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{passphrase=v;});});
     toggle(root,tr("Allow insecure HTTP","允许非加密 HTTP"),"allowHttp",tr("Only for trusted LAN or loopback. The content is encrypted but HTTP authentication and traffic metadata are not.","仅用于可信局域网或回环地址。内容仍加密，但 HTTP 认证与流量元数据不受 TLS 保护。"));
     toggle(root,tr("Automatic sync","自动同步"),"autoSync");interval(root,tr("Sync interval (minutes)","同步间隔（分钟）"),"syncMinutes");
-    toggle(root,tr("Near-real-time synchronization","近实时同步"),"liveSync",tr("Debounced local changes and lightweight remote version checks. Requires automatic sync. Open or conflicting files are deferred.","需要开启自动同步。防抖处理本地变更，轻量检查远端版本；已打开或冲突文件延后处理。"));
+    toggle(root,tr("Near-real-time synchronization","近实时同步"),"liveSync",tr("Requires automatic sync. To edit an open note together, each participant runs “Join or leave collaboration for this note” from the command palette. Collaboration uses the native Markdown editor.","需要开启自动同步。共同编辑时，各参与者在命令面板中运行「加入或退出当前笔记的协作」。协作使用原生 Markdown 编辑器。"));
     new Setting(root).setName(tr("Remote check interval (seconds)","远端检查间隔（秒）")).addText(t=>{t.inputEl.type="number";t.inputEl.min="2";t.inputEl.max="60";t.setValue(String(this.draft.pollSeconds)).onChange(v=>{this.draft.pollSeconds=Number(v);});});
     toggle(root,tr("Merge non-overlapping Markdown edits","合并互不重叠的 Markdown 编辑"),"mergeNotes",tr("Uses a common ancestor; overlapping edits and ambiguous frontmatter changes remain conflicts.","使用共同历史版本；重叠修改和不明确的属性修改仍需解决冲突。"));
     toggle(root,tr("Sync selected vault settings","同步选定的仓库配置"),"syncConfig",tr("Opt-in settings and themes only. Does not sync community plugin code or device layouts. Plugin profiles are configured separately. Restart Obsidian after applying settings.","仅同步选定设置和主题，不同步社区插件代码及设备布局；插件配置独立设置。配置应用后重启 Obsidian。"));
@@ -87,14 +96,20 @@ export class SyncPanel extends InlinePanel {
       if(ids.some(id=>!validPluginId(id))||new Set(ids).size>256)throw Error(tr("Invalid plugin ID or too many approved plugins.","插件 ID 无效或授权数量超限。"));
       this.draft.profilePlugins=profileIds(ids);
       const config=readSyncConfig(this.draft);if(config.url)config.url=normalizeRemoteUrl(config.url,config.allowHttp);
+      if(config.backupUrl)config.backupUrl=archiveUrl(config);
+      if(config.archiveScheduled&&!config.backupUrl)throw Error(tr("Set the backup collection before enabling scheduled uploads.","启用定时上传前请设置备份目录。"));
       if(config.autoSync&&!config.url)throw Error(tr("Set a remote URL before enabling sync.","启用自动同步前请设置远端地址。"));
-      if(passphrase&&passphrase.length<12)throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少 12 字符。"));
+      if([passphrase,backupPhrase].some(value=>value&&value.length<12))throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少 12 字符。"));
       await this.save({...this.read(),sync:config});
       if(config.url&&(password||passphrase)){
         const persisted=await this.controller.setCredentials(password,passphrase);if(!persisted)new Notice(tr("Credentials remain in this session only on this Obsidian version.","当前 Obsidian 版本不支持密钥存储，凭证仅保留于本次会话。"));
       }
-      password="";passphrase="";root.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(input=>input.value="");
-      this.draft=this.controller.settings;
+      if(config.backupUrl&&(backupPassword||backupPhrase)){
+        const persisted=await this.controller.setCredentials(backupPassword,backupPhrase,"backup");
+        if(!persisted)new Notice(tr("Backup credentials are available in this session only.","备份凭证仅在本次会话有效。"));
+      }
+      password="";passphrase="";backupPassword="";backupPhrase="";root.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(input=>input.value="");
+      this.draft=this.controller.settings;this.renderBackups();
       new Notice(tr("Settings saved","设置已保存"));
     }),true);
     const job=new Setting(root).setName(tr("Backup and sync actions","备份与同步操作"));
@@ -118,15 +133,14 @@ export class SyncPanel extends InlinePanel {
     this.backupEl=root.createDiv();
     this.backupDetailEl=root.createDiv({cls:"compressed-sync-inline-detail"});
     this.deliveryEl=root.createDiv({cls:"compressed-sync-inline-detail"});
+    new Setting(root).setName(tr("Off-device backup history","异地备份历史")).setHeading();
+    this.button(new Setting(root),tr("Browse encrypted backups","查看加密备份"),()=>void this.run(()=>this.controller.archiveList(),rows=>this.renderArchive(rows)));
+    this.archiveEl=root.createDiv();
     new Setting(root).setName(tr("Remote version history","远端版本历史")).setHeading();
     this.button(new Setting(root),tr("Browse versions","查看远端版本"),()=>void this.run(()=>this.controller.remoteHistory(),versions=>{
       this.remoteEl.empty();
       if(!versions.length)this.remoteEl.createEl("p",{text:tr("No remote versions.","尚无远端版本。")});
-      for(const v of versions){
-        const row=new Setting(this.remoteEl).setName(date(v.created)+(v.id==="head"?tr(" (current)","（当前）"):"")).setDesc(v.count+tr(" files"," 个文件"));
-        this.button(row,tr("Save as local backup","保存为本地备份"),()=>void this.run(()=>this.controller.saveRemoteSnapshot(v.id),()=>this.refreshBackups()));
-      }
-      this.updateStatus();
+      this.appendHistory(versions);
     }));
     this.remoteEl=root.createDiv();
     this.unsubscribe=this.controller.subscribe(()=>{if(this.statusFrame!==undefined)return;this.statusFrame=requestAnimationFrame(()=>{this.statusFrame=undefined;this.updateStatus();});});this.updateStatus();
@@ -188,14 +202,52 @@ export class SyncPanel extends InlinePanel {
     }
     if(r.conflicts.length>100)this.reportEl.createEl("p",{text:tr("Showing the first 100 conflicts; resolve and rescan to continue.","仅显示前 100 项冲突，处理后重新同步以继续。")});
   }
+  private appendHistory(versions:Awaited<ReturnType<SyncController["remoteHistory"]>>){
+    for(const version of versions){
+      const row=new Setting(this.remoteEl).setName(date(version.created)+(version.current?tr(" (current)","（当前）"):"")).setDesc(version.count+tr(" files"," 个文件"));
+      this.button(row,tr("Save as local backup","保存为本地备份"),()=>void this.run(()=>this.controller.saveRemoteSnapshot(version.id),()=>this.refreshBackups()));
+    }
+    const next=versions[versions.length-1]?.previous;
+    if(next){
+      const more=new Setting(this.remoteEl);
+      this.button(more,tr("More","更多"),()=>void this.run(()=>this.controller.remoteHistory(next),page=>{
+        more.settingEl.remove();this.appendHistory(page);
+      }));
+    }
+    this.actions=this.actions.filter(b=>b.isConnected);this.updateStatus();
+  }
+  private renderArchive(rows:Awaited<ReturnType<SyncController["archiveList"]>>){
+    const host=this.archiveEl;host.empty();
+    if(!rows.length)host.createEl("p",{text:tr("No encrypted backups.","尚无加密备份。")});
+    const results=host.createDiv();
+    let shown=0;
+    const showMore=()=>{
+      const start=shown;
+      shown=Math.min(rows.length,shown+100);
+      for(const archive of rows.slice(start,shown)){
+        const row=new Setting(results).setName(date(archive.created));
+        this.button(row,tr("Download and verify","下载并校验"),()=>void this.run(()=>this.controller.downloadArchive(archive.id),async snapshot=>{
+          await this.refreshBackups();if(this.live)this.browse(snapshot);
+        }));
+      }
+      more.settingEl.hidden=shown>=rows.length;
+      this.updateStatus();
+    };
+    const more=new Setting(host).addButton(b=>b.setButtonText(tr("More","更多")).onClick(showMore));
+    showMore();
+    this.actions=this.actions.filter(b=>b.isConnected);this.updateStatus();
+  }
   private async refreshBackups(){await this.run(()=>this.controller.list(),rows=>{this.rows=rows;this.renderBackups();});}
   private renderBackups(){
     this.backupEl.empty();if(!this.rows.length)this.backupEl.createEl("p",{text:tr("No backups yet.","尚无备份。")});
-    for(const s of this.rows.slice(0,100)){
-      const reason:Record<string,string>={manual:tr("Manual","手动"),scheduled:tr("Scheduled","定时"),"before-sync":tr("Before sync","同步前"),"before-restore":tr("Before restore","恢复前"),"remote-history":tr("Remote version","远端版本"),imported:tr("Imported","导入")};
+    for(const s of this.rows.slice(0,this.backupLimit)){
+      const reason:Record<string,string>={manual:tr("Manual","手动"),scheduled:tr("Scheduled","定时"),"before-sync":tr("Before sync","同步前"),"before-restore":tr("Before restore","恢复前"),"remote-history":tr("Remote version","远端版本"),"remote-backup":tr("Off-device backup","异地备份"),imported:tr("Imported","导入")};
       const row=new Setting(this.backupEl).setName(date(s.created)+" · "+(reason[s.reason]??s.reason)).setDesc(s.count+tr(" files · "," 个文件 · ")+fmt(s.bytes));
       this.button(row,tr("Verify","校验"),()=>void this.run(()=>this.controller.verify(s.id),()=>{new Notice(tr("Backup verified.","备份完整性验证通过。"));}));
       this.button(row,tr("Browse / restore","浏览 / 恢复"),()=>void this.run(()=>this.controller.snapshotInfo(s.id),snapshot=>this.browse(snapshot)));
+      if(this.controller.settings.backupUrl)this.button(row,tr("Upload encrypted copy","上传加密副本"),()=>void this.run(()=>this.controller.archive(s.id),()=>{
+        new Notice(tr("Encrypted backup uploaded.","加密备份已上传。"));
+      }));
       this.button(row,tr("Export ZIP","导出 ZIP"),()=>void this.run(()=>this.controller.exportData(s.id),async data=>{
         await this.delivery?.dispose();this.delivery=await prepareDelivery([deliveryFile("compressed-backup-"+s.id+".zip",data)],this.contentEl.ownerDocument);
         if(!this.live){await this.delivery.dispose();return;}
@@ -207,6 +259,7 @@ export class SyncPanel extends InlinePanel {
         host.scrollIntoView({block:"nearest"});
       }));
     }
+    if(this.rows.length>this.backupLimit)new Setting(this.backupEl).addButton(b=>b.setButtonText(tr("More","更多")).onClick(()=>{this.backupLimit+=100;this.renderBackups();}));
     this.actions=this.actions.filter(b=>b.isConnected);this.updateStatus();
   }
   private browse(snapshot:Snapshot){

@@ -59,7 +59,7 @@ const disk=(host,path)=>readFile(join(host.vault,path),"utf8");
 const close=(host,path)=>host.ev("app.workspace.iterateAllLeaves(l=>{if(l.getViewState()?.state?.file==="+JSON.stringify(path)+")l.detach()})");
 const assertClean=r=>{assert.deepEqual(r.conflicts,[],JSON.stringify(r));assert.deepEqual(r.deferred,[],JSON.stringify(r));};
 try{
-  server=createSyncServer({root:join(root,"remote"),accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared"]},{username:"phone",password:"phone-fixture",vaults:["shared"]}]});
+  server=createSyncServer({root:join(root,"remote"),accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared"]},{username:"phone",password:"phone-fixture",vaults:["shared"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   const url="http://127.0.0.1:"+server.address().port+"/vault/shared/",phrase="synthetic shared sync passphrase";
   const a=await launch("desktop",false),b=await launch("phone",true);
@@ -93,8 +93,10 @@ try{
   await step("Native rename defers both paths while open and keeps backlinks on the current identity",async()=>{
     await b.ev(expression("await app.vault.create('LocalReference.md','[[Legacy]]')"));
     await wait(()=>b.ev('app.metadataCache.getFirstLinkpathDest("Legacy","LocalReference.md")?.path==="Legacy.md"'),"local unsynchronized backlink");
+    const historical=await b.ev(controller+".backup()");
     await b.ev(expression("await app.workspace.getLeaf(false).openFile(app.vault.getFileByPath('Legacy.md'),{state:{mode:'source',source:false}})"));
     await a.ev(expression("await app.fileManager.renameFile(app.vault.getFileByPath('Legacy.md'),'Renamed.md')"));
+    await modify(a,"Renamed.md","changed after native rename\n");
     assertClean(await sync(a));
     const deferred=await sync(b);assert(deferred.deferred.includes("vault/Legacy.md")&&deferred.deferred.includes("vault/Renamed.md"),JSON.stringify(deferred));
     assert(await b.ev('!!app.vault.getFileByPath("Legacy.md")&&!app.vault.getFileByPath("Renamed.md")'));
@@ -106,6 +108,13 @@ try{
     assertClean(await sync(a));
     assert((await disk(a,"LocalReference.md")).includes("[[Renamed]]"));
     assert(!await a.ev('!!app.vault.getFileByPath("Legacy.md")'));
+    assert.equal(await disk(b,"Renamed.md"),"changed after native rename\n");
+    const restored=await b.ev(controller+".restore("+JSON.stringify(historical.id)+", 'vault/Legacy.md')");
+    assert.equal(restored.restored,1,JSON.stringify(restored));
+    assert.equal(await disk(b,"Renamed.md"),"legacy body\n");
+    assert(!await b.ev('!!app.vault.getFileByPath("Legacy.md")'));
+    assert(await b.ev('app.metadataCache.getFirstLinkpathDest("Renamed","Reference.md")?.path==="Renamed.md"'));
+    assertClean(await sync(b));assertClean(await sync(a));
   });
   await step("Unapproved plugin profile is inert; approved installation and config reload use native host methods",async()=>{
     const createFixture=expression("const dir=app.vault.configDir+'/plugins/"+fixture+"',a=app.vault.adapter;await a.mkdir(dir);await a.write(dir+'/manifest.json',"+JSON.stringify(JSON.stringify(manifest))+");await a.write(dir+'/main.js',"+JSON.stringify(fixtureCode)+");await a.write(dir+'/data.json','{\"value\":1}');await app.plugins.loadManifest(dir);await app.plugins.enablePluginAndSave("+JSON.stringify(fixture)+");await app.plugins.saveConfig()");
@@ -143,7 +152,47 @@ try{
     await modify(a,"Start.md","automatic live change\n");
     await wait(async()=>await disk(b,"Start.md")==="automatic live change\n","automatic propagation",30000);
     assert.equal(await b.ev("window.__full"),before.full);assert(await b.ev("window.__delta")>before.delta);
+  });
+  await step("Open note coediting merges simultaneous same-line edits and updates the mounted native editors",async()=>{
+    const file="Start.md",base="alpha center omega 😀\n";
+    await modify(a,file,base);
+    await wait(async()=>await disk(b,file)===base,"coediting base propagation");
+    const native="app.workspace.getActiveViewOfType(app.workspace.activeLeaf.view.constructor)";
+    for(const host of [a,b]){
+      await host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath('Start.md'),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:true});"));
+      await wait(()=>host.ev(native+"?.file?.path==='Start.md'&&"+native+"?.editor?.getValue()==="+JSON.stringify(base)),"live editors mounted");
+      assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:collaborate-note')"));
+      await wait(()=>host.ev(controller+".isCollaborating('Start.md')&&!document.querySelector('.compressed-editor-active')"),"native collaboration editor");
+    }
+    const replace=(host,from,to,text)=>host.ev(expression("const e="+native+".editor;e.replaceRange("+JSON.stringify(text)+",{line:0,ch:"+from+"},{line:0,ch:"+to+"});e.setCursor({line:0,ch:9});"));
+    await Promise.all([replace(a,0,5,"First"),replace(b,13,18,"Last")]);
+    const expected="First center Last 😀\n";
+    await wait(async()=>await disk(a,file)===expected&&await disk(b,file)===expected,"open clients converge",30000);
+    for(const host of [a,b]){
+      assert.equal(await host.ev(native+".editor.getValue()"),expected);
+      assert.deepEqual(await host.ev(native+".editor.getCursor()"),{line:0,ch:9});
+      assert(await host.ev("app.commands.executeCommandById('compressed-obsidian:collaborate-note')"));
+      assert(!await host.ev(controller+".isCollaborating('Start.md')"));
+      await close(host,file);
+    }
     await settings(a,{autoSync:false,liveSync:false});await settings(b,{autoSync:false,liveSync:false});
+  });
+  await step("Encrypted off-device backup can be downloaded and restored independently of synchronized content",async()=>{
+    const archiveUrl="http://127.0.0.1:"+server.address().port+"/vault/archive/";
+    for(const host of [a,b]){
+      await settings(host,{backupUrl:archiveUrl,backupUsername:"backup"});
+      await host.ev(controller+".setCredentials('backup-fixture','distinct off-device archive phrase','backup')");
+    }
+    await a.ev(expression("await app.vault.create('Archive-only.md','Recovered off device\n')"));
+    const snapshot=await a.ev(controller+".backup()");
+    assert.equal(await a.ev(controller+".archive("+JSON.stringify(snapshot.id)+")"),snapshot.id);
+    assert.equal((await b.ev(controller+".archiveList()"))[0].id,snapshot.id);
+    assert(!await b.ev("!!app.vault.getFileByPath('Archive-only.md')"));
+    const imported=await b.ev(controller+".downloadArchive("+JSON.stringify(snapshot.id)+")");
+    assert.equal(imported.reason,"remote-backup");
+    const result=await b.ev(controller+".restore("+JSON.stringify(imported.id)+",'vault/Archive-only.md')");
+    assert.equal(result.restored,1,JSON.stringify(result));
+    assert.equal(await disk(b,"Archive-only.md"),"Recovered off device\n");
   });
   console.log("PASS "+count+" two-host synchronization checks (desktop and emulated phone).");
 }catch(e){console.error(e);for(const host of hosts)console.error(host.logs.join("").slice(-3000));process.exitCode=1;}

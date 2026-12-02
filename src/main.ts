@@ -27,9 +27,9 @@ export default class CompressedObsidian extends Plugin {
     this.documentViews=this.addChild(new DocumentViews(this,this.app,this.editorSettings.documentViewsEnabled));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.workspaceController.store.setLayoutSettings(this.editorSettings);
-    this.syncController=this.addChild(new SyncController(this,this.app,this.editorSettings.sync,()=>this.workspaceController?.store));
+    this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view)));
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
-    this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors));
+    this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false));
     this.addSettingTab(new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings),()=>void this.openSync(true)));
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("layout-change", this.refreshEditors));
@@ -50,6 +50,21 @@ export default class CompressedObsidian extends Plugin {
     }));
 
     this.addCommand({id:"sync-backup",name:tr("Sync and backup","同步与备份"),callback:()=>void this.openSync()});
+    this.addCommand({
+      id:"collaborate-note",
+      name:tr("Join or leave collaboration for this note","加入或退出当前笔记的协作"),
+      checkCallback:checking=>{
+        const view=this.app.workspace.getActiveViewOfType(MarkdownView);
+        const file=view?.file,controller=this.syncController;
+        if(!file||!controller?.canCollaborate(file.path))return false;
+        if(!checking){
+          const joined=controller.toggleCollaboration(file.path);
+          this.refreshEditors();
+          new Notice(joined?tr("Collaborating in the native Markdown editor","已加入协作，正在使用原生 Markdown 编辑器"):tr("Left note collaboration","已退出笔记协作"));
+        }
+        return true;
+      }
+    });
     this.addCommand({id:"backup-now",name:tr("Create backup now","立即创建备份"),callback:async()=>{try{const s=await this.syncController!.backup();new Notice(tr("Backup saved: ","备份已保存：")+s.entries.length+tr(" files"," 个文件"));}catch(e){new Notice(String(e),8000);}}});
     this.addCommand({id:"sync-now",name:tr("Synchronize now","立即同步"),callback:async()=>{try{const r=await this.syncController!.sync();new Notice(tr("Uploaded / received / conflicts / deferred / errors: ","上传 / 接收 / 冲突 / 延后 / 错误：")+[r.pushed,r.pulled,r.conflicts.length,r.deferred.length,r.errors.length].join(" / "),8000);}catch(e){new Notice(String(e),8000);}}});
     this.addCommand({id:"migrate-vault",name:tr("Migrate existing vault","迁移现有仓库"),callback:async()=>{

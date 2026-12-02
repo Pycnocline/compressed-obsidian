@@ -268,3 +268,76 @@ test("unchanged scheduled backups reuse their manifest and scheduled retention p
   assert.equal((await engine.restore(manual.id,"vault/note.md")).restored,1);
   assert.equal(source.text("vault/note.md"),"version one");
 });
+
+test("collaboration merges Unicode edits on one line and simultaneous insertions while preserving ambiguous conflicts",()=>{
+  assert.equal(mergeNoteText("甲😀乙 丙\n","甲😀改 丙\n","甲😀乙 丁\n",true),"甲😀改 丁\n");
+  assert.equal(mergeNoteText("甲😀乙\n","甲左😀乙\n","甲右😀乙\n",true),"甲右左😀乙\n");
+  assert.equal(mergeNoteText("alpha middle omega\n","FIRST middle omega\n","alpha middle LAST\n",true),"FIRST middle LAST\n");
+  assert.equal(mergeNoteText("alpha middle omega\n","FIRST middle omega\n","alpha middle LAST\n"),undefined);
+  assert.equal(mergeNoteText("甲乙丙\n","甲红丙\n","甲蓝丙\n",true),undefined);
+  assert.equal(mergeNoteText("---\ntags: [a]\n---\n正文\n","---\ntags: [b]\n---\n正文\n","---\ntags: [c]\n---\n正文\n",true),undefined);
+});
+
+test("archive keeps full snapshots, retries concurrent publication, isolates accounts, and restores on a fresh device",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"compressed-archive-"));
+  const server=createSyncServer({root:join(dir,"remote"),accounts:[
+    {username:"owner",password:"archive-test",vaults:["backup","shared"]},
+    {username:"member",password:"shared-test",vaults:["shared"]}
+  ]});
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(dir,{recursive:true,force:true});});
+  const origin="http://127.0.0.1:"+server.address()!.port+"/vault/",phrase="encrypted backup fixture passphrase";
+  const connect=(vault="backup",user="owner",password="archive-test",passphrase=phrase)=>new WebDavRepository(origin+vault+"/",true,user,{password,passphrase},transport,vault==="backup"?"backup":"sync");
+  const source=new MemorySource(),second=new MemorySource(),fresh=new MemorySource();
+  const a=new SyncEngine(source,new SnapshotRepository(new FileAdapter(dir),"local-a"));
+  const b=new SyncEngine(second,new SnapshotRepository(new FileAdapter(dir),"local-b"));
+  const replacement=new SyncEngine(fresh,new SnapshotRepository(new FileAdapter(dir),"replacement"));
+  source.set("vault/secret filename.md","first-private-version");
+  source.set("config/plugins/fixture/data.json",'{"fixtureSetting":"not in sync"}');
+  second.set("vault/other.md","second device file");
+  const s1=await a.backup({config:true,plugins:true},"scheduled");
+  const s2=await b.backup(scope);
+  const ra=connect(),rb=connect();
+  assert.deepEqual(await Promise.all([a.archive(ra,s1.id),b.archive(rb,s2.id)]),[s1.id,s2.id]);
+  assert.equal(await a.archive(ra,s1.id),s1.id);
+  assert.deepEqual(new Set((await replacement.archiveList(connect())).map(s=>s.id)),new Set([s1.id,s2.id]));
+  assert.deepEqual((await connect("shared").head()).entries,[]);
+  const mistakenSync=new WebDavRepository(origin+"backup/",true,"owner",{password:"archive-test",passphrase:phrase},transport);
+  await assert.rejects(mistakenSync.head(),/different purpose/);
+  await assert.rejects(replacement.archiveList(connect("backup","member","shared-test")),/HTTP 403/);
+  await assert.rejects(replacement.archiveList(connect("backup","owner","archive-test","different backup passphrase")),/authentication failed/);
+  const remoteRoot=join(dir,"remote","backup");
+  for(const file of await readdir(remoteRoot)){
+    const data=await readFile(join(remoteRoot,file));
+    for(const secret of ["secret filename","first-private-version","fixtureSetting"])assert(!data.includes(secret));
+  }
+  const imported=await replacement.downloadArchive(connect(),s1.id);await replacement.verify(imported.id);
+  assert.deepEqual(imported.entries,s1.entries);
+  assert.equal((await replacement.restore(imported.id)).restored,2);
+  assert.equal(fresh.text("vault/secret filename.md"),"first-private-version");
+  assert.equal(fresh.text("config/plugins/fixture/data.json"),'{"fixtureSetting":"not in sync"}');
+
+  source.set("vault/secret filename.md","later-private-version");a.mark("vault/secret filename.md");
+  const s3=await a.backup({config:true,plugins:true},"scheduled");
+  await assert.rejects(a.archiveScheduled(connect("backup","member","shared-test"),1),/HTTP 403/);
+  assert.deepEqual(new Set((await a.list()).map(s=>s.id)),new Set([s1.id,s3.id]));
+  assert.equal(await a.archiveScheduled(ra,1),1);
+  assert.deepEqual((await a.list()).map(s=>s.id),[s3.id]);
+  assert.deepEqual(new Set((await replacement.archiveList(connect())).map(s=>s.id)),new Set([s1.id,s2.id,s3.id]));
+});
+
+test("an untracked Markdown file keeps its identity through edit and rename and historical restore stays on its current path",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"compressed-legacy-move-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const source=new MemorySource(),repo=new SnapshotRepository(new FileAdapter(dir),"store"),engine=new SyncEngine(source,repo);
+  source.set("vault/Old.md","original");
+  const snapshot=await engine.backup(scope);
+  const identity=snapshot.entries[0]?.id;
+  assert(identity);
+  source.files.delete("vault/Old.md");source.set("vault/New.md","edited after move");engine.rename("vault/Old.md","vault/New.md");
+  const renamed=await engine.backup(scope);
+  assert.equal(renamed.entries[0]?.id,identity);
+  const restored=await engine.restore(snapshot.id,"vault/Old.md");
+  assert.deepEqual(restored,{restored:1,unchanged:0,deferred:[],errors:[]});
+  assert.equal(source.text("vault/New.md"),"original");
+  assert.equal(source.text("vault/Old.md"),undefined);
+});

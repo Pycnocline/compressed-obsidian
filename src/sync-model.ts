@@ -10,17 +10,17 @@ export type Entry={path:string;hash:string;size:number;id?:string};
 export type Manifest={version:1;entries:Entry[]};
 export type Snapshot={version:1;id:string;created:number;reason:string;entries:Entry[]};
 export type Stamp={mtime:number;size:number;hash:string;id?:string};
-export type SyncConfig={autoBackup:boolean;backupMinutes:number;backupKeep:number;autoSync:boolean;syncMinutes:number;liveSync:boolean;pollSeconds:number;mergeNotes:boolean;profilePlugins:string[];profileData:boolean;url:string;username:string;backupConfig:boolean;backupPlugins:boolean;syncConfig:boolean;allowHttp:boolean};
-export const syncDefaults:SyncConfig={autoBackup:false,backupMinutes:60,backupKeep:0,autoSync:false,syncMinutes:5,liveSync:false,pollSeconds:5,mergeNotes:true,profilePlugins:[],profileData:false,url:"",username:"",backupConfig:true,backupPlugins:false,syncConfig:false,allowHttp:false};
+export type SyncConfig={autoBackup:boolean;archiveScheduled:boolean;backupUrl:string;backupUsername:string;backupMinutes:number;backupKeep:number;autoSync:boolean;syncMinutes:number;liveSync:boolean;pollSeconds:number;mergeNotes:boolean;profilePlugins:string[];profileData:boolean;url:string;username:string;backupConfig:boolean;backupPlugins:boolean;syncConfig:boolean;allowHttp:boolean};
+export const syncDefaults:SyncConfig={autoBackup:false,archiveScheduled:false,backupUrl:"",backupUsername:"",backupMinutes:60,backupKeep:0,autoSync:false,syncMinutes:5,liveSync:false,pollSeconds:5,mergeNotes:true,profilePlugins:[],profileData:false,url:"",username:"",backupConfig:true,backupPlugins:false,syncConfig:false,allowHttp:false};
 export function readSyncConfig(raw:unknown):SyncConfig{
   const v=raw&&typeof raw==="object"?raw as Record<string,unknown>:{};
   const result={...syncDefaults};
-  for(const k of ["autoBackup","autoSync","liveSync","mergeNotes","profileData","backupConfig","backupPlugins","syncConfig","allowHttp"] as const)if(typeof v[k]==="boolean")result[k]=v[k] as boolean;
+  for(const k of ["autoBackup","archiveScheduled","autoSync","liveSync","mergeNotes","profileData","backupConfig","backupPlugins","syncConfig","allowHttp"] as const)if(typeof v[k]==="boolean")result[k]=v[k] as boolean;
   for(const k of ["backupMinutes","syncMinutes"] as const)if(typeof v[k]==="number"&&Number.isInteger(v[k])&&v[k]>=1&&v[k]<=1440)result[k]=v[k];
   if(typeof v.backupKeep==="number"&&Number.isInteger(v.backupKeep)&&v.backupKeep>=0&&v.backupKeep<=10000)result.backupKeep=v.backupKeep;
   if(typeof v.pollSeconds==="number"&&Number.isInteger(v.pollSeconds)&&v.pollSeconds>=2&&v.pollSeconds<=60)result.pollSeconds=v.pollSeconds;
   result.profilePlugins=profileIds(v.profilePlugins);
-  for(const k of ["url","username"] as const)if(typeof v[k]==="string")result[k]=v[k].trim();
+  for(const k of ["url","username","backupUrl","backupUsername"] as const)if(typeof v[k]==="string")result[k]=v[k].trim();
   return result;
 }
 export const isHash=(s:unknown):s is string=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
@@ -85,9 +85,19 @@ export function normalizeRemoteUrl(value:string,allowHttp:boolean):string{
   url.pathname=url.pathname.replace(/\/+$/,"")+"/";
   return url.href;
 }
+export function archiveUrl(config:Pick<SyncConfig,"url"|"backupUrl"|"allowHttp">):string{
+  const url=normalizeRemoteUrl(config.backupUrl,config.allowHttp);
+  if(config.url&&url===normalizeRemoteUrl(config.url,config.allowHttp))throw Error("Use a separate collection for encrypted backups");
+  return url;
+}
 export const textBytes=(value:string):ArrayBuffer=>new TextEncoder().encode(value).buffer as ArrayBuffer;
 export const decodeText=(value:ArrayBuffer)=>new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(value);
 export async function sha256(value:ArrayBuffer):Promise<string>{return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",value)),b=>b.toString(16).padStart(2,"0")).join("");}
+
+export const isVaultNote=(key:string)=>/^vault\/.*\.md$/i.test(key);
+export async function legacyIdentity(path:string,hash:string){
+  return "file:"+await sha256(textBytes(path+"\n"+hash));
+}
 
 export type MovePair={old:Change;next:Change;direction:"push"|"pull"};
 /** Group a rename by stable resource identity, or a unique unchanged

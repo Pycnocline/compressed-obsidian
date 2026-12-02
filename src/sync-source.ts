@@ -11,7 +11,8 @@ const yieldNow=()=>new Promise<void>(r=>setTimeout(r,0));
 /** Native vault events and writes, not filesystem Node APIs: works on mobile. */
 export class ObsidianSyncSource implements Source{
   readonly profiles:PluginProfiles;
-  constructor(readonly app:App,private workspace:()=>WorkspaceStore|undefined,private check:()=>void,approval:()=>{ids:string[];data:boolean}=()=>({ids:[],data:false})){
+  constructor(readonly app:App,private workspace:()=>WorkspaceStore|undefined,private check:()=>void,approval:()=>{ids:string[];data:boolean},
+    private editOpen:(view:MarkdownView,previous:string,next:string)=>boolean){
     this.profiles=new PluginProfiles(app,approval,check);
   }
   private get adapter(){return this.app.vault.adapter;}
@@ -128,12 +129,46 @@ export class ObsidianSyncSource implements Source{
     }
     return true;
   }
+  private async applyOpenNote(path:string,key:string,expected:Entry,target:Entry,data:ArrayBuffer){
+    const file=this.app.vault.getFileByPath(path);
+    if(!file||file.extension.toLowerCase()!=="md")return false;
+    const current=await this.read(key),hash=await sha256(current.bytes);
+    if(hash===target.hash)return true;
+    if(hash!==expected.hash)return false;
+    const normalize=(text:string)=>text.replace(/\r\n?/g,"\n");
+    const previous=normalize(decodeText(current.bytes)),incoming=decodeText(data),next=normalize(incoming);
+    if(next.includes("\0")||previous.includes("\0"))return false;
+    const open=this.app.workspace.getLeavesOfType("markdown").filter(leaf=>leaf.view instanceof MarkdownView&&leaf.view.file===file&&leaf.view.getMode()==="source");
+    if(open.length!==1)return false;
+    const view=open[0]!.view as MarkdownView;
+    this.check();
+    if(!this.editOpen(view,previous,next))return false;
+    // The editor has integrated the patch synchronously. If the user keeps
+    // typing during the save, the subsequent edit must remain dirty.
+    await view.save();
+    const editing=()=>view.file===file&&view.getMode()==="source";
+    if(editing()&&view.editor.getValue()!==next)return true;
+    const written=await this.read(key);
+    if(await sha256(written.bytes)===target.hash)return true;
+    const writtenText=decodeText(written.bytes);
+    if(incoming!==next&&writtenText===next){
+      await this.app.vault.process(file,raw=>raw===writtenText&&editing()&&view.editor.getValue()===next?incoming:raw);
+      if(editing()&&view.editor.getValue()!==next)return true;
+      if(await sha256((await this.read(key)).bytes)===target.hash)return true;
+    }
+    if(editing()&&view.editor.getValue()!==next)return true;
+    throw Error("Editor save verification failed");
+  }
   async apply(change:Mutation){
     if(pluginKey(change.path))return this.profiles.apply(change);
     const {path:key,expected,target,data}=change,path=this.physical(key),config=key.startsWith("config/"),vault=this.app.vault;
     if(target&&(!data||target.path!==key||target.size!==data.byteLength||await sha256(data)!==target.hash))throw Error("Incoming file verification failed");
     if(!target&&key===INDEX_KEY)throw Error("Cannot delete the workspace index by sync");
-    if(!config&&this.open(path))return false;
+    if(!config&&this.open(path)){
+      if(change.collaborate&&target&&expected&&data&&Math.max(target.size,expected.size)<=1024*1024)
+        return this.applyOpenNote(path,key,expected,target,data);
+      return false;
+    }
     if(key===INDEX_KEY){
       if(!data)throw Error("Missing index");const incoming=decodeText(data);readIndex(incoming);await this.flush();
       const store=this.workspace();

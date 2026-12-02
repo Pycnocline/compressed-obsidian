@@ -1,13 +1,13 @@
-import {entriesByPath,INDEX_KEY,MAX_FILE_BYTES,MAX_ENTRIES,planMoves,reconcile,sameEntry,sha256,validKey,allowedConfig,validateEntries,readSnapshot,type Change,type Entry,type Snapshot,type Stamp} from "./sync-model.ts";
+import {entriesByPath,INDEX_KEY,MAX_FILE_BYTES,MAX_ENTRIES,planMoves,reconcile,sameEntry,sha256,validKey,allowedConfig,validateEntries,readSnapshot,textBytes,decodeText,isVaultNote,legacyIdentity,type Change,type Entry,type Snapshot,type Stamp} from "./sync-model.ts";
 import {emptyCheckpoint,SnapshotRepository,type Checkpoint,type Baseline} from "./sync-storage.ts";
 import {readIndex} from "./workspace-model.ts";
 import {mergeWorkspaceIndex} from "./sync-index.ts";
 import {pluginKey} from "./sync-plugin-model.ts";
 import {mergeNoteText} from "./sync-text.ts";
-import {WebDavRepository} from "./sync-remote.ts";
+import {RemoteChanged,WebDavRepository} from "./sync-remote.ts";
 export type Scope={config:boolean;plugins:boolean;profiles?:string[];profileData?:boolean};
 export type FileStamp={path:string;mtime:number;size:number;id?:string};
-export type Mutation={path:string;expected?:Entry;target?:Entry;data?:ArrayBuffer;indexBase?:ArrayBuffer;mergeIndex?:boolean};
+export type Mutation={path:string;expected?:Entry;target?:Entry;data?:ArrayBuffer;indexBase?:ArrayBuffer;mergeIndex?:boolean;collaborate?:boolean};
 export interface Source {
   /** Metadata only for ordinary vault files; enumeration of hidden config
    * is separate and strictly opt-in. No file contents are read here. */
@@ -20,6 +20,17 @@ export interface Source {
 }
 export type Progress=(message:string,done?:number,total?:number)=>void;
 export type SyncReport={pushed:number;pulled:number;conflicts:Change[];deferred:string[];errors:string[];merged:number;followup:boolean};
+export type ArchiveRow={id:string;created:number};
+const archivePath=/^vault\/snapshot-(\d{1,16})-([0-9a-f-]{36})\.json$/;
+function readArchive(entries:Entry[]){
+  const rows=new Map<string,ArchiveRow&{entry:Entry}>();
+  for(const entry of entries){
+    const match=archivePath.exec(entry.path),created=Number(match?.[1]),id=match?.[2];
+    if(!id||rows.has(id)||!Number.isSafeInteger(created))throw Error("This collection contains sync data or an invalid backup catalog");
+    rows.set(id,{id,created,entry});
+  }
+  return rows;
+}
 export type Resolution={path:string;local?:Entry;remote?:Entry;keep:"local"|"remote"};
 export const included=(key:string,scope:Scope)=>{
   const profile=pluginKey(key);
@@ -39,6 +50,7 @@ export class SyncEngine {
   private revision=0;
   private invalidated=false;
   private renames=new Map<string,string>();
+  private lastSafety?:Snapshot;
   private lastFullScan=0;
   private scannedScope="";
   constructor(readonly source:Source,readonly storage:SnapshotRepository,readonly progress:Progress=()=>{},readonly check:()=>void=()=>{}){}
@@ -93,7 +105,7 @@ export class SyncEngine {
       if(file.size>MAX_FILE_BYTES)throw Error("File exceeds 128 MiB limit: "+file.path);
       seen.add(file.path);
       const old=cache.get(file.path),origin=movesBefore.get(file.path);let stamp:Stamp;
-      const id=(origin?cache.get(origin)?.id:undefined)??old?.id??file.id;
+      const original=origin?cache.get(origin):undefined;
       // Fast path: compare metadata and the event journal; do NOT stat or
       // hash the cached object's contents again on every startup/job.
       if(!force&&!dirtyBefore.has(file.path)&&!this.dirty.has(file.path)&&old&&old.mtime===file.mtime&&old.size===file.size)stamp=old;
@@ -112,6 +124,8 @@ export class SyncEngine {
         }
         verified.add(stamp.hash);
       }
+      const id=original?.id??old?.id??file.id??(isVaultNote(file.path)?
+        await legacyIdentity(original?origin!:file.path,original?.hash??stamp.hash):undefined);
       stamp={...stamp,id};next.set(file.path,stamp);entries.push({path:file.path,hash:stamp.hash,size:stamp.size,...(id?{id}:{})});
       if(i%64===0){this.progress("Scanning files ("+hashed+" hashed)",i,listed.length);await pause();}
     }
@@ -196,14 +210,13 @@ export class SyncEngine {
     const planned:{target:Entry;old?:Entry;source:Entry;move:boolean}[]=[];
     const occupied=new Set(current.map(e=>e.path)),assigned=new Set<string>();
     for(const source of targets){
-      let old=map.get(source.path);
-      if(source.id&&old?.id&&source.id!==old.id)throw Error("Restore path belongs to another resource: "+source.path);
-      if(!old&&source.path.startsWith("vault/")&&source.path!==INDEX_KEY){
-        const matches=source.id?byId.get(source.id):undefined;
-        if(matches?.length===1)old=matches[0];
-        else if(matches&&matches.length>1)throw Error("Ambiguous live resource identity: "+source.path);
-      }
-      if(old&&old.path!==source.path&&assigned.has(old.path))throw Error("Restore maps multiple versions to one resource");
+      const atPath=map.get(source.path);
+      const id=source.id??(!atPath&&isVaultNote(source.path)?await legacyIdentity(source.path,source.hash):undefined);
+      const matches=id?byId.get(id):undefined;
+      if(matches&&matches.length>1)throw Error("Ambiguous live resource identity: "+source.path);
+      const old=matches?.[0]??atPath;
+      if(old===atPath&&source.id&&old?.id&&source.id!==old.id)throw Error("Restore path belongs to another resource: "+source.path);
+      if(old&&assigned.has(old.path))throw Error("Restore maps multiple versions to one resource");
       if(old)assigned.add(old.path);
       const move=!!old&&old.path!==source.path&&!path;
       const target=old&&old.path!==source.path&&!move?{...source,path:old.path}:source;
@@ -232,7 +245,7 @@ export class SyncEngine {
     }
     return {restored,unchanged:targets.length-planned.length,deferred,errors};
   });}
-  async sync(remote:WebDavRepository,scope:Scope,resolution?:Resolution,force=false,incremental=false,mergeNotes=true):Promise<SyncReport>{return this.run(async()=>{
+  async sync(remote:WebDavRepository,scope:Scope,resolution?:Resolution,force=false,incremental=false,mergeNotes=true,collaborative:(key:string)=>boolean=()=>false):Promise<SyncReport>{return this.run(async()=>{
     const local=await this.capture({...scope,plugins:false},force,incremental),state=this.state!;
     const localIndex=local.find(e=>e.path===INDEX_KEY);
     if(localIndex)readIndex(new TextDecoder("utf-8",{fatal:true}).decode(await this.storage.get(localIndex)));
@@ -248,7 +261,22 @@ export class SyncEngine {
       const bytes=await remote.getBlob(incomingIndex,head.salt);
       readIndex(new TextDecoder("utf-8",{fatal:true}).decode(bytes));await this.storage.put(incomingIndex.hash,bytes);
     }
+    // Reconcile pre-identity checkpoints on the first explicit move.
+    const newIds=new Set<string>();
+    for(const c of actions){
+      if(c.base)continue;
+      if(c.local?.id)newIds.add(c.local.id);
+      if(c.remote?.id)newIds.add(c.remote.id);
+    }
+    for(const c of actions){
+      if(!c.base||c.base.id||!isVaultNote(c.path)||(c.local&&c.remote))continue;
+      const id=await legacyIdentity(c.path,c.base.hash);
+      if(newIds.has(id))c.base={...c.base,id};
+    }
     const moves=planMoves(actions);
+    for(const c of actions){
+      if(c.action==="equal"&&c.local?.id&&c.remote&&!c.remote.id)c.action="push";
+    }
     let mergeIndexBase:ArrayBuffer|undefined;
     const indexChange=actions.find(c=>c.path===INDEX_KEY);
     if(!resolution&&indexChange?.action==="conflict"&&indexChange.local&&indexChange.remote&&!actions.some(c=>c.related)){
@@ -270,12 +298,12 @@ export class SyncEngine {
     const mergedNotes=new Map<string,{entry:Entry;data:ArrayBuffer}>();
     if(!resolution&&mergeNotes&&!actions.some(c=>c.related)){
       for(const c of actions){
-        if(c.action!=="conflict"||!c.base||!c.local||!c.remote||!/^vault\/.*\.md$/i.test(c.path)||Math.max(c.base.size,c.local.size,c.remote.size)>1024*1024)continue;
+        if(c.action!=="conflict"||!c.base||!c.local||!c.remote||!isVaultNote(c.path)||Math.max(c.base.size,c.local.size,c.remote.size)>1024*1024)continue;
         this.check();
         try{
           const ancestor=await this.storage.get(c.base),local=await this.storage.get(c.local),remoteData=await remote.getBlob(c.remote,head.salt);
           const decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
-          const merged=mergeNoteText(decoder.decode(ancestor),decoder.decode(local),decoder.decode(remoteData));
+          const merged=mergeNoteText(decoder.decode(ancestor),decoder.decode(local),decoder.decode(remoteData),collaborative(c.path));
           if(merged===undefined)continue;
           const data=new TextEncoder().encode(merged).buffer as ArrayBuffer,entry={...c.local,hash:await sha256(data),size:data.byteLength};
           await this.storage.put(c.remote.hash,remoteData);await this.storage.put(entry.hash,data);
@@ -336,7 +364,8 @@ export class SyncEngine {
     // Persist the remote commit acknowledgement before receiving files.
     // A crash can cause a redundant pull, never an unacknowledged deletion.
     await persistBase();
-    if(pulls.length)await this.storage.snapshot(local,"before-sync");
+    const safety=hasRemoteMove?local:pulls.flatMap(change=>change.local?[change.local]:[]);
+    if(safety.length)await this.protectSync(safety);
     const handled=new Set<string>();
     for(const pair of moves.filter(m=>m.direction==="pull")){
       const {old,next}=pair;handled.add(old.path);handled.add(next.path);this.check();
@@ -368,7 +397,7 @@ export class SyncEngine {
         this.check();
         const mergeIndex=c.path===INDEX_KEY&&resolution?.path!==INDEX_KEY;
         const indexBase=mergeIndex?(mergeIndexBase??(c.local?await this.storage.get(c.local):undefined)):undefined;
-        if(await this.source.apply({path:c.path,expected:c.local,target:merged?.entry??c.remote,data,mergeIndex,indexBase})){
+        if(await this.source.apply({path:c.path,expected:c.local,target:merged?.entry??c.remote,data,mergeIndex,indexBase,collaborate:collaborative(c.path)})){
           acknowledge(c.path,c.remote);this.mark(c.path);report.pulled++;if(merged)report.merged++;if(mergeIndex||merged)report.followup=true;if(report.pulled%16===0)await persistBase();
         }else report.deferred.push(c.path);
       }catch(e){report.errors.push(c.path+": "+String(e));}
@@ -380,6 +409,69 @@ export class SyncEngine {
     if(report.pushed||report.pulled||now-previous>=300000||!previous)await this.save();
     return report;
   });}
+  private async protectSync(entries:Entry[]){
+    if(this.lastSafety&&sameEntries(this.lastSafety.entries,entries)){
+      try{await this.storage.read(this.lastSafety.id);return;}catch{/* A pruned snapshot must be replaced. */}
+    }
+    this.lastSafety=await this.storage.snapshot(entries,"before-sync");
+  }
+  async archive(remote:WebDavRepository,id:string){return this.run(async()=>{
+    await remote.check();return this.uploadArchive(remote,await this.storage.read(id));
+  },false);}
+  async archiveScheduled(remote:WebDavRepository,keep:number){return this.run(async()=>{
+    await remote.check();
+    const catalog=readArchive((await remote.head()).entries);
+    const pending=(await this.storage.summaries()).filter(s=>s.reason==="scheduled"&&!catalog.has(s.id)).reverse();
+    for(const row of pending){this.check();await this.uploadArchive(remote,await this.storage.read(row.id));}
+    if(keep>0)await this.storage.prune(keep,this.state!,"scheduled");
+    return pending.length;
+  });}
+  private async uploadArchive(remote:WebDavRepository,snapshot:Snapshot){
+    const data=textBytes(JSON.stringify(snapshot)),descriptor:Entry={
+      path:"vault/snapshot-"+snapshot.created+"-"+snapshot.id+".json",hash:await sha256(data),size:data.byteLength
+    };
+    let uploadedSalt:string|undefined;
+    for(let attempt=0;;attempt++){
+      this.check();const head=await remote.head(),existing=readArchive(head.entries).get(snapshot.id);
+      if(existing){
+        if(!sameEntry(existing.entry,descriptor))throw Error("Backup ID already points to different content");
+        return snapshot.id;
+      }
+      if(uploadedSalt!==head.salt){
+        const seen=new Set<string>();let done=0;
+        for(const file of snapshot.entries){
+          this.check();
+          if(!seen.has(file.hash)){await remote.putBlob(file,await this.storage.get(file),head.salt);seen.add(file.hash);}
+          this.progress("Uploading encrypted backup",++done,snapshot.entries.length);
+        }
+        await remote.putBlob(descriptor,data,head.salt);uploadedSalt=head.salt;
+      }
+      this.check();
+      try{await remote.commit(head,validateEntries([...head.entries,descriptor]));return snapshot.id;}
+      catch(error){if(!(error instanceof RemoteChanged)||attempt>=3)throw error;}
+    }
+  }
+  async archiveList(remote:WebDavRepository){return this.run(async()=>{
+    const catalog=readArchive((await remote.head()).entries);
+    return [...catalog.values()].map(({id,created})=>({id,created})).sort((a,b)=>b.created-a.created);
+  },false);}
+  async downloadArchive(remote:WebDavRepository,id:string){return this.run(async()=>{
+    const head=await remote.head(),row=readArchive(head.entries).get(id);
+    if(!row)throw Error("Encrypted backup was not found");
+    const snapshot=readSnapshot(decodeText(await remote.getBlob(row.entry,head.salt)));
+    if(snapshot.id!==id||snapshot.created!==row.created)throw Error("Encrypted backup catalog does not match snapshot");
+    let done=0;const seen=new Set<string>();
+    for(const file of snapshot.entries){
+      this.check();
+      if(!seen.has(file.hash)){
+        if(await this.storage.has(file))await this.storage.get(file);
+        else await this.storage.put(file.hash,await remote.getBlob(file,head.salt));
+        seen.add(file.hash);
+      }
+      this.progress("Downloading encrypted backup",++done,snapshot.entries.length);
+    }
+    return this.storage.snapshot(snapshot.entries,"remote-backup");
+  },false);}
   async conflictVersions(remote:WebDavRepository,change:Change){return this.run(async()=>{
     const head=await remote.head(),baseline=this.state!.baselines.find(b=>b.url===remote.url);
     if(baseline&&head.salt!==baseline.salt)throw Error("Remote repository changed");
@@ -395,17 +487,21 @@ export class SyncEngine {
     }
     return versions;
   });}
-  async remoteHistory(remote:WebDavRepository){return this.run(async()=>{
-    const head=await remote.head();if(!head.etag)return [];
-    const result:{id:string;created:number;count:number}[]=[{id:"head",created:head.created??0,count:head.entries.length}];
-    let prev=head.history;const seen=new Set<string>();
-    while(prev&&result.length<30){this.check();if(seen.has(prev))throw Error("Remote history cycle");seen.add(prev);
-      const state=await remote.history(prev,head.salt);result.push({id:prev,created:state.created??0,count:state.entries.length});prev=state.history;}
+  async remoteHistory(remote:WebDavRepository,cursor?:string){return this.run(async()=>{
+    const head=await remote.head();if(!head.etag||!head.raw)return [];
+    const result:{id:string;created:number;count:number;previous?:string;current?:boolean}[]=cursor?[]:
+      [{id:await sha256(head.raw),created:head.created??0,count:head.entries.length,previous:head.history,current:true}];
+    let prev=cursor??head.history;const seen=new Set<string>();
+    while(prev&&result.length<30){
+      this.check();if(seen.has(prev))throw Error("Remote history cycle");seen.add(prev);
+      const state=await remote.history(prev,head.salt);
+      result.push({id:prev,created:state.created??0,count:state.entries.length,previous:state.history});prev=state.history;
+    }
     return result;
   });}
   async saveRemoteSnapshot(remote:WebDavRepository,id:string){return this.run(async()=>{
-    const head=await remote.head();if(!head.etag)throw Error("Remote repository is empty");
-    const source=id==="head"?head:await remote.history(id,head.salt);let done=0;
+    const head=await remote.head();if(!head.etag||!head.raw)throw Error("Remote repository is empty");
+    const source=id==="head"||id===await sha256(head.raw)?head:await remote.history(id,head.salt);let done=0;
     for(const entry of source.entries){this.check();if(!await this.storage.has(entry))await this.storage.put(entry.hash,await remote.getBlob(entry,head.salt));else await this.storage.get(entry);this.progress("Downloading remote backup",++done,source.entries.length);}
     return this.storage.snapshot(source.entries,"remote-history");
   });}
