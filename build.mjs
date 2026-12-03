@@ -1,4 +1,5 @@
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { build, context } from "esbuild";
 
 const options = {
@@ -10,6 +11,12 @@ const options = {
   target: "es2020",
   external: ["obsidian"],
   plugins: [{
+    name: "agent-runner-source",
+    setup(builder) {
+      builder.onResolve({filter:/\.mjs\?raw$/}, args => ({path:resolve(args.resolveDir,args.path.slice(0,-4)),namespace:"runner-source"}));
+      builder.onLoad({filter:/.*/,namespace:"runner-source"}, async args => ({contents:await readFile(args.path,"utf8"),loader:"text",watchFiles:[args.path]}));
+    }
+  },{
     name: "obsidian-codemirror",
     setup(builder) {
       builder.onResolve({ filter: /^@codemirror\/view$/ }, args => {

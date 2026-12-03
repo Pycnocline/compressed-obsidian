@@ -1,3 +1,5 @@
+import {AgentWorkspace} from "./agent-workspace";
+import {AgentVault} from "./agent-vault";
 import {Dashboard} from "./dashboard";
 import {NoteCreation} from "./note-creation";
 import {FileSyncIndicator} from "./file-sync-indicator";
@@ -28,6 +30,7 @@ export default class CompressedObsidian extends Plugin {
   private collaborationIndicator?:CollaborationIndicator;
   private dashboard?:Dashboard;
   private noteCreation?:NoteCreation;
+  private agentWorkspace?:AgentWorkspace;
 
   async onload(): Promise<void> {
     this.editorSettings = this.savedSettings = loadSettings(await this.loadData());
@@ -39,6 +42,7 @@ export default class CompressedObsidian extends Plugin {
     this.dashboard=this.addChild(new Dashboard(this.app,this.workspaceController,noteCreation,()=>this.editorSettings,patch=>this.updateSettings({...this.editorSettings,...patch})));
 
     const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
+    this.agentWorkspace=this.addChild(new AgentWorkspace(this,this.app,()=>this.editorSettings.agent,new AgentVault(this.app,path=>syncController.agentEditAccess(path),(view,previous,next)=>[...this.editors].find(e=>e.owner===view)?.applyAgentEdit(previous,next)??false)));
     this.collaborationIndicator=new CollaborationIndicator(this.app,this.addStatusBarItem(),()=>this.editorSettings,syncController);
     this.register(()=>this.collaborationIndicator?.dispose());
     this.app.workspace.onLayoutReady(()=>this.collaborationIndicator?.refresh());
@@ -169,6 +173,7 @@ export default class CompressedObsidian extends Plugin {
     this.documentViews?.setEnabled(settings.documentViewsEnabled);
     this.linkService?.setHideLinkExtension(settings.hideLinkExtension);
     this.syncController?.configure(settings.sync);
+    this.agentWorkspace?.settingsChanged();
     this.refreshEditors();
     const write = this.settingsWrite.then(async () => {
       await this.saveData(settings);
@@ -186,6 +191,7 @@ export default class CompressedObsidian extends Plugin {
         this.documentViews?.setEnabled(this.savedSettings.documentViewsEnabled);
         this.linkService?.setHideLinkExtension(this.savedSettings.hideLinkExtension);
         this.syncController?.configure(this.savedSettings.sync);
+        this.agentWorkspace?.settingsChanged();
         this.refreshEditors();
       }
       throw error;

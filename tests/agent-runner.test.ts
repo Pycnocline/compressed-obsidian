@@ -1,0 +1,93 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {mkdtemp,rm,readdir,readFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join,resolve} from "node:path";
+import {createAgentServer,safeNotePath} from "../agent-server/server.mjs";
+import {agentEndpoint,agentSecretId,safeAgentPath,readAgentSettings} from "../src/agent-config.ts";
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const token="fixture-"+ "ab".repeat(24);
+async function wait(fn,description,ms=12000){
+  const until=Date.now()+ms;let last;
+  while(Date.now()<until){last=await fn();if(last)return last;await sleep(100);}
+  throw Error("Timed out: "+description+" "+JSON.stringify(last));
+}
+test("agent settings reject insecure remote endpoints and unsafe note paths",async()=>{
+  assert.equal(agentEndpoint("http://127.0.0.1:31989"),"http://127.0.0.1:31989/");
+  assert.equal(agentEndpoint("https://agent.example.org/base"),"https://agent.example.org/base/");
+  for(const url of ["http://agent.example.org","https://user:pass@agent.example.org","https://agent.example.org/?key=x","file:///tmp/x"])assert.throws(()=>agentEndpoint(url));
+  const key=await agentSecretId("https://agent.example.org");assert.match(key,/^[a-z0-9-]{1,64}$/);
+  assert.notEqual(key,await agentSecretId("https://other.example.org"));
+  assert.equal(readAgentSettings({location:"remote",endpoint:"http://insecure.org",namespace:"bad space"}).endpoint,"");
+  for(const path of ["../a.md","/root.md",".obsidian/secret.md","a/../b.md","a\\b.md","a.txt","NUL.md","x/CON.md","a /b.md"])assert(!safeNotePath(path)&&!safeAgentPath(path),path);
+  for(const path of ["中文笔记.md","Compressed Workspace/notes/123.md","a/b.md"])assert(safeNotePath(path)&&safeAgentPath(path),path);
+});
+test("real ACP stdio runner shares sessions, streams, authorizes, stages, leases live changes and cancels",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"cw-agent-test-"));
+  const {server,close}=createAgentServer({token,root,profiles:{fixture:{name:"Fixture agent",command:process.execPath,args:[resolve("tests/acp-fixture.mjs")]}}});
+  await new Promise(r=>server.listen(0,"127.0.0.1",r));
+  t.after(async()=>{await close();await rm(root,{recursive:true,force:true});});
+  const origin="http://127.0.0.1:"+server.address().port;
+  const request=async(route,method="GET",data?,namespace="test",auth=token)=>{
+    const url=new URL("/v1/"+route,origin);url.searchParams.set("namespace",namespace);
+    const res=await fetch(url,{method,headers:{Authorization:"Bearer "+auth,...(data===undefined?{}:{"Content-Type":"application/json"})},...(data===undefined?{}:{body:JSON.stringify(data)})});
+    return {status:res.status,data:await res.json()};
+  };
+  const ok=async(...args)=>{const r=await request(...args);assert(r.status>=200&&r.status<300,JSON.stringify(r));return r.data;};
+  assert.equal((await request("health","GET",undefined,"test","wrong")).status,401);
+  assert.deepEqual((await ok("health")).agents,[{id:"fixture",name:"Fixture agent"}]);
+  assert.equal((await request("sessions","POST",{agent:"unknown",namespace:"test",files:[]})).status,400);
+  assert.equal((await request("sessions","POST",{agent:"fixture",namespace:"other",files:[]})).status,400);
+  assert.equal((await request("sessions","POST",{agent:"fixture",namespace:"test",files:[{path:"../escape.md",text:"bad"}]})).status,400);
+  const initial={path:"Managed/Note.md",title:"Virtual title",resourceId:"stable-id",virtualPath:"Project / Notes",text:"Agent collaboration base\n\nHuman paragraph\n"};
+  const made=await ok("sessions","POST",{agent:"fixture",namespace:"test",files:[initial]});
+  const route="sessions/"+made.id;
+  const state=()=>ok(route);
+  const idle=()=>wait(async()=>{const s=await state();return s.status==="ready"?s:false;},"ACP ready");
+  const ready=await idle();
+  assert.equal(ready.configs[0].currentValue,"fixture-fast");
+  assert.deepEqual(ready.files,[{path:initial.path,title:initial.title,resourceId:initial.resourceId,virtualPath:initial.virtualPath}]);
+  assert.equal((await request(route,"GET",undefined,"other")).status,404);
+  assert.equal((await ok("sessions","GET",undefined,"other")).sessions.length,0);
+  assert.equal((await ok("sessions")).sessions[0].id,made.id);
+  await ok(route+"/config","POST",{id:"model",value:"fixture-deep"});assert.equal((await state()).configs[0].currentValue,"fixture-deep");
+  const prompt=async(value,files=[])=>ok(route+"/prompt","POST",{text:value,files});
+  const permission=()=>wait(async()=>{const s=await state();return s.permissions[0]||false;},"permission request");
+  const approve=async()=>{const p=await permission();assert(p.tool.includes("replace test text")&&p.tool.includes("Note.md"),p.tool);assert(!p.options.some(o=>o.id==="always"));await ok(route+"/permission","POST",{id:p.id,option:"yes"});};
+  await prompt("edit live second-version");
+  const p=await permission();
+  assert((await state()).messages.some(m=>m.text.includes("Preparing a staged edit")));
+  assert.equal((await request(route+"/permission","POST",{id:p.id,option:"always"})).status,400);
+  assert.equal((await request(route+"/prompt","POST",{text:"another client",files:[]})).status,400);
+  await approve();
+  const candidate=await wait(async()=>{const s=await state();return s.status==="running"&&s.changes.find(c=>c.stable)||false;},"stable live change");
+  assert.equal(candidate.resourceId,initial.resourceId);
+  assert.equal(candidate.base,initial.text);assert(candidate.next.includes("Agent collaboration revised"));
+  const claim=await ok(route+"/claim","POST",{id:candidate.id});
+  assert.equal((await request(route+"/claim","POST",{id:candidate.id})).status,400,"second client cannot apply same revision");
+  assert.equal((await request(route+"/review","POST",{id:candidate.id,accept:false})).status,400);
+  // Keep the lease while the actual ACP process produces a newer version.
+  const later=await idle();
+  const newer=await wait(async()=>{const s=await state();return s.changes.find(c=>c.next?.includes("Second version."))||false;},"second staged version");
+  assert.equal(newer.base,initial.text);
+  await ok(route+"/finish-claim","POST",{lease:claim.lease,applied:true});
+  const delta=await wait(async()=>{const s=await state();return s.changes.find(c=>c.base===candidate.next&&c.next?.includes("Second version."))||false;},"new changes relative to approved snapshot");
+  assert.equal((await request(route+"/finish-claim","POST",{lease:claim.lease,applied:true})).status,400);
+  await ok(route+"/review","POST",{id:delta.id,accept:false});assert.equal((await state()).changes.length,0);
+  await prompt("edit");await approve();await idle();
+  const changed=await wait(async()=>{const s=await state();return s.changes[0]||false;},"unreviewed change");
+  assert.equal((await request(route+"/prompt","POST",{text:"conflicting refresh",files:[{...initial,text:"Human divergent edit"}]})).status,400,"unreviewed staged edit retained");
+  await ok(route+"/review","POST",{id:changed.id,accept:false});
+  await prompt("new-note");await approve();await idle();
+  const created=await wait(async()=>{const s=await state();return s.changes.find(c=>c.base===null)||false;},"new staged note");
+  assert.equal(created.path,"Agent-created.md");
+  const newLease=await ok(route+"/claim","POST",{id:created.id});
+  await ok(route+"/finish-claim","POST",{lease:newLease.lease,applied:true});
+  assert.equal((await state()).changes.length,0);
+  await prompt("try-escape");await idle();assert((await state()).messages.some(m=>m.text.includes("Escape blocked")));
+  await prompt("wait-cancel");await wait(async()=> (await state()).messages.some(m=>m.text.includes("Waiting for cancellation")),"running cancellation fixture");
+  await ok(route+"/cancel","POST",{});await idle();assert((await state()).messages.some(m=>m.text.includes("cancelled")));
+  const current=await state();const same=await ok(route+"?since="+current.revision); // request helper treats this as route+query
+  assert.equal(same.unchanged,true);
+  await ok(route,"DELETE");assert.equal((await request(route)).status,404);assert.equal((await readdir(root)).length,0);
+});

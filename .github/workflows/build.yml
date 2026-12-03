@@ -155,6 +155,7 @@ jobs:
             git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"
             git push origin "$GITHUB_SHA:refs/tags/$RELEASE_VERSION"
           fi
+          cp agent-server/server.mjs dist/agent-server.mjs
           gh release create "$RELEASE_VERSION" \
-            dist/main.js dist/manifest.json dist/styles.css \
+            dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs \
             --verify-tag --title "$RELEASE_VERSION" --prerelease --notes ""

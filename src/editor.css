@@ -1080,3 +1080,57 @@ body .compressed-toolbar-slot .compressed-toolbar button {
 .cdv-page-error{position:relative;z-index:2;background:#fff;}
 .is-phone .cdv-toolbar .cdv-button:has(>span:first-child svg)>span:last-child{display:none;}
 .is-phone .cdv-toolbar .cdv-button{min-width:36px;justify-content:center;}
+
+/* Native right-side agent workspace: one scrollable transcript, stable
+ * composer, bounded review area; all colors derive from Obsidian tokens. */
+.cw-agent-host{display:flex!important;flex-direction:column;min-width:0;min-height:0;overflow:hidden!important;padding:0!important;background:var(--background-primary)}
+.cw-agent-root{display:flex;flex-direction:column;flex:1 1 0;min-height:0;min-width:0;overflow:hidden;color:var(--text-normal);font-size:var(--font-ui-small)}
+.cw-agent-connection,.cw-agent-sessionbar,.cw-agent-context,.cw-agent-reviews,.cw-agent-footer{flex:none;min-width:0;padding:8px 10px;border-bottom:1px solid var(--background-modifier-border)}
+.cw-agent-root [hidden]{display:none!important}
+.cw-agent-row{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.cw-agent-row>select,.cw-agent-row>input{flex:1 1 80px;min-width:0;max-width:100%;height:30px;font-size:var(--font-ui-small)}
+.cw-agent-row>.cw-agent-session-select{flex:1 1 120px}
+.cw-agent-root button.cw-agent-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:0;height:auto;max-width:100%;padding:5px 8px;box-sizing:border-box;margin:0;transform:none;border-radius:var(--radius-s);font-size:var(--font-ui-small);white-space:normal;flex:0 0 auto}
+.cw-agent-action svg{width:14px;height:14px;display:block}
+.cw-agent-root button:disabled{opacity:.5;cursor:default}
+.cw-agent-state{flex:1 1 auto;font-weight:var(--font-semibold);min-width:0}
+.cw-agent-sessionbar{display:flex;flex-direction:column;gap:6px}
+.cw-agent-config{display:flex;align-items:center;gap:6px;min-width:0}
+.cw-agent-config>span{color:var(--text-muted);flex:0 1 auto;overflow-wrap:anywhere}
+.cw-agent-config>select{flex:1 1 0;min-width:0}
+.cw-agent-muted{font-size:var(--font-ui-smaller);color:var(--text-muted);overflow-wrap:anywhere;white-space:pre-wrap}
+.cw-agent-connection>.cw-agent-muted,.cw-agent-error{margin-top:6px}
+.cw-agent-error{color:var(--text-error);font-size:var(--font-ui-small);white-space:pre-wrap;overflow-wrap:anywhere}
+.cw-agent-context{max-height:26%;overflow:auto}
+.cw-agent-context summary,.cw-agent-reviews summary,.cw-agent-tool summary{cursor:pointer;overflow-wrap:anywhere}
+.cw-agent-context-body{display:flex;flex-direction:column;gap:7px;margin-top:6px}
+.cw-agent-file{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;border-radius:var(--radius-s);padding:4px 6px;background:var(--background-secondary)}
+.cw-agent-file>span:first-child,.cw-agent-note-link{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cw-agent-note-link{display:block;appearance:none;background:transparent;border:0;padding:3px 0;box-shadow:none;color:var(--text-accent);font-size:var(--font-ui-small);text-align:left}
+.cw-agent-feed{flex:1 1 0;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px;padding:10px}
+.cw-agent-empty{color:var(--text-muted);padding:20px 5px;text-align:center;line-height:1.5}
+.cw-agent-message,.cw-agent-plan,.cw-agent-permission,.cw-agent-tool{flex:none;min-width:0;border-radius:var(--radius-m);padding:8px 10px;background:var(--background-secondary)}
+.cw-agent-user{background:var(--background-modifier-hover)}
+.cw-agent-message-role{color:var(--text-muted);font-size:var(--font-ui-smaller);font-weight:var(--font-semibold);margin-bottom:5px}
+.cw-agent-root pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;margin:0;padding:0;background:transparent;color:var(--text-normal);font-family:var(--font-text);font-size:var(--font-ui-small);line-height:1.55;max-width:100%;min-width:0;border:0;user-select:text;-webkit-user-select:text}
+.cw-agent-tool pre,.cw-agent-permission pre,.cw-agent-diff pre{font-family:var(--font-monospace);font-size:var(--font-ui-smaller);margin-top:5px}
+.cw-agent-tool summary>span:first-child{margin-right:8px}
+.cw-agent-plan-row{display:flex;gap:6px;align-items:flex-start;margin-top:4px}
+.cw-agent-plan-row svg{width:14px;height:14px;flex:none}
+.cw-agent-permission{border:1px solid var(--interactive-accent)}
+.cw-agent-permission .cw-agent-row{margin-top:8px}
+.cw-agent-reviews{max-height:35%;overflow:auto;border-top:1px solid var(--background-modifier-border);border-bottom:0}
+.cw-agent-change{padding:7px 0;border-top:1px solid var(--background-modifier-border)}
+.cw-agent-change-list>summary{font-weight:var(--font-semibold);margin-bottom:6px}
+.cw-agent-change .cw-agent-row{margin-top:7px}
+.cw-agent-diff{margin-top:5px;border-radius:var(--radius-s);overflow:auto;max-height:240px;background:var(--background-secondary)}
+.cw-agent-diff pre{margin:0;padding:2px 6px;border-radius:0}
+.cw-agent-diff .is-added{color:var(--text-success);background:color-mix(in srgb,var(--text-success) 13%,transparent);border-inline-start:2px solid var(--text-success)}
+.cw-agent-diff .is-removed{color:var(--text-error);background:color-mix(in srgb,var(--text-error) 13%,transparent);border-inline-start:2px solid var(--text-error)}
+.cw-agent-footer{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--background-modifier-border);border-bottom:0;background:var(--background-primary)}
+.cw-agent-prompt{display:block;resize:vertical;width:100%;min-height:60px;max-height:180px;font-family:var(--font-text);font-size:var(--font-ui-small);padding:8px;box-sizing:border-box;margin:0}
+.cw-agent-footer>.cw-agent-row{justify-content:flex-end}
+.is-phone .cw-agent-host{padding-top:var(--header-height,44px)!important;padding-bottom:var(--view-bottom-spacing,0px)!important}
+.is-phone .cw-agent-root button.cw-agent-action{min-height:36px}
+.is-phone .cw-agent-row>input,.is-phone .cw-agent-row>select{min-height:36px}
+.is-phone .cw-agent-prompt{font-size:16px;min-height:68px}

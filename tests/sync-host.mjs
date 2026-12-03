@@ -7,6 +7,7 @@ import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import JSZip from "jszip";
 import {officeFixtures} from "./office-fixtures.mjs";
+import {createAgentServer} from "../agent-server/server.mjs";
 import {createSyncServer} from "../sync-server/server.mjs";
 const executable=process.env.OBSIDIAN_TEST_EXECUTABLE;
 if(!executable||process.platform!=="linux")throw Error("Set OBSIDIAN_TEST_EXECUTABLE for the isolated Linux host");
@@ -23,7 +24,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.AGENT_ONLY==="1"&&!name.startsWith("Agent collaboration")||process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true,vaultName="vault"){
   const vault=join(root,name,vaultName),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -1425,6 +1426,92 @@ try{
         console.log("PASS actual LibreOffice spreadsheet and presentation pages",mobile?"phone":mode);
       }
       await close(host,dir+"/Layout.docx");await update({officePreviewMode:"basic",officePreviewServer:""});
+    }
+  });
+  await step("Agent collaboration right sidebar applies reviewed changes into the active CRDT room",async()=>{
+    const token="fixture-agent-secret-"+ "x".repeat(32),namespace="agent-fixture";
+    const {server:runner,close:closeRunner}=createAgentServer({token,root:join(root,"agent-runner"),profiles:{fixture:{name:"Fixture ACP",command:process.execPath,args:[resolve("tests/acp-fixture.mjs")]}}});
+    await new Promise(r=>runner.listen(0,"127.0.0.1",r));
+    const endpoint="http://127.0.0.1:"+runner.address().port+"/";
+    const key="cw-agent-"+Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(endpoint))).toString("hex").slice(0,32);
+    const hub=appPlugin+".agentWorkspace",note="Agent collaboration.md",base="Agent collaboration base\n\nHuman paragraph\n",room=controller+".collaborationFor("+JSON.stringify(note)+")";
+    const rich='document.querySelector(".compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content")';
+    const q=s=>"document.querySelector("+JSON.stringify(".cw-agent-root "+s)+")";
+    const click=async(host,label,scope="")=>{const b=q(scope+"button[aria-label="+JSON.stringify(label)+"]");await wait(()=>host.ev(b+"&&!"+b+".disabled"),label);await host.ev(b+".click()");};
+    const openNote=host=>host.ev(expression("const l=app.workspace.getLeaf(false);await l.openFile(app.vault.getFileByPath("+JSON.stringify(note)+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(l,{focus:false});document.activeElement?.blur()"));
+    const openPanel=host=>host.ev(expression("app.commands.executeCommandById('compressed-obsidian:open-agent-workspace')"));
+    const edit=(host,find,replacement)=>host.ev(expression("const el="+rich+",ed=el.__lexicalEditor;ed.update(()=>{const root=ed.getEditorState()._nodeMap.get('root'),n=root.getChildren().flatMap(p=>p.getChildren?.()||[]).find(n=>n.getTextContent().includes("+JSON.stringify(find)+"));if(!n)throw Error('No target');n.setTextContent(n.getTextContent().replace("+JSON.stringify(find)+","+JSON.stringify(replacement)+"));},{discrete:true})"));
+    const prompt=async(host,value)=>{await host.ev(expression("const p="+q("textarea")+";p.value="+JSON.stringify(value)+";p.dispatchEvent(new Event('input',{bubbles:true}))"));await click(host,"Send");};
+    const ready=host=>wait(()=>host.ev(hub+".state?.status==='ready'&&!"+hub+".busy"),"agent ready");
+    const proposal=host=>wait(()=>host.ev(hub+".state?.changes.some(c=>c.stable&&!c.claimed)"),"stable proposal");
+    const review=async(host,label)=>{await host.ev(expression("const c="+q(".cw-agent-change")+";c.open=true;document.activeElement?.blur()"));await click(host,label,".cw-agent-change ");};
+    try{
+      for(const h of [a,b]){
+        await settings(h,{url,syncBackend:"selfhost",collaborationMode:"off",autoSync:false,liveSync:false,initialSyncMode:"merge"});
+        await h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,agent:{location:'remote',endpoint:"+JSON.stringify(endpoint)+",namespace:"+JSON.stringify(namespace)+"}});app.secretStorage.setSecret("+JSON.stringify(key)+","+JSON.stringify(token)+")"));
+      }
+      await a.ev(expression("await app.vault.create("+JSON.stringify(note)+","+JSON.stringify(base)+");await "+store+".flush()"));
+      assertClean(await sync(a));assertClean(await sync(b));
+      await wait(async()=>await disk(b,note)===base,"agent note synchronized");
+      for(const h of [a,b]){
+        await settings(h,{collaborationMode:"sync",collaborationName:h===a?"Agent desktop":"Agent phone"});
+        await openNote(h);
+        await wait(()=>h.ev(room+"?.adopted&&"+room+"?.confirmed"),"agent CRDT ready",30000);
+      }
+      await wait(()=>a.ev(room+".members.length===2"),"two collaborators");
+      await a.ev("window.__agentRoom="+room);
+      await openPanel(a);
+      await wait(()=>a.ev("!!"+q(".cw-agent-connection")),"right sidebar");
+      assert(await a.ev("app.workspace.getLeavesOfType('compressed-agent-workspace').length===1&&"+q("textarea")+".getBoundingClientRect().height>0"));
+      await click(a,"Connect");await click(a,"New session");await ready(a);
+      await a.ev(expression("const e="+q("select[aria-label=Model]")+";e.value='fixture-deep';e.dispatchEvent(new Event('change',{bubbles:true}))"));
+      await wait(()=>a.ev(hub+".state.configs.some(c=>c.currentValue==='fixture-deep')"),"model selection");
+      await click(a,"Attach current note");
+      await wait(()=>a.ev(hub+".attached.size===1"),"explicit note attachment");
+      await prompt(a,"edit live-long");
+      await wait(()=>a.ev(hub+".state?.permissions.length===1"),"live tool permission");
+      await openPanel(b);await wait(()=>b.ev("!!"+q("textarea")),"mobile agent sidebar");
+      await click(b,"Connect");
+      await wait(()=>b.ev(hub+".state?.permissions.length===1"),"phone received same permission");
+      assert.equal(await a.ev(hub+".selected"),await b.ev(hub+".selected"));
+      await click(b,"Allow once",".cw-agent-permission ");
+      await proposal(a);
+      await openNote(b);await wait(()=>b.ev(room+"?.adopted&&"+room+"?.confirmed"),"phone editor resumed");
+      await edit(b,"Human paragraph","Human paragraph from phone");
+      await wait(async()=> (await disk(a,note)).includes("Human paragraph from phone"),"human CRDT change reaches desktop");
+      assert.equal(await a.ev(hub+".state.status"),"running");
+      await review(a,"Apply");
+      await wait(async()=>{const x=await disk(a,note),y=await disk(b,note);return x===y&&x.includes("Agent collaboration revised")&&x.includes("Human paragraph from phone");},"agent and human concurrent edits merged through Yjs",15000).catch(async e=>{console.log("Agent apply diagnostic",await a.ev("JSON.stringify({error:"+hub+".error,state:"+hub+".state,room:"+room+"?.status})"));throw e;});
+      assert(await a.ev("window.__agentRoom==="+room+"&&"+room+".members.length===2"));
+      await wait(()=>a.ev("!"+hub+".busy&&"+hub+".state?.changes.length===0"),"proposal acknowledged");
+      await click(a,"Stop");await ready(a);
+      await prompt(a,"overlap");
+      await click(a,"Allow once",".cw-agent-permission ");await proposal(a);await ready(a);
+      await edit(b,"Agent collaboration revised","Human conflict version");
+      await wait(async()=> (await disk(a,note)).includes("Human conflict version"),"overlapping human edit");
+      await review(a,"Apply");
+      await wait(()=>a.ev(hub+".error.includes('overlapping changes')"),"overlap is not overwritten");
+      assert((await disk(a,note)).includes("Human conflict version"));
+      assert(await a.ev(hub+".state.changes.length===1"));
+      await review(a,"Reject");await wait(()=>a.ev(hub+".state?.changes.length===0"),"rejected proposal");
+      await prompt(a,"new-note");await click(a,"Allow once",".cw-agent-permission ");await ready(a);await proposal(a);
+      assert.equal(await a.ev("!!app.vault.getFileByPath('Agent-created.md')"),false);
+      await review(a,"Apply");
+      await wait(async()=>await disk(a,"Agent-created.md")==="Created by agent.\n","approved new note created");
+      await wait(()=>a.ev("!"+hub+".busy"),"new note acknowledgement");
+      assert(!(await readFile(join(a.vault,".obsidian","plugins",pid,"data.json"),"utf8")).includes(token));
+      await a.ev("app.workspace.getLeavesOfType('compressed-agent-workspace').forEach(l=>l.detach())");
+      await openPanel(a);await wait(()=>a.ev(hub+".state?.status==='ready'&&!!"+q("textarea")),"same session survives closing sidebar");
+      assert(await a.ev(hub+".state.messages.some(m=>m.text.includes('new-note'))"));
+      console.log("PASS agent approval on phone, live CRDT merge, overlapping edit protection, new note, session continuity, secret storage");
+      for(const h of [a,b]){await close(h,note);await settings(h,{collaborationMode:"off"});}
+      await a.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,agent:{...p.editorSettings.agent,location:'local'}})"));
+      await click(a,"Connect");
+      await wait(()=>a.ev(hub+".connected&&"+hub+".providers.some(p=>p.id==='claude')&&"+hub+".providers.some(p=>p.id==='codex')"),"local embedded runner health",20000);
+      console.log("PASS embedded desktop runner starts on demand");
+    }finally{
+      for(const h of [a,b])await h.ev("app.workspace.getLeavesOfType('compressed-agent-workspace').forEach(l=>l.detach())").catch(()=>{});
+      await closeRunner();
     }
   });
   console.log("PASS "+count+" real-host synchronization checks (desktop and emulated phone).");

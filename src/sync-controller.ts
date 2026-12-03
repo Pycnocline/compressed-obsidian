@@ -277,6 +277,12 @@ export class SyncController extends Component{
     this.app.workspace.setActiveLeaf(leaf,{focus:false});
     this.scheduleAutoCollaboration(0);this.emit();
   }
+  async agentEditAccess(path:string):Promise<"ordinary"|"collaboration"|"protected">{
+    await this.loadPaused();
+    const session=this.collaborationFor(path);
+    if(session?.adopted&&session.editable&&!session.closing)return "collaboration";
+    return this.joining.has(path)||this.collaboration.has(path)||this.paused.has(path)?"protected":"ordinary";
+  }
   protectedNoteState(path:string){return {protected:this.paused.has(path),active:this.collaboration.has(path),exists:!!this.app.vault.getFileByPath(path)};}
   hasOpenSyncNote(path:string){return this.app.workspace.getLeavesOfType("markdown").some(l=>l.getViewState()?.state?.file===path);}
   async closeSyncNote(path:string){

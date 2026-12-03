@@ -1,3 +1,4 @@
+import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,readAgentSettings,defaultAgentSettings,type AgentSettings} from "./agent-config";
 import {officeServerUrl,officeAuthKey,type OfficePreviewMode} from "./office-config";
 import {readCards,defaultCards,type DashboardCard} from "./dashboard-model";
 import {workspaceStore,COLLECTION_SCOPE,ROOT_SCOPE} from "./workspace-store";
@@ -9,6 +10,7 @@ import { formatDefaults, loadFormatSettings, numberInRange, parseCustomOptions, 
 export interface EditorSettings {
   enabled: boolean;
   sync:SyncConfig;
+  agent:AgentSettings;
   workspaceEnabled: boolean;
   dashboardEnabled:boolean;
   dashboardCards:DashboardCard[];
@@ -36,6 +38,7 @@ export interface EditorSettings {
 export const defaults: EditorSettings = {
   enabled: true,
   sync:{...syncDefaults},
+  agent:{...defaultAgentSettings},
   workspaceEnabled: true,
   dashboardEnabled:true,
   dashboardCards:readCards(defaultCards),
@@ -70,6 +73,7 @@ export function loadSettings(data: unknown): EditorSettings {
   if (typeof data === "object" && data !== null) {
     const values = data as Record<string, unknown>;
     settings.sync=readSyncConfig(values.sync);
+    settings.agent=readAgentSettings(values.agent);
     if(values.officePreviewMode==="server"||values.officePreviewMode==="basic")settings.officePreviewMode=values.officePreviewMode;
     if(typeof values.officePreviewServer==="string"){try{settings.officePreviewServer=officeServerUrl(values.officePreviewServer);}catch{/* Invalid legacy setting is never used for uploads. */}}
     for (const key of options.map(([key]) => key)) {
@@ -128,7 +132,7 @@ const issuesDescription = () => tr("Review conflicts, pending changes and interr
 const backupTitle = () => tr("Backup and recovery", "备份与恢复");
 const syncDescription = () => tr("Encrypted cross-device synchronization, community plugin profiles and real-time collaboration.", "跨设备加密同步、社区插件同步与实时协作。");
 const backupDescription = () => tr("Local version snapshots, encrypted off-device backups and recovery.", "本地版本快照、异地加密备份与数据恢复。");
-type LegacyPage = "editor" | "workspace" | "sync" | "backup" | "issues";
+type LegacyPage = "agent" | "editor" | "workspace" | "sync" | "backup" | "issues";
 export type SyncSettingsSection = "sync" | "backup" | "issues";
 
 export class EditorSettingsTab extends PluginSettingTab {
@@ -154,7 +158,7 @@ export class EditorSettingsTab extends PluginSettingTab {
       this.display();
     };
     const title = this.legacyPage === "workspace" ? tr("Resource workspace", "资源工作台") :
-      this.legacyPage === "editor" ? tr("Editor", "编辑器") : this.legacyPage==="backup"?backupTitle():this.legacyPage==="issues"?issuesTitle():syncTitle();
+      this.legacyPage === "agent" ? tr("Agent collaboration","智能体协作") : this.legacyPage === "editor" ? tr("Editor", "编辑器") : this.legacyPage==="backup"?backupTitle():this.legacyPage==="issues"?issuesTitle():syncTitle();
     if (this.legacyPage) {
       new Setting(this.containerEl).setName(title).setHeading()
         .addButton(button => button.setButtonText(tr("Back", "返回")).onClick(() => navigate()));
@@ -162,7 +166,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         this.disposeLegacySync = this.mountSync(this.containerEl.createDiv(),this.legacyPage);
         return;
       }
-      const groups = this.legacyPage === "workspace" ? this.workspaceGroups() : this.editorGroups();
+      const groups = this.legacyPage === "agent" ? this.agentGroups() : this.legacyPage === "workspace" ? this.workspaceGroups() : this.editorGroups();
       for (const group of groups) {
         new Setting(this.containerEl).setName(group.heading).setHeading();
         for (const row of group.items) row.render(new Setting(this.containerEl).setName(row.name).setDesc(row.desc));
@@ -174,6 +178,7 @@ export class EditorSettingsTab extends PluginSettingTab {
       .addButton(button => button.setButtonText(tr("Open", "打开")).onClick(() => navigate(page)));
     addPage("editor", tr("Editor", "编辑器"), tr("Editing, formatting and note exports.", "编辑、自动格式化与笔记导出。"));
     addPage("workspace", tr("Resource workspace", "资源工作台"), tr("Virtual organization and content-addressed attachment storage.", "虚拟组织与内容寻址附件存储。"));
+    addPage("agent",tr("Agent collaboration","智能体协作"),tr("Claude Code, Codex and other ACP agents.","Claude Code、Codex 及其他 ACP 智能体。"));
     addPage("sync", syncTitle(), syncDescription());
     addPage("issues", issuesTitle(), issuesDescription());
     addPage("backup",backupTitle(),backupDescription());
@@ -195,7 +200,7 @@ export class EditorSettingsTab extends PluginSettingTab {
       type:"page",name:tr("Resource workspace","资源工作台"),
       desc:tr("Virtual organization and content-addressed attachment storage.","虚拟组织与内容寻址附件存储。"),
       items:this.workspaceGroups(),
-    },{
+    },{type:"page",name:tr("Agent collaboration","智能体协作"),desc:tr("Configure a local or shared remote ACP runner.","配置本机或共享的远程 ACP 运行端。"),items:this.agentGroups()},{
       type: "page", name: syncTitle(), desc: syncDescription(),
       page: () => this.createSyncPage("sync"),
     },{type:"page",name:issuesTitle(),desc:issuesDescription(),page:()=>this.createSyncPage("issues")},{type:"page",name:backupTitle(),desc:backupDescription(),page:()=>this.createSyncPage("backup")}];
@@ -238,6 +243,26 @@ export class EditorSettingsTab extends PluginSettingTab {
     const entry = Array.from(container.querySelectorAll<HTMLElement>(".setting-item.mod-navigable"))
       .find(row => row.querySelector(".setting-item-name")?.textContent === (section==="backup"?backupTitle():section==="issues"?issuesTitle():syncTitle()));
     entry?.click();
+  }
+
+  private agentGroups():Group[]{
+    return [{type:"group",heading:tr("Agent runner","智能体运行端"),items:[
+      {name:tr("Runner location","运行位置"),desc:tr("Local desktop: Node.js 22+ and installed ACP adapters. Mobile connects to a trusted remote runner. Only explicitly attached notes are sent.","桌面本机需安装 Node.js 22+ 与 ACP 适配器；手机连接可信远程运行端。仅发送明确附加的笔记。"),render:setting=>setting.addDropdown(d=>d.addOption("local",tr("Local desktop","本机桌面")).addOption("remote",tr("Remote runner","远程运行端")).setValue(this.readSettings().agent.location).onChange(value=>this.persist({...this.readSettings(),agent:{...this.readSettings().agent,location:value==="remote"?"remote":"local"}})))},
+      {name:tr("Remote runner address","远程运行端地址"),desc:tr("HTTPS is required except for localhost. The runner can read shared notes; use only a trusted host.","除本机回环地址外必须使用 HTTPS。运行端能够读取共享笔记明文，请仅使用可信主机。"),render:setting=>setting.addText(t=>{
+        t.setPlaceholder("https://agent.example.org/").setValue(this.readSettings().agent.endpoint);
+        t.inputEl.addEventListener("change",()=>{try{const endpoint=agentEndpoint(t.getValue());t.setValue(endpoint);void this.persist({...this.readSettings(),agent:{...this.readSettings().agent,endpoint}});}catch(error){new Notice(String(error));t.setValue(this.readSettings().agent.endpoint);}});
+      })},
+      {name:tr("Shared workspace ID","共享工作区标识"),desc:tr("Use the same explicit ID on devices accessing the same vault. Separate vaults must use different IDs. Letters, digits, hyphens and underscores.","同一 Vault 的各设备使用相同标识；不同 Vault 必须使用不同标识。仅字母、数字、短横线和下划线。"),render:setting=>setting.addText(t=>{
+        t.setValue(this.readSettings().agent.namespace).setPlaceholder("my-vault");
+        t.inputEl.addEventListener("change",()=>{const namespace=t.getValue().trim();if(namespace&&!validAgentNamespace(namespace)){new Notice(tr("Invalid workspace ID","无效的工作区标识"));t.setValue(this.readSettings().agent.namespace);return;}void this.persist({...this.readSettings(),agent:{...this.readSettings().agent,namespace}});});
+      })},
+      {name:tr("Runner access token","运行端访问令牌"),desc:tr("Stored only in Obsidian Secret Storage, not synchronization settings. Model subscriptions and API credentials stay on the runner.","仅保存于 Obsidian 密钥存储，不写入同步配置；模型订阅及 API 凭据保留在运行端。"),render:setting=>{
+        let input:HTMLInputElement;
+        setting.addText(t=>{input=t.inputEl;input.type="password";input.autocomplete="new-password";t.setPlaceholder(tr("Access token","访问令牌"));});
+        setting.addButton(b=>b.setButtonText(tr("Save","保存")).onClick(async()=>{try{const endpoint=this.readSettings().agent.endpoint,token=input.value.trim();if(!endpoint||!validAgentToken(token))throw Error(tr("Configure the address and a token of at least 32 characters.","请配置地址及至少 32 字符的令牌。"));if(!this.app.secretStorage?.setSecret)throw Error("Secret Storage is unavailable");this.app.secretStorage.setSecret(await agentSecretId(endpoint),token);input.value="";new Notice(tr("Token saved","令牌已保存"));}catch(error){new Notice(String(error));}}));
+        setting.addButton(b=>b.setButtonText(tr("Clear","清除")).onClick(async()=>{const endpoint=this.readSettings().agent.endpoint;if(endpoint&&this.app.secretStorage?.setSecret)this.app.secretStorage.setSecret(await agentSecretId(endpoint),"");input.value="";}));
+      }}
+    ]}];
   }
 
   private workspaceGroups(): Group[] {

@@ -167,6 +167,28 @@ export class NoteEditor {
     return info instanceof MarkdownView ? info : undefined;
   }
 
+  /** Agent-reviewed changes use the same rich-text/CRDT writer as human
+   * input. Writing the backing CodeMirror buffer directly would abort an
+   * active room and could destroy remote edits. */
+  applyAgentEdit(previous:string,next:string):boolean {
+    const view=this.owner,path=view?.file?.path;
+    if(!view||!path||view.getMode()!=="source"||this.destroyed||this.cm.state.readOnly||this.cm.composing||this.cm.compositionStarted||this.cm.state.doc.toString()!==previous||this.stagedSurface)return false;
+    const session=this.collaborationFor(path);
+    if(this.collaborating(path)){
+      const surface=this.activeSurface,bridge=surface?.bridge;
+      if(!session||!session.adopted||!session.editable||session.closing||surface?.snapshot.collaboration!==session||!bridge||this.inputEngaged||nativeReason(next))return false;
+      if(canonicalDraft(bridge.markdown())!==canonicalDraft(previous))return false;
+      const actual=bridge.patch(bridge.markdown(),next,false);
+      if(actual===undefined)return false;
+      this.accept(surface.snapshot,actual,false);
+      return canonicalDraft(this.cm.state.doc.toString())===canonicalDraft(actual);
+    }
+    if(this.richActive&&this.editorEngaged())return false;
+    const changes=editorChanges(previous,next)??[textChange(previous,next)];
+    this.cm.dispatch({changes,userEvent:"input.agent"});
+    return this.cm.state.doc.toString()===next;
+  }
+
   applySyncedEdit(previous: string, next: string): boolean {
     const view = this.owner;
     if (!view?.file || this.collaborating(view.file.path) || view.getMode() !== "source" ||
