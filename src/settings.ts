@@ -1,3 +1,5 @@
+import {readCards,defaultCards,type DashboardCard} from "./dashboard-model";
+import {workspaceStore,COLLECTION_SCOPE,ROOT_SCOPE} from "./workspace-store";
 import {readSyncConfig,syncDefaults,type SyncConfig} from "./sync-model";
 import { NAV_ACTIONS, LIST_ACTIONS, actionLabels, defaultToolbar, readToolbar, type ToolbarPreferences } from "./workspace-toolbar";
 import { App, Notice, PluginSettingTab, Setting, SettingPage, getLanguage, type Plugin, type SettingDefinitionItem } from "obsidian";
@@ -7,6 +9,9 @@ export interface EditorSettings {
   enabled: boolean;
   sync:SyncConfig;
   workspaceEnabled: boolean;
+  dashboardEnabled:boolean;
+  dashboardCards:DashboardCard[];
+  dailyNoteScope:string;
   workspaceTwoColumnWidth: number;
   workspaceToolbar:ToolbarPreferences;
   workspaceCalendarPosition: "top" | "bottom";
@@ -29,6 +34,9 @@ export const defaults: EditorSettings = {
   enabled: true,
   sync:{...syncDefaults},
   workspaceEnabled: true,
+  dashboardEnabled:true,
+  dashboardCards:readCards(defaultCards),
+  dailyNoteScope:"current",
   workspaceTwoColumnWidth: 570,
   workspaceToolbar:readToolbar(defaultToolbar),
   workspaceCalendarPosition: "bottom",
@@ -63,6 +71,9 @@ export function loadSettings(data: unknown): EditorSettings {
     }
     if (values.mobileToolbarPosition === "header" || values.mobileToolbarPosition === "keyboard") settings.mobileToolbarPosition = values.mobileToolbarPosition;
     if (typeof values.workspaceEnabled === "boolean") settings.workspaceEnabled = values.workspaceEnabled;
+    if(typeof values.dashboardEnabled==="boolean")settings.dashboardEnabled=values.dashboardEnabled;
+    settings.dashboardCards=readCards(values.dashboardCards);
+    if(typeof values.dailyNoteScope==="string"&&(values.dailyNoteScope==="current"||values.dailyNoteScope==="all"||/^collection:[a-zA-Z0-9_.:-]{1,200}$/.test(values.dailyNoteScope)))settings.dailyNoteScope=values.dailyNoteScope;
     settings.workspaceToolbar=readToolbar(values.workspaceToolbar);
     if(typeof values.workspaceTwoColumnWidth==="number"&&numberInRange(values.workspaceTwoColumnWidth,360,2000)&&Number.isInteger(values.workspaceTwoColumnWidth))settings.workspaceTwoColumnWidth=values.workspaceTwoColumnWidth;
     if(typeof values.hideLinkExtension==="boolean")settings.hideLinkExtension=values.hideLinkExtension;
@@ -224,6 +235,20 @@ export class EditorSettingsTab extends PluginSettingTab {
       desc:tr("Use virtual folders and projects. Existing files keep their paths. New notes have stable IDs and imported attachments are deduplicated. Disabling restores the native explorer without deleting data.","使用虚拟文件夹和项目。已有文件保留路径；新笔记使用稳定 ID，新导入附件去重。关闭后恢复原生文件管理器，不删除数据。"),
       render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().workspaceEnabled).onChange(workspaceEnabled=>this.persist({...this.readSettings(),workspaceEnabled}))),
     },{
+      name:tr("Replace new tab","替换新标签页"),
+      desc:tr("Show a customizable card dashboard in empty tabs. The native tab and drag-and-drop behavior is retained.","在空白标签页中显示可自定义的卡片面板，保留原生标签页及拖放行为。"),
+      render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().dashboardEnabled).onChange(dashboardEnabled=>this.persist({...this.readSettings(),dashboardEnabled}))),
+    },{
+      name:tr("Daily note organization","日记所属虚拟文件夹"),
+      desc:tr("Choose where newly created daily notes are organized. Existing notes are not moved. If the selected organization is removed or archived, use All resources.","设置新建日记所属的虚拟文件夹。已有日记不移动；所选组织删除或归档后，使用全部资源。"),
+      render:setting=>setting.addDropdown(d=>{
+        const value=this.readSettings().dailyNoteScope;
+        d.addOption("current",tr("Current organization","当前组织")).addOption(ROOT_SCOPE,tr("All resources","全部资源"));
+        for(const c of workspaceStore(this.app)?.listCollections()??[])if(c.kind!=="query")d.addOption(COLLECTION_SCOPE+c.id,c.title);
+        if(!Array.from(d.selectEl.options).some(o=>o.value===value))d.addOption(value,tr("Unavailable organization (All resources)","组织不可用（全部资源）"));
+        d.setValue(value).onChange(dailyNoteScope=>this.persist({...this.readSettings(),dailyNoteScope}));
+      }),
+    },{
       name:tr("Two-column minimum width","双列布局最小宽度"),
       desc:tr("Switch to two columns when the available workspace pane width reaches this value (360–2000 CSS px).","工作台实际可用宽度达到该值时切换为双列，单位为 CSS 像素（360–2000）。"),
       render:setting=>setting.addText(t=>{
@@ -373,7 +398,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {
           setting.addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
             .onClick(async () => {
-              await this.persist({ ...defaults, sync:this.readSettings().sync, workspaceEnabled: this.readSettings().workspaceEnabled, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceToolbar:this.readSettings().workspaceToolbar, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, hideLinkExtension:this.readSettings().hideLinkExtension, format: { ...formatDefaults } });
+              await this.persist({ ...defaults, sync:this.readSettings().sync, workspaceEnabled: this.readSettings().workspaceEnabled, dashboardEnabled:this.readSettings().dashboardEnabled,dashboardCards:this.readSettings().dashboardCards,dailyNoteScope:this.readSettings().dailyNoteScope, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceToolbar:this.readSettings().workspaceToolbar, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, hideLinkExtension:this.readSettings().hideLinkExtension, format: { ...formatDefaults } });
               this.refreshSettings();
             }));
         }),

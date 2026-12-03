@@ -1,3 +1,4 @@
+import {installMobileEditorTap} from "./mobile-editor-tap";
 import { Transaction, type Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { MarkdownView, Notice, Platform, setIcon, editorInfoField, editorLivePreviewField, type App } from "obsidian";
@@ -39,6 +40,8 @@ export class NoteEditor {
   private readonly toolbarSlot: HTMLElement;
   private readonly dismissKeyboard: HTMLButtonElement;
   private keyboardWasVisible = false;
+  private lastKeyboardTap=0;
+  private disposeMobileTap:()=>void;
   private toolbarInteracting = false;
   private toolbarReleaseTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly keyboardObserver: MutationObserver;
@@ -113,6 +116,10 @@ export class NoteEditor {
     this.notice.hidden = true;
     this.host.append(this.notice, this.contentLabel, this.toolbarLabel, scroll);
     this.host.addEventListener("focusin", this.activate);
+    this.disposeMobileTap=installMobileEditorTap(this.host,this.mount,
+      ()=>Platform.isMobile||document.body.classList.contains("is-mobile"),
+      ()=>this.keyboardWasVisible,()=>Platform.isMobileApp,()=>{this.lastKeyboardTap=performance.now();this.activate();});
+
     for (const surface of [this.host, this.toolbarSlot]) {
       surface.addEventListener("focusin", this.syncKeyboardFocus);
       surface.addEventListener("focusout", this.queueKeyboardFocus);
@@ -134,6 +141,7 @@ export class NoteEditor {
     });
     this.chromeObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
     instances.add(this);
+    this.keyboardChanged();
     this.schedule();
   }
 
@@ -179,9 +187,14 @@ export class NoteEditor {
   private readonly syncKeyboardFocus = (): void => {
     if (!this.host.classList.contains("compressed-editor-active")) return;
     const active = this.host.ownerDocument.activeElement;
-    const focused = this.mount.contains(active) || this.toolbarSlot.contains(active);
+    const editable=active instanceof HTMLElement&&(active.isContentEditable||active.matches("input:not([readonly]):not([disabled]),textarea:not([readonly]):not([disabled])"));
+    const focused = (editable&&this.mount.contains(active)) || (this.toolbarInteracting&&this.toolbarSlot.contains(active));
+    // A real phone can retain contenteditable focus after the OS keyboard
+    // is dismissed. Do not show a floating keyboard toolbar on focus alone.
+    const realKeyboard= !Platform.isMobileApp||this.keyboardWasVisible;
+
     if (!focused && (this.toolbarInteracting||this.hasOpenChoice())) return;
-    this.host.classList.toggle("compressed-keyboard-open", focused);
+    this.host.classList.toggle("compressed-keyboard-open", focused&&realKeyboard);
     this.updateToolbarVisibility();
   };
 
@@ -193,6 +206,7 @@ export class NoteEditor {
   private hasOpenChoice():boolean {
     return [...this.host.ownerDocument.querySelectorAll(".compressed-choice-menu")].some(menu=>this.ownsChoiceMenu(menu));
   }
+  get inputEngaged(){return this.editorEngaged();}
   private editorEngaged():boolean {
     const active=this.host.ownerDocument.activeElement;
     return this.toolbarInteracting||this.hasOpenChoice()||[this.host,this.toolbarSlot,this.cm.dom].some(surface=>surface.contains(active));
@@ -236,11 +250,12 @@ export class NoteEditor {
     const win = this.host.ownerDocument.defaultView;
     const height = Number.parseFloat(win?.getComputedStyle(this.host.ownerDocument.documentElement).getPropertyValue("--keyboard-height") || "0");
     const visible = height > 0;
-    if (this.keyboardWasVisible && !visible && this.host.classList.contains("compressed-keyboard-open")) {
+    if (this.keyboardWasVisible && !visible && this.host.classList.contains("compressed-keyboard-open")&&performance.now()-this.lastKeyboardTap>350) {
       this.hideKeyboard();
     }
     this.host.classList.toggle("compressed-keyboard-inset", visible);
     this.keyboardWasVisible = visible;
+    this.syncKeyboardFocus();
   };
 
   private readonly hideKeyboard = (): void => {
@@ -493,6 +508,7 @@ export class NoteEditor {
 
   destroy(): void {
     this.destroyed = true;
+    this.disposeMobileTap();
     this.chromeObserver.disconnect();
     this.keyboardObserver.disconnect();
     this.host.ownerDocument.defaultView?.visualViewport?.removeEventListener("resize", this.keyboardChanged);

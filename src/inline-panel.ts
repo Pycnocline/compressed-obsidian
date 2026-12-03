@@ -51,6 +51,7 @@ export class InlinePanel {
   private headerEl:HTMLElement;
   private host?:HTMLElement;
   private observer?:MutationObserver;
+  private actionObserver?:MutationObserver;
   private previous?:HTMLElement;
   private ownedLeaf?:WorkspaceLeaf;
   private desktopModal?:Modal;
@@ -144,11 +145,27 @@ export class InlinePanel {
     this.observer.observe(host,{childList:true});
     if(this.drawerEl)this.observer.observe(this.drawerEl,{childList:true,subtree:true,attributes:true,attributeFilter:["style","class"]});
     this.onOpen();
+    this.normalizeActionButtons();
+    this.actionObserver=new MutationObserver(()=>this.normalizeActionButtons());
+    this.actionObserver.observe(this.contentEl,{subtree:true,childList:true});
+  }
+  /** An unlabeled row containing only action buttons is a native modal
+   * button group, not a settings form control. This also covers dynamically
+   * rebuilt pages such as project editors, confirmation and export. */
+  private normalizeActionButtons(){
+    for(const row of this.contentEl.querySelectorAll<HTMLElement>(".setting-item")){
+      const info=row.querySelector<HTMLElement>(":scope > .setting-item-info"),control=row.querySelector<HTMLElement>(":scope > .setting-item-control");
+      if(!control)continue;
+      const group=!info?.textContent?.trim()&&control.children.length>0&&Array.from(control.children).every(e=>e instanceof HTMLButtonElement&&!e.classList.contains("clickable-icon"));
+      row.classList.toggle("cw-action-buttons",!!group);
+      control.classList.toggle("modal-button-container",!!group);
+      if(group)for(const button of control.querySelectorAll("button"))button.classList.toggle("mod-cancel",button.textContent?.trim()===tr("Cancel","取消"));
+    }
   }
   close(restore=true){
     if(this.closed)return;this.closed=true;
     if(activePanels.get(this.app)===this)activePanels.delete(this.app);
-    this.observer?.disconnect();this.observer=undefined;this.swipeCleanup?.();this.swipeCleanup=undefined;
+    this.observer?.disconnect();this.observer=undefined;this.actionObserver?.disconnect();this.actionObserver=undefined;this.swipeCleanup?.();this.swipeCleanup=undefined;
     this.modalEl.removeEventListener("keydown",this.key);this.modalEl.remove();
     this.host?.classList.remove("cw-has-action");
     const modal=this.desktopModal;this.desktopModal=undefined;modal?.close();

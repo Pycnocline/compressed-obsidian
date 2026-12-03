@@ -1,4 +1,4 @@
-import {Component,MarkdownView,TFile,TFolder,Notice,requestUrl,type App} from "obsidian";
+import {Platform,Component,MarkdownView,TFile,TFolder,Notice,requestUrl,type App} from "obsidian";
 import {SyncEngine,type SyncReport,type Resolution} from "./sync-engine";
 import {ObsidianSyncSource} from "./sync-source";
 import {SnapshotRepository} from "./sync-storage";
@@ -21,6 +21,8 @@ export class SyncController extends Component{
   readonly source:ObsidianSyncSource;
   private disposed=false;
   private jobRunning=false;
+  private fileSyncRunning=false;
+  private fileSyncError="";
   private scheduling=false;
   private cancelled=false;
   private ready=false;
@@ -91,6 +93,16 @@ export class SyncController extends Component{
   }
   get settings(){return {...this.config};}
   get busy(){return this.jobRunning||this.engine.busy;}
+  get fileSyncStatus():{phase:"off"|"syncing"|"error"|"conflict"|"pending"|"synced";label:string;detail:string}{
+    const last=this.lastCompletedSync?tr("Last completed: ","上次完成：")+new Date(this.lastCompletedSync).toLocaleString():"";
+    if(!this.config.url)return {phase:"off",label:tr("Not configured","未配置同步"),detail:""};
+    if(this.fileSyncRunning)return {phase:"syncing",label:tr("Synchronizing files","正在同步文件"),detail:this.total?this.done+"/"+this.total:""};
+    if(this.fileSyncError||this.report?.errors.length)return {phase:"error",label:tr("Synchronization error","同步错误"),detail:(this.fileSyncError||this.report?.errors[0]||"").slice(0,300)};
+    if(this.report?.conflicts.length)return {phase:"conflict",label:tr("Conflicts require attention","存在待处理冲突"),detail:String(this.report.conflicts.length)};
+    if(this.report?.deferred.length||this.engine.pendingChanges||!this.lastCompletedSync)return {phase:"pending",label:this.config.autoSync?tr("Waiting for synchronization","等待同步"):tr("Manual synchronization pending","等待手动同步"),detail:last};
+    return {phase:"synced",label:tr("Last synchronization completed","上次同步已完成"),detail:last};
+  }
+
   subscribe(listener:()=>void){this.listeners.add(listener);return()=>this.listeners.delete(listener);}
   private emit(){for(const fn of this.listeners)fn();}
   canCollaborate(path:string){return this.isCollaborating(path)||(!this.joining.has(path)&&this.config.collaborationMode!=="off"&&!!(this.config.collaborationMode==="server"?this.config.collaborationUrl:this.config.url)&&/\.md$/i.test(path)&&validKey("vault/"+path));}
@@ -112,8 +124,8 @@ export class SyncController extends Component{
     if(!path||!view||view.getMode()!=="source"||!this.editor(view)?.richActive||this.suspended.has(path)||this.collaboration.has(path)||!this.canCollaborate(path)||this.editingViews(path).length!==1)return;
     const failure=this.autoJoinFailures.get(path);
     if(failure&&Date.now()<failure.until){this.scheduleAutoCollaboration(failure.until-Date.now());return;}
-    if(this.busy||this.scheduling){this.scheduleAutoCollaboration(500);return;}
-    try{await this.joinCollaboration(path,true);this.autoJoinFailures.delete(path);}
+    if(this.busy||this.scheduling||Platform.isMobile&&this.editor(view)?.inputEngaged){this.scheduleAutoCollaboration(500);return;}
+    try{const joined=await this.joinCollaboration(path,true);this.autoJoinFailures.delete(path);if(!joined)this.scheduleAutoCollaboration(500);}
     catch(error){
       if(this.disposed||!this.canCollaborate(path))return;
       const attempt=(failure?.attempt??0)+1,delay=Math.min(60000,2000*2**Math.min(5,attempt-1));
@@ -146,7 +158,7 @@ export class SyncController extends Component{
       realtimeUrl(url,config.allowHttp);
       const credentials=await this.credentials(config,purpose);
       const document=this.paused.get(path)||path;
-      const valid=()=>!this.disposed&&generation===this.collaborationGeneration&&this.editingViews(path).length===1&&this.editingViews(path)[0]===view&&!!this.editor(view)?.richActive&&(!automatic||this.app.workspace.getActiveViewOfType(MarkdownView)===view);
+      const valid=()=>!this.disposed&&generation===this.collaborationGeneration&&this.editingViews(path).length===1&&this.editingViews(path)[0]===view&&!!this.editor(view)?.richActive&&(!automatic||this.app.workspace.getActiveViewOfType(MarkdownView)===view&&(!Platform.isMobile||!this.editor(view)?.inputEngaged));
       if(!valid())return false;
       await this.job(tr("Protecting note before collaboration","加入协作前创建保护快照"),()=>this.engine.protectNote("vault/"+path));
       if(!valid())return false;
@@ -230,7 +242,7 @@ export class SyncController extends Component{
     if(!changed)return;
     const old=this.config;this.config={...config};
     if(JSON.stringify(old.profilePlugins)!==JSON.stringify(config.profilePlugins)||old.profileData!==config.profileData)this.pluginFingerprint=undefined;
-    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region||old.s3AddressStyle!==config.s3AddressStyle||old.p2pTopology!==config.p2pTopology||old.p2pRole!==config.p2pRole||old.p2pStun!==config.p2pStun||old.p2pRelayOnly!==config.p2pRelayOnly){this.closePeer("sync");this.remotes.delete("sync");this.report=undefined;this.lastRemoteCheck=0;this.lastCompletedSync=0;}
+    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region||old.s3AddressStyle!==config.s3AddressStyle||old.p2pTopology!==config.p2pTopology||old.p2pRole!==config.p2pRole||old.p2pStun!==config.p2pStun||old.p2pRelayOnly!==config.p2pRelayOnly){this.closePeer("sync");this.remotes.delete("sync");this.report=undefined;this.lastRemoteCheck=0;this.lastCompletedSync=0;this.fileSyncError="";}
     if(old.backupUrl!==config.backupUrl||old.backupUsername!==config.backupUsername||old.allowHttp!==config.allowHttp||old.backupBackend!==config.backupBackend||old.backupS3Region!==config.backupS3Region||old.backupS3AddressStyle!==config.backupS3AddressStyle||old.backupP2pTopology!==config.backupP2pTopology||old.backupP2pRole!==config.backupP2pRole||old.backupP2pStun!==config.backupP2pStun||old.backupP2pRelayOnly!==config.backupP2pRelayOnly){this.closePeer("backup");this.remotes.delete("backup");}
     if(old.syncBackend!==config.syncBackend||old.collaborationMode!==config.collaborationMode||old.collaborationUrl!==config.collaborationUrl||old.collaborationUsername!==config.collaborationUsername||old.collaborationName!==config.collaborationName||old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp){
       this.collaborationGeneration++;this.suspended.clear();this.autoJoinFailures.clear();
@@ -242,6 +254,7 @@ export class SyncController extends Component{
   private get archiveAutomatically(){return this.config.autoBackup&&this.config.archiveScheduled&&!!this.config.backupUrl;}
   private get liveSync(){return this.config.autoSync&&this.config.liveSync&&!!this.config.url;}
   private queueChange(){
+    if(this.config.url)this.emit();
     if(!this.liveSync||!this.ready||this.disposed)return;
     this.nextChange=Math.max(this.graceUntil,Math.min(this.nextChange,Date.now()+this.debounce),this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);
     this.reschedule();
@@ -305,7 +318,7 @@ export class SyncController extends Component{
           }
           if(!due&&!local&&!retry&&!pluginChanged&&!this.busy){
             remoteChanged=await (await this.remote()).changed();
-            this.lastRemoteCheck=Date.now();this.emit();
+            this.lastRemoteCheck=Date.now();this.fileSyncError="";this.emit();
           }
         }
         if(!this.disposed&&!this.busy&&this.config.autoSync&&this.config.url&&(due||local||retry||remoteChanged||pluginChanged)){
@@ -336,7 +349,7 @@ export class SyncController extends Component{
         }catch(error){this.nextArchive=Math.max(Date.now()+60000,error instanceof RemoteThrottle?error.retryAt:0);console.warn("Compressed encrypted backup:",String(error));}
       }
     }catch(e){
-      this.error=e instanceof Error?e.message:String(e);this.emit();
+      this.error=e instanceof Error?e.message:String(e);if(this.config.autoSync&&this.config.url)this.fileSyncError=this.error;this.emit();
       // Corrupt metadata must never trigger a tight retry loop.
       const now=Date.now();
       if(this.config.autoBackup)this.nextBackup=now+this.config.backupMinutes*60000;
@@ -526,12 +539,12 @@ export class SyncController extends Component{
   }
   private checkCancelled(){if(this.disposed||this.cancelled)throw Error("Job cancelled");}
   cancel(){if(!this.busy)return;this.cancelled=true;this.message=tr("Stopping after the current operation","当前操作结束后停止");this.emit();}
-  private async job<T>(message:string,run:()=>Promise<T>){
+  private async job<T>(message:string,run:()=>Promise<T>,fileSync=false){
     if(this.busy)throw Error(tr("A job is already running.","已有任务正在运行。"));
-    this.jobRunning=true;this.cancelled=false;this.error="";this.message=message;this.done=0;this.total=0;this.emit();
+    this.jobRunning=true;this.fileSyncRunning=fileSync;if(fileSync)this.fileSyncError="";this.cancelled=false;this.error="";this.message=message;this.done=0;this.total=0;this.emit();
     try{const result=await run();this.message=tr("Finished","完成");return result;}
-    catch(e){this.error=e instanceof Error?e.message:String(e);this.message=tr("Stopped","已停止");throw e;}
-    finally{this.jobRunning=false;this.emit();this.scheduleAutoCollaboration();}
+    catch(e){this.error=e instanceof Error?e.message:String(e);if(fileSync)this.fileSyncError=this.error;this.message=tr("Stopped","已停止");throw e;}
+    finally{this.jobRunning=false;this.fileSyncRunning=false;this.emit();this.scheduleAutoCollaboration();}
   }
   async backup(reason="manual",force=false){const c=this.settings;return this.job(tr("Creating backup","创建备份"),()=>this.engine.backup({config:c.backupConfig||c.backupPlugins,plugins:c.backupPlugins},reason,force,this.archiveAutomatically?0:c.backupKeep));}
   async list(){return this.job(tr("Reading backup history","读取备份历史"),()=>this.engine.list());}
@@ -571,7 +584,7 @@ export class SyncController extends Component{
       }
       remote.acknowledgeAppliedVersion();
       this.lastRemoteCheck=Date.now();this.lastCompletedSync=this.lastRemoteCheck;this.report=report;return report;
-    });
+    },true);
   }
   async garbageCollect(){
     const config=this.settings;

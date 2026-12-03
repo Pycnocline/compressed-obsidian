@@ -1,5 +1,6 @@
 import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView } from "obsidian";
 import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultProject, readProject, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type QueryRule, type ProjectDetails, type ProjectTask, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
+import {dayKey} from "./dashboard-model";
 import { parseShortcut } from "./link/shortcut";
 import { defaults, tr, type EditorSettings } from "./settings";
 
@@ -32,6 +33,7 @@ export class WorkspaceStore extends Component {
   private readonly listeners = new Set<()=>void>();
   private readonly summaries = new Map<string,{modified:number,text:string}>();
   private readonly pendingResources = new Map<string,ResourceRecord>();
+  private readonly pendingDaily=new Map<string,Promise<TFile>>();
   private readonly pendingProjectPlans=new Map<string,Promise<TFile>>();
   private readonly pendingCollections = new Map<string,CollectionRecord>();
   private readonly pendingScopes = new Map<string,ScopeRecord>();
@@ -54,11 +56,13 @@ export class WorkspaceStore extends Component {
   private activeScope = ROOT_SCOPE;
   enabled = true;
   layoutWidth=defaults.workspaceTwoColumnWidth;
+  dailyNoteScope=defaults.dailyNoteScope;
   toolbarPreferences=defaults.workspaceToolbar;
   calendarPosition:EditorSettings["workspaceCalendarPosition"]=defaults.workspaceCalendarPosition;
   tagDragEnabled=defaults.workspaceTagDragEnabled;
   hideLinkExtension=defaults.hideLinkExtension;
   setLayoutSettings(settings:EditorSettings){
+    this.dailyNoteScope=settings.dailyNoteScope;
     if(JSON.stringify(this.toolbarPreferences)!==JSON.stringify(settings.workspaceToolbar)||this.layoutWidth!==settings.workspaceTwoColumnWidth||this.calendarPosition!==settings.workspaceCalendarPosition||this.tagDragEnabled!==settings.workspaceTagDragEnabled||this.hideLinkExtension!==settings.hideLinkExtension){
       this.toolbarPreferences=settings.workspaceToolbar;this.layoutWidth=settings.workspaceTwoColumnWidth;this.calendarPosition=settings.workspaceCalendarPosition;this.tagDragEnabled=settings.workspaceTagDragEnabled;this.hideLinkExtension=settings.hideLinkExtension;this.changed();
     }
@@ -610,6 +614,46 @@ export class WorkspaceStore extends Component {
     this.summaries.set(r.id,{modified:r.modified,text});
     while(this.summaries.size>128)this.summaries.delete(this.summaries.keys().next().value!);
     return text;
+  }
+  async createUntitledNote(scope=this.activeScope):Promise<TFile>{
+    await this.ready;this.requireWritable();
+    // Reserve titles even when several create commands execute together.
+    const base=tr("Untitled","未命名"),used=new Set([...this.all.map(r=>(r.title||r.path).toLocaleLowerCase()),...this.untitledReservations]);
+    let title=base,i=1;
+    while(used.has(title.toLocaleLowerCase()))title=base+" "+i++;
+    this.untitledReservations.add(title.toLocaleLowerCase());
+    try{return await this.createNote(title,scope);}finally{this.untitledReservations.delete(title.toLocaleLowerCase());}
+  }
+  private untitledReservations=new Set<string>();
+  dailyScope(current=this.activeScope){
+    const selected=this.dailyNoteScope==="current"?current:this.dailyNoteScope;
+    const c=this.collection(selected);
+    return c&&c.kind!=="query"&&!this.isArchived(c.id)?COLLECTION_SCOPE+c.id:ROOT_SCOPE;
+  }
+  findDailyNote(day:Date){
+    const key=dayKey(day);
+    const r=this.all.find(r=>r.kind==="note"&&!r.archived&&(r.properties.date===key||r.title===key));
+    return r?this.fileFor(r.id):undefined;
+  }
+  async organizeDaily(file:TFile,day:Date,scope=this.activeScope){
+    await this.ready;if(!this.enabled||this.storageBlocked)return file;
+    const r=this.resourceFor(file),c=this.collection(this.dailyScope(scope));
+    if(c)this.addMembers(c.id,[r.id]);
+    // The native daily note template may already define a date property.
+    if(r.properties.date===undefined)await this.setProperty(file,"date",dayKey(day));
+    await this.flush();return file;
+  }
+  dailyNote(day:Date,scope=this.activeScope):Promise<TFile>{
+    const key=dayKey(day),existing=this.pendingDaily.get(key);
+    if(existing)return existing;
+    const pending=(async()=>{
+      await this.ready;
+      const found=this.findDailyNote(day);if(found)return found;
+      const file=await this.createNote(key,this.dailyScope(scope));await this.setProperty(file,"date",key);await this.flush();return file;
+    })();
+    this.pendingDaily.set(key,pending);
+    void pending.finally(()=>{if(this.pendingDaily.get(key)===pending)this.pendingDaily.delete(key);}).catch(()=>{});
+    return pending;
   }
   async createNote(title:string,scope=this.activeScope,body=""):Promise<TFile>{
     await this.ready;this.requireWritable();if(!validTitle(title))throw Error("Invalid title");

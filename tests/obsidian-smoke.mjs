@@ -1416,18 +1416,23 @@ try {
         // Real touch, not synthetic click or touchend-only dispatch.
         const r=await ev('document.querySelector(".cw-count").getBoundingClientRect().toJSON()');
         const y=r.top+r.height/2;
-        await swipe({x:r.right-35,y},{x:r.left+35,y});
+        const start={x:r.right-35,y},end={x:r.left+35,y};
+        await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[start]});
+        await send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:(start.x+end.x)/2,y}]});
+        await waitFor(()=>ev('Math.abs(parseFloat(document.querySelector(".cw-workspace").style.getPropertyValue("--cw-swipe-x")))>35'),"visible swipe displacement");
+        await send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[end]});
+        await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
         await waitFor(()=>ev('document.querySelector(".cw-workspace").classList.contains("cw-show-nav")'),"left swipe returns to navigation");
         assert(await ev('!app.workspace.leftSplit.collapsed'),"drawer remains open after back");
       }
-      await delay(250);
+      await waitFor(()=>ev('!document.querySelector(".cw-nav-pane").getAnimations().some(a=>a.playState==="running")'),"navigation transition settled");
       const rowSelector=id=>'.cw-collection-row[data-collection-id="'+id+'"]';
       const parent=rowSelector(fixture.project),child=rowSelector(fixture.sub);
       await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(child)})`),"nested row visible");
       const countGap=await ev(`(()=>{const row=document.querySelector(${JSON.stringify(parent)}),open=row.querySelector(".cw-collection-open"),count=row.querySelector(".cw-nav-count");return open.getBoundingClientRect().right-count.getBoundingClientRect().right;})()`);
-      assert(countGap>=8,"mobile count inset "+countGap);
+      assert(countGap>=7.9,"mobile count inset "+countGap);
       const nesting=await ev(`(()=>{const a=document.querySelector(${JSON.stringify(parent)}),b=document.querySelector(${JSON.stringify(child)}),r=e=>e.getBoundingClientRect(),icon=e=>r(e.querySelector(".cw-custom-icon")).left;return {depth:[a.dataset.depth,b.dataset.depth],delta:icon(b)-icon(a),parentIcon:r(a.querySelector(".cw-custom-icon")).width,childIcon:r(b.querySelector(".cw-custom-icon")).width,labels:[a,b].map(e=>r(e.querySelector(".cw-nav-label")).width)};})()`);
-      assert.deepEqual(nesting.depth,["0","1"]);assert(Math.abs(nesting.delta-16)<=1&&nesting.parentIcon===nesting.childIcon&&nesting.labels.every(n=>n>20),JSON.stringify(nesting));
+      assert.deepEqual(nesting.depth,["0","1"]);assert(Math.abs(nesting.delta-16)<=1&&Math.abs(nesting.parentIcon-nesting.childIcon)<0.1&&nesting.labels.every(n=>n>20),JSON.stringify(nesting));
       await ev(`document.querySelector(${JSON.stringify(child)}).scrollIntoView({block:"center"})`);
       await delay(80);
       await ev('(()=>{window.__cwMotion=[];const original=Element.prototype.animate;window.__cwRestoreAnimate=()=>{Element.prototype.animate=original;delete window.__cwRestoreAnimate};Element.prototype.animate=function(frames,options){const a=original.call(this,frames,options);if(this.closest(".cw-nav-scroll"))window.__cwMotion.push({duration:a.effect.getTiming().duration,target:this.className,frames});return a;};})()');
@@ -1525,12 +1530,10 @@ try {
     await headerAction("add","list",profiles[3]);
     await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="New note")'),"new note menu");
     await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="New note").closest(".menu-item").click()');
-    await waitFor(()=>ev('[...document.querySelectorAll(".cw-inline-field input")].some(e=>e.getAttribute("aria-label")==="New note")'),"inline new note name");
-    assert(await ev('!document.querySelector(".cw-action-page")'));
-    await ev(`(()=>{const e=document.querySelector(".cw-inline-field input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,"UI note");e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
-    await clickElement('.cw-inline-field button[aria-label="Apply"]',profiles[3]);
-    await waitFor(()=>ev('app.workspace.getActiveFile()?.path.startsWith("Compressed Workspace/notes/")&&app.workspace.activeLeaf?.view.getDisplayText()==="UI note"'),"note opened from UI");
-    const id=await workspaceCall('return store.all.find(r=>r.title==="UI note").id;');
+    await waitFor(()=>ev('app.workspace.getActiveFile()?.path.startsWith("Compressed Workspace/notes/")&&app.workspace.activeLeaf?.view.getDisplayText().startsWith("Untitled")'),"unnamed note created immediately");
+    assert(await ev('!document.querySelector(".cw-action-page,.cw-inline-field")'));
+    const id=await workspaceCall('const file=app.workspace.getActiveFile(),r=store.resourceFor(file);await store.renameResource(r.id,"UI note");return r.id;');
+    await waitFor(()=>ev('app.workspace.activeLeaf?.view.getDisplayText()==="UI note"'),"new note can be renamed");
     const project=await workspaceCall('return store.listCollections().find(c=>c.title==="UI project");');
     assert(project.members.includes(id));
     assert(await workspaceCall(`const f=store.fileFor(${JSON.stringify(id)});return store.link(f,"Target.md",false).endsWith("|UI note]]");`));

@@ -105,6 +105,12 @@ export class WorkspaceController extends Component {
     if(!leaf||!this.enabled||this.disposed)return;
     await this.app.workspace.revealLeaf(leaf);await leaf.loadIfDeferred();
   }
+  async openScope(scope:string){
+    const leaf=await this.ensureWorkspace(false);
+    if(!leaf||!this.enabled||this.disposed)return;
+    await this.app.workspace.revealLeaf(leaf);await leaf.loadIfDeferred();
+    if(leaf.view instanceof ResourceWorkspaceView)leaf.view.navigateTo(scope);
+  }
   private async restoreExplorer(leaf:WorkspaceLeaf){
     const original=this.originals.get(leaf);
     if(this.createdLeaves.delete(leaf)){leaf.detach();return;}

@@ -1,3 +1,6 @@
+import {Dashboard} from "./dashboard";
+import {NoteCreation} from "./note-creation";
+import {FileSyncIndicator} from "./file-sync-indicator";
 import {SyncController} from "./sync-controller";
 import {CollaborationIndicator} from "./collaboration-indicator";
 import {SyncSettingsView} from "./sync-panel";
@@ -23,6 +26,8 @@ export default class CompressedObsidian extends Plugin {
   private linkService?:ObsidianLinkService;
   private syncController?:SyncController;
   private collaborationIndicator?:CollaborationIndicator;
+  private dashboard?:Dashboard;
+  private noteCreation?:NoteCreation;
 
   async onload(): Promise<void> {
     this.editorSettings = this.savedSettings = loadSettings(await this.loadData());
@@ -30,6 +35,9 @@ export default class CompressedObsidian extends Plugin {
     this.documentViews=this.addChild(new DocumentViews(this,this.app,this.editorSettings.documentViewsEnabled));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.workspaceController.store.setLayoutSettings(this.editorSettings);
+    const noteCreation=this.noteCreation=this.addChild(new NoteCreation(this.app,this.workspaceController.store));
+    this.dashboard=this.addChild(new Dashboard(this.app,this.workspaceController,noteCreation,()=>this.editorSettings,patch=>this.updateSettings({...this.editorSettings,...patch})));
+
     const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
     this.collaborationIndicator=new CollaborationIndicator(this.app,this.addStatusBarItem(),()=>this.editorSettings,path=>syncController.collaborationFor(path));
     this.register(()=>this.collaborationIndicator?.dispose());
@@ -42,6 +50,7 @@ export default class CompressedObsidian extends Plugin {
       return () => view.dispose();
     });
     this.addSettingTab(settingsTab);
+    this.addChild(new FileSyncIndicator(this.app,syncController,()=>settingsTab.openSyncSettings(this.manifest.id,"sync")));
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("layout-change", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("active-leaf-change", this.refreshEditors));
@@ -143,6 +152,7 @@ export default class CompressedObsidian extends Plugin {
 
   private async updateSettings(settings: EditorSettings): Promise<void> {
     this.editorSettings = settings;
+    this.dashboard?.schedule();
     this.workspaceController?.setEnabled(settings.workspaceEnabled);
     this.workspaceController?.store.setLayoutSettings(settings);
     this.documentViews?.setEnabled(settings.documentViewsEnabled);
@@ -159,6 +169,7 @@ export default class CompressedObsidian extends Plugin {
     } catch (error) {
       if (this.editorSettings === settings) {
         this.editorSettings = this.savedSettings;
+        this.dashboard?.schedule();
         this.workspaceController?.setEnabled(this.savedSettings.workspaceEnabled);
         this.workspaceController?.store.setLayoutSettings(this.savedSettings);
         this.documentViews?.setEnabled(this.savedSettings.documentViewsEnabled);

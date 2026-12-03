@@ -22,7 +22,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true){
   const vault=join(root,name,"vault"),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -747,6 +747,125 @@ try{
       await host.ev("document.body.click()");
       await wait(()=>host.ev("!document.querySelector('.cw-workspace-menu')"),"context dismissed");
       console.log("PASS physical directory operations on "+(mobile?"phone":"desktop"));
+    }
+  });
+  await step("Custom new tab, native note creation, daily placement, mobile focus and file sync status",async()=>{
+    for(const [host,mobile] of [[a,false],[b,true]]){
+      console.log("Feature fixture "+(mobile?"phone":"desktop"));
+      await settings(host,{collaborationMode:"off",autoSync:false,liveSync:false});
+      const patch=async p=>host.ev(expression("const plugin="+appPlugin+";await plugin.updateSettings({...plugin.editorSettings,..."+JSON.stringify(p)+"})"));
+      const waitUI=(code,label)=>wait(()=>host.ev(code),label);
+      const scope=await host.ev(expression("const s="+store+";const c=s.createCollection('Dashboard fixture','folder');await s.flush();s.setScope('collection:'+c.id);return 'collection:'+c.id"));
+      await patch({dailyNoteScope:scope,dashboardEnabled:true});
+      // Native command retains destination, but now creates a stable
+      // managed note immediately, without an intermediate name prompt.
+      const previous=await host.ev("app.workspace.getActiveFile()?.path??''");
+      await host.ev("app.commands.executeCommandById('file-explorer:new-file-in-current-tab')");
+      await waitUI("app.workspace.getActiveFile()?.path.startsWith('Compressed Workspace/notes/')&&app.workspace.getActiveFile()?.path!=="+JSON.stringify(previous)+"&&app.workspace.activeLeaf.view.getDisplayText().startsWith('Untitled')","native unnamed note");
+      const note=await host.ev("app.workspace.getActiveFile().path");
+      assert(await host.ev("!document.querySelector('.cw-action-page,.cw-inline-field')"));
+      assert(await host.ev(store+".collection("+JSON.stringify(scope)+").members.includes("+store+".resourceFor(app.workspace.getActiveFile()).id)"),"native creation membership");
+      await waitUI("!!document.querySelector('.workspace-leaf.mod-active .compressed-note-content[contenteditable=true]')","new note rich editor");
+      if(mobile){
+        await host.ev("document.activeElement?.blur()");
+        await patch({mobileToolbarPosition:"keyboard"});
+        await waitUI("document.querySelector('.workspace-leaf.mod-active .compressed-toolbar-slot').hidden","no keyboard toolbar before tap");
+        const target=await wait(()=>host.ev("(()=>{const el=document.querySelector('.workspace-leaf.mod-active .compressed-note-content');const p=[...el?.querySelectorAll('p')??[]].find(p=>!p.closest('[contenteditable=false]'));const r=(p??el)?.getBoundingClientRect();if(!r)return false;const x=r.left+Math.min(12,r.width/2),y=r.top+Math.min(10,r.height/2),hit=document.elementFromPoint(x,y);return el.contains(hit)&&!hit.closest('[contenteditable=false]')?{x,y}:false})()"),"visible body tap");
+        // Record whether focus happens inside the trusted touchend, before
+        // synthetic clicks or asynchronous framework updates.
+        await host.ev("(()=>{const el=document.querySelector('.workspace-leaf.mod-active .compressed-note-content');window.__tapSynchronous=false;window.__tapPhase=false;const on=e=>{window.__tapPhase=e.isTrusted;if(document.activeElement===el)el.blur();};document.addEventListener('touchend',on,true);const f=el.focus;el.focus=function(...args){if(window.__tapPhase)window.__tapSynchronous=true;return f.apply(this,args)};window.__tapClean=()=>{el.focus=f;document.removeEventListener('touchend',on,true)}})()");
+        await host.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[target]});await sleep(60);await host.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+        await waitUI("window.__tapSynchronous&&document.activeElement===document.querySelector('.workspace-leaf.mod-active .compressed-note-content')","trusted touchend focuses editable synchronously");
+        await host.ev("window.__tapClean();document.documentElement.style.setProperty('--keyboard-height','280px')");
+        await host.send("Input.insertText",{text:"Body touch input"});
+        await wait(async()=> (await disk(host,note)).includes("Body touch input"),"keyboard input saved");
+        await host.ev("document.documentElement.style.removeProperty('--keyboard-height');document.activeElement?.blur()");
+        await waitUI("document.querySelector('.workspace-leaf.mod-active .compressed-toolbar-slot').hidden","toolbar hides after blur");
+      }
+      // Native empty view remains the actual leaf, while its contents are
+      // replaced with configurable cards.
+      await host.ev("app.commands.executeCommandById('workspace:new-tab')");
+      await waitUI("app.workspace.activeLeaf?.getViewState().type==='empty'&&!!document.querySelector('.workspace-leaf.mod-active .cwd-dashboard')","native new tab dashboard");
+      const root=".workspace-leaf.mod-active .cwd-dashboard";
+      const query=sel=>"document.querySelector("+JSON.stringify(root+" "+sel)+")";
+      const click=async(sel,withinDashboard=true)=>{
+        const query=sel=>"document.querySelector("+JSON.stringify((withinDashboard?root+" ":"")+sel)+")";
+        await waitUI("!!"+query(sel),"dashboard control "+sel);
+        await host.ev(query(sel)+".scrollIntoView({block:'nearest'})");
+        let previous;
+        const point=await wait(async()=>{
+          const hit=await host.ev("(()=>{const e="+query(sel)+",r=e?.getBoundingClientRect();if(!r)return false;const x=r.left+r.width/2,y=r.top+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:false})()");
+          const stable=hit&&previous&&Math.abs(hit.x-previous.x)<1&&Math.abs(hit.y-previous.y)<1;previous=hit;return stable?hit:false;
+        },"visible dashboard control "+sel);
+        if(mobile){await host.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[point]});await sleep(60);await host.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});}
+        else{await host.send("Input.dispatchMouseEvent",{type:"mousePressed",...point,button:"left",clickCount:1});await host.send("Input.dispatchMouseEvent",{type:"mouseReleased",...point,button:"left",clickCount:1});}
+      };
+      await click('button[aria-label="Customize"]');
+      await waitUI("!!"+query('button[aria-label="Add card"]'),"dashboard edit mode");
+      await click('button[aria-label="Add card"]');
+      await waitUI("!!document.querySelector('.cw-action-page select')","add card configuration");
+      const header=await host.ev("document.querySelector('.cw-action-page .cw-action-header h3').textContent");assert.equal(header,"Customize card");
+      await waitUI("!!document.querySelector('.cw-action-buttons .modal-button-container button.mod-cta')","native modal action buttons");
+      if(mobile){
+        const geometry=await host.ev("(()=>{const g=document.querySelector('.cw-action-buttons .modal-button-container'),b=g.querySelector('button.mod-cta'),c=g.querySelector('button.mod-cancel'),r=g.getBoundingClientRect(),q=b.getBoundingClientRect();return {direction:getComputedStyle(g).flexDirection,width:r.width,button:q.width,height:q.height,cancel:!!c}})()");
+        assert(geometry.direction==="column-reverse"&&geometry.cancel&&Math.abs(geometry.width-geometry.button)<2&&geometry.height>=40,JSON.stringify(geometry));
+      }
+      await host.ev("(()=>{const s=document.querySelector('.cw-action-page select');s.value='command';s.dispatchEvent(new Event('change',{bubbles:true}));})()");
+      await waitUI("!!document.querySelector('.cwd-target-search')","command card target picker");
+      await host.ev("(()=>{const e=document.querySelector('.cwd-target-search');e.value='file-explorer:new-file-in-current-tab';e.dispatchEvent(new Event('input',{bubbles:true}));const s=[...document.querySelectorAll('.cw-action-page .setting-item')].find(r=>r.querySelector('.setting-item-name')?.textContent==='Target').querySelector('select.dropdown');s.value='file-explorer:new-file-in-current-tab';s.dispatchEvent(new Event('change',{bubbles:true}));const t=document.querySelector('.cw-action-page input[type=text]');t.value='Custom create';t.dispatchEvent(new Event('input',{bubbles:true}));})()");
+      const values=await host.ev("(()=>{const p=document.querySelector('.cw-action-page');return {selects:[...p.querySelectorAll('select')].map(e=>({value:e.value,selected:e.selectedOptions[0]?.textContent})),inputs:[...p.querySelectorAll('input')].map(e=>({type:e.type,value:e.value})),buttons:[...p.querySelectorAll('button')].map(e=>e.textContent)}})()");
+      assert(values.selects.some(e=>e.value==="file-explorer:new-file-in-current-tab"));
+      await click(".cw-action-page .cw-action-buttons button.mod-cta",false);
+      await waitUI("!document.querySelector('.cw-action-page')&&"+appPlugin+".editorSettings.dashboardCards.some(c=>c.title==='Custom create'&&c.target==='file-explorer:new-file-in-current-tab')","custom card persisted");
+      const card=await host.ev(appPlugin+".editorSettings.dashboardCards.find(c=>c.title==='Custom create')");
+      await waitUI("!!"+query('[data-card-id='+JSON.stringify(card.id)+']'),"card rendered");
+      await click('[data-card-id='+JSON.stringify(card.id)+'] button[aria-label="Move up"]');
+      await waitUI(appPlugin+".editorSettings.dashboardCards.at(-2)?.id==="+JSON.stringify(card.id),"card reorder saved");
+      const stored=JSON.parse(await readFile(join(host.vault,".obsidian","plugins",pid,"data.json"),"utf8"));
+      assert(stored.dashboardCards.some(c=>c.id===card.id&&c.title==="Custom create"));
+      await click('button[aria-label="Done"]');
+      await patch({dashboardEnabled:false});
+      await waitUI("!document.querySelector('.cwd-dashboard')&&!!document.querySelector('.workspace-leaf.mod-active .empty-state-container:not(.cwd-native-hidden) .empty-state-action')","native empty page restored");
+      await patch({dashboardEnabled:true});
+      await waitUI("!!"+query('[data-card-id='+JSON.stringify(card.id)+'] button[aria-label="Run command"]'),"custom cards restored");
+      await click('[data-card-id='+JSON.stringify(card.id)+'] button[aria-label="Run command"]');
+      await waitUI("app.workspace.getActiveFile()?.path.startsWith('Compressed Workspace/notes/')&&app.workspace.getActiveFile()?.path!=="+JSON.stringify(note),"command card creates a second note");
+      assert(await host.ev(store+".collection("+JSON.stringify(scope)+").members.includes("+store+".resourceFor(app.workspace.getActiveFile()).id)"));
+      // Native Daily notes remains responsible for the physical format,
+      // path, and template. The selected virtual organization is applied
+      // on creation only, not by moving existing daily notes.
+      const daily=await host.ev(expression("const p="+appPlugin+",v=app.vault;await v.createFolder('Journal');await v.create('Journal template.md','Daily template content');const d=app.internalPlugins.getEnabledPluginById('daily-notes');if(d)d.options={...d.options,folder:'Journal',format:'YYYY-MM-DD',template:'Journal template.md'};const day=new Date(2041,0,2);const file=await p.noteCreation.getDaily(day);return {path:file.path,id:p.workspaceController.store.resourceFor(file).id,native:!!d}"));
+      assert(await host.ev(store+".collection("+JSON.stringify(scope)+").members.includes("+JSON.stringify(daily.id)+")"),"daily note selected virtual collection");
+      if(daily.native){assert.equal(daily.path,"Journal/2041-01-02.md");assert((await disk(host,daily.path)).includes("Daily template content"));}
+      const second=await host.ev(expression("return (await "+appPlugin+".noteCreation.getDaily(new Date(2041,0,2))).path"));
+      assert.equal(second,daily.path);
+      await patch({dailyNoteScope:"all"});
+      assert.equal(await host.ev(expression("return (await "+appPlugin+".noteCreation.getDaily(new Date(2041,0,2))).path")),daily.path);
+      assert(await host.ev(store+".collection("+JSON.stringify(scope)+").members.includes("+JSON.stringify(daily.id)+")"),"existing daily membership not moved");
+      if(mobile){
+        const core=await host.ev("!!app.internalPlugins.getEnabledPluginById('sync')");
+        if(core)await host.ev(expression("await app.internalPlugins.getPluginById('sync').disable(false)"));
+        await waitUI("!!document.querySelector('.workspace-drawer.mod-right .compressed-file-sync-indicator')||!!app.workspace.rightSplit.containerEl.querySelector('.compressed-file-sync-indicator')","native right-drawer sync indicator");
+        const status="app.workspace.rightSplit.containerEl.querySelector('.compressed-file-sync-indicator')";
+        assert(await host.ev(status+".classList.contains('workspace-drawer-header-icon')&&"+status+".classList.contains('mod-raised')&&"+status+".classList.contains('sync-status-icon')"));
+        await settings(host,{url:""});
+        await waitUI(status+".dataset.syncPhase==='off'","unconfigured sync icon");
+        await settings(host,{url,username:"phone",allowHttp:true,syncBackend:"selfhost"});
+        await waitUI(status+".dataset.syncPhase==='pending'","configured pending state");
+        await sync(host);
+        await sync(host);
+        await waitUI(status+".dataset.syncPhase==="+controller+".fileSyncStatus.phase&&['synced','pending','conflict'].includes("+status+".dataset.syncPhase)","honest file synchronization status");
+        await host.ev("app.workspace.rightSplit.expand()");
+        await waitUI(status+".getBoundingClientRect().width>0","right drawer visible");
+        await host.ev(status+".click()");
+        await waitUI("[...document.querySelectorAll('.menu-item-title')].some(e=>e.textContent==='Synchronize now')&&[...document.querySelectorAll('.menu-item-title')].some(e=>e.textContent==='Synchronization settings')","native sync menu");
+        await host.ev("document.body.click()");
+        await host.ev(expression("await app.internalPlugins.getPluginById('sync').enable(false)"));
+        await waitUI("!!app.internalPlugins.getEnabledPluginById('sync')&&!document.querySelector('.compressed-file-sync-indicator')","native Sync enabled removes replacement");
+        await host.ev(expression("await app.internalPlugins.getPluginById('sync').disable(false)"));
+        await waitUI("!!"+status,"native Sync disabled restores replacement");
+      }
+      console.log("PASS new tab, note and daily placement "+(mobile?"phone":"desktop"));
     }
   });
   console.log("PASS "+count+" real-host synchronization checks (desktop and emulated phone).");

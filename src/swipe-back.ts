@@ -26,9 +26,11 @@ export function installSwipeBack(root:HTMLElement,canGoBack:()=>boolean,back:(di
     if(start.locked||Math.abs(dx)>14&&Math.abs(dx)>Math.abs(dy)*1.6){
       start.locked=true;if(e.cancelable)e.preventDefault();e.stopPropagation();
       root.classList.add("cw-swiping");
+      const limit=Math.max(72,root.clientWidth*.42);
+      root.style.setProperty("--cw-swipe-x",Math.sign(dx)*Math.min(Math.abs(dx)*.72,limit)+"px");
     }
   };
-  const reset=()=>{start=undefined;root.classList.remove("cw-swiping");};
+  const reset=()=>{start=undefined;root.classList.remove("cw-swiping");root.style.removeProperty("--cw-swipe-x");};
   const end=(e:TouchEvent)=>{
     const s=start;reset();if(!s||!canGoBack())return;
     const t=Array.from(e.changedTouches).find(t=>t.identifier===s.id);if(!t)return;
