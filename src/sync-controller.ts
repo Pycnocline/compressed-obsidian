@@ -107,6 +107,7 @@ export class SyncController extends Component{
   private emit(){for(const fn of this.listeners)fn();}
   canCollaborate(path:string){return this.isCollaborating(path)||(!this.joining.has(path)&&this.config.collaborationMode!=="off"&&!!(this.config.collaborationMode==="server"?this.config.collaborationUrl:this.config.url)&&/\.md$/i.test(path)&&validKey("vault/"+path));}
   isCollaborating(path:string){return this.collaboration.has(path);}
+  collaborationPaused(path:string){return this.suspended.has(path);}
   collaborationFor(path:string){const session=this.collaboration.get(path);return session?.closing?undefined:session;}
   private editingViews(path:string){
     return this.app.workspace.getLeavesOfType("markdown").map(l=>l.view).filter((v):v is MarkdownView=>v instanceof MarkdownView&&v.file?.path===path&&v.getMode()==="source");
@@ -183,7 +184,7 @@ export class SyncController extends Component{
           this.autoJoinFailures.set(path,{until:Date.now()+delay,attempt});
           if(attempt===1)this.reportCollaborationError(tr("The local editor remains available. Collaboration connection failed: ","本地编辑器仍可使用，协作连接失败：")+session.failure);
         }else this.autoJoinFailures.delete(path);
-        if(confirmed||!session.adopted&&!hadProtection){this.paused.delete(path);void this.persistPaused().catch(e=>this.reportCollaborationError(e));}
+        if(confirmed||!session.adopted&&!session.hasMergedDraft&&!hadProtection){this.paused.delete(path);void this.persistPaused().catch(e=>this.reportCollaborationError(e));}
         this.engine.mark("vault/"+path);this.queueChange();this.collaborationChanged();this.emit();this.scheduleAutoCollaboration();
       };
       this.collaboration.set(path,session);this.collaborationChanged();this.emit();return true;

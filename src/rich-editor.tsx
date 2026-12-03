@@ -27,6 +27,12 @@ import { EditorIcon, editorIcon } from "./editor-icons";
 import { workspaceStore } from "./workspace-store";
 import { workspaceImportPlugin } from "./workspace-import";
 import { isMetadata } from "./workspace-model";
+import {makeDraftBridge,type DraftBridge} from "./collaboration-draft";
+// MDXEditor exports these importer functions at runtime in the pinned 4.x
+// release, although its API extractor omits their declarations.
+// @ts-expect-error runtime export omitted from the declaration bundle
+import {importMarkdownToLexical,mdastExtensions$} from "@mdxeditor/editor";
+import {markdown$,importVisitors$,syntaxExtensions$,jsxComponentDescriptors$,jsxKindMismatchPolicy$,directiveDescriptors$,codeBlockEditorDescriptors$,defaultCodeBlockLanguage$} from "@mdxeditor/editor";
 import {collaborativeRichPlugin} from "./collaboration-binding";
 import type {CollaborationSession} from "./collaboration-session";
 
@@ -69,12 +75,22 @@ const translateEditor: Translation = (key, fallback, interpolations) => {
   return result;
 };
 
-const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:()=>void }>({
+const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:(bridge:DraftBridge)=>void }>({
   init(realm, options) {
     if (!options) return;
     realm.pubIn({
       [createRootEditorSubscription$]: (editor: LexicalEditor) => editor.registerRootListener(element => {
-        if (element) { element.setAttribute("aria-labelledby", options.labelId); queueMicrotask(options.onReady); }
+        if(element){
+          element.setAttribute("aria-labelledby",options.labelId);
+          const bridge=makeDraftBridge(editor,()=>realm.getValue(markdown$),(root,markdown)=>importMarkdownToLexical({
+            root,markdown,visitors:[...realm.getValue(importVisitors$)],
+            mdastExtensions:realm.getValue(mdastExtensions$),syntaxExtensions:realm.getValue(syntaxExtensions$),
+            jsxComponentDescriptors:realm.getValue(jsxComponentDescriptors$),jsxKindMismatchPolicy:realm.getValue(jsxKindMismatchPolicy$),
+            directiveDescriptors:realm.getValue(directiveDescriptors$),codeBlockEditorDescriptors:realm.getValue(codeBlockEditorDescriptors$),
+            defaultCodeBlockLanguage:realm.getValue(defaultCodeBlockLanguage$)
+          }));
+          queueMicrotask(()=>options.onReady(bridge));
+        }
       }),
       [addTopAreaChild$]: () => createPortal(
         <ToolbarRoot className="mdxeditor-toolbar compressed-toolbar" aria-labelledby={options.toolbarLabelId}>
@@ -382,7 +398,7 @@ interface RichEditorProps {
   toolbarLabelId: string;
   onChange: (markdown: string, initial: boolean) => void;
   onError: (error: unknown) => void;
-  onReady:()=>void;
+  onReady:(bridge:DraftBridge)=>void;
   collaboration?:CollaborationSession;
 }
 

@@ -7,6 +7,7 @@ import { nativeReason, textChange, type NativeReason } from "./compatibility";
 import { preserveFormatting } from "./markdown-format";
 import { editorChanges } from "./sync-text";
 import { RichEditor } from "./rich-editor";
+import {canonicalDraft,mergeDraft,type DraftBridge} from "./collaboration-draft";
 import type {CollaborationSession} from "./collaboration-session";
 import { tr, type EditorSettings } from "./settings";
 
@@ -38,6 +39,10 @@ interface RenderSurface {
   settings?: EditorSettings;
   ready: boolean;
   projection?: string;
+  baseline?:string;
+  bridge?:DraftBridge;
+  draftBase?:string;
+  mirrorTimer?:ReturnType<typeof setTimeout>;
   observer?: MutationObserver;
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -339,8 +344,8 @@ export class NoteEditor {
       const session=existing.snapshot.collaboration;
       if(session===collaboration){session.abort("The backing Markdown changed outside collaboration.",true);collaboration=undefined;}
     }
-    if(this.stagedSurface&&(this.stagedSurface.snapshot.path!==path||this.stagedSurface.snapshot.collaboration!==collaboration||this.stagedSurface.snapshot.original!==markdown)){
-      this.dropStage(this.stagedSurface.snapshot.original!==markdown&&this.stagedSurface.snapshot.path===path);
+    if(this.stagedSurface&&(this.stagedSurface.snapshot.path!==path||this.stagedSurface.snapshot.collaboration!==collaboration||this.syncedDoc!==doc)){
+      this.dropStage();
       collaboration=this.collaborationFor(path);
     }
     if(!this.activeSurface||this.snapshot?.path!==path||this.syncedDoc!==doc||this.snapshot.collaboration&&this.snapshot.collaboration!==collaboration){
@@ -362,8 +367,11 @@ export class NoteEditor {
       // fully verified. A hidden candidate never writes the backing buffer.
       if(collaboration&&active.snapshot.collaboration!==collaboration){
         if(!this.stagedSurface){
-          const snapshot={path,original:markdown,revision:++this.revision,collaboration};
+          // Use the immutable source from the moment the local editor opened,
+          // even if the user already typed during credential lookup.
+          const snapshot={path,original:active.snapshot.original,revision:++this.revision,collaboration};
           const staged=this.stagedSurface=this.createSurface(snapshot,true);
+          staged.draftBase=canonicalDraft(active.baseline??active.snapshot.original);
           staged.timer=setTimeout(()=>{
             if(this.stagedSurface===staged&&!collaboration!.editable)collaboration!.abort("Collaboration connection did not become ready.",false);
           },12000);
@@ -374,7 +382,7 @@ export class NoteEditor {
         this.renderSurface(staged,view,settings);
         if(staged.ready&&staged.projection!==undefined&&collaboration.editable&&staged.element.querySelector(".compressed-note-content[contenteditable=true]")){
           clearTimeout(staged.timer);staged.timer=undefined;
-          if(!this.inputEngaged&&this.syncedDoc===doc&&staged.snapshot.original===markdown)this.adoptStage(staged,view,settings);
+          this.reconcileStage(active,staged,view,settings);
         }
       }
     }
@@ -416,14 +424,17 @@ export class NoteEditor {
         toolbarHost={surface.toolbar}
         contentLabelId={this.contentLabel.id}
         toolbarLabelId={this.toolbarLabel.id}
-        onReady={()=>{if(current()&&!surface.ready){surface.ready=true;this.schedule();}}}
+        onReady={bridge=>{if(current()){surface.bridge=bridge;if(!surface.ready){surface.ready=true;this.schedule();}}}}
         onChange={(value,initial)=>{
           if(!current())return;
           if(this.stagedSurface===surface){
             if(snapshot.collaboration?.editable){surface.projection=value;this.schedule();}
             return;
           }
+          surface.projection=value;
+          if(initial&&!snapshot.collaboration)surface.baseline=canonicalDraft(value);
           this.accept(snapshot,value,initial);
+          if(this.stagedSurface)this.schedule();
         }}
         onError={error=>{
           if(!current())return;
@@ -444,7 +455,7 @@ export class NoteEditor {
     if(becameRich)this.richReady();
   }
   private destroySurface(surface:RenderSurface){
-    surface.observer?.disconnect();clearTimeout(surface.timer);
+    surface.observer?.disconnect();clearTimeout(surface.timer);clearTimeout(surface.mirrorTimer);
     surface.element.remove();surface.toolbar.remove();
     // Each React root owns a distinct container and portal. Delayed cleanup
     // of a previous mode/file can never clear the next editor's DOM.
@@ -458,15 +469,62 @@ export class NoteEditor {
     this.header?.classList.remove("compressed-view-header","compressed-has-inline-title");this.header=undefined;
     this.toolbarSlot.hidden=true;
   }
-  private dropStage(localEdited=false){
+  private dropStage(){
     const staged=this.stagedSurface;this.stagedSurface=undefined;if(!staged)return;
     this.destroySurface(staged);
     const session=staged.snapshot.collaboration;
-    if(session&&!session.closing){if(localEdited)session.abort("Local editing continued before collaboration was ready.",true);else session.dispose();}
+    if(session&&!session.closing){if(session.initialized||session.hasMergedDraft)session.detach();else session.dispose();}
+  }
+  private reconcileStage(active:RenderSurface,staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
+    const session=staged.snapshot.collaboration,local=active.bridge,room=staged.bridge;
+    if(!session?.editable||!local||!room||staged.draftBase===undefined)return;
+    const retry=()=>{
+      if(staged.mirrorTimer===undefined)staged.mirrorTimer=setTimeout(()=>{staged.mirrorTimer=undefined;if(this.stagedSurface===staged)this.schedule();},200);
+    };
+    const latestLocal=canonicalDraft(local.markdown()),latestRoom=canonicalDraft(room.markdown());
+    const merged=mergeDraft(staged.draftBase,latestLocal,latestRoom);
+    if(merged===undefined){
+      session.abort(tr("Local and remote edits overlap. Both versions have been retained; resolve the overlapping changes before joining.","本地与远端修改存在重叠，已保留双方版本，请解决重叠修改后再加入协作。"),true);
+      return;
+    }
+    try{
+      let projection=latestRoom;
+      if(merged!==latestRoom){
+        const result=room.patch(latestRoom,merged,false);
+        if(result===undefined){retry();return;}
+        projection=canonicalDraft(result);
+        session.hasMergedDraft=true;
+      }
+      // This exact local draft is represented by the room. Future changes
+      // use this draft as their common ancestor, rather than replaying all
+      // earlier edits or canceling the connection.
+      staged.draftBase=latestLocal;
+      staged.projection=projection;
+      if(projection!==latestLocal){
+        if(local.canMirror()&&!this.toolbarInteracting&&!this.hasOpenChoice()){
+          const result=local.patch(latestLocal,projection,true);
+          if(result===undefined){retry();return;}
+          staged.draftBase=canonicalDraft(result);
+          this.accept(active.snapshot,result,false);
+        }else {session.setDraftConnected(false);retry();return;}
+      }
+      session.setDraftConnected(true);
+      // Once both projections agree, persist the exact room Markdown. The
+      // ordinary editor's format-preservation map must not cause two
+      // collaborative clients to save different byte sequences.
+      this.accept(active.snapshot,projection,false);
+      session.recordDraftProjection(this.cm.state.doc.toString());
+      session.recordProjection(projection);
+      if(!this.inputEngaged&&this.syncedDoc===this.cm.state.doc){
+        this.adoptStage(staged,view,settings);
+      }
+    }catch(error){
+      session.abort(tr("Could not safely merge the local draft: ","无法安全合并本地修改：")+String(error),true);
+    }
   }
   private adoptStage(staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
     const previous=this.activeSurface;
-    this.stagedSurface=undefined;staged.observer?.disconnect();clearTimeout(staged.timer);
+    this.stagedSurface=undefined;staged.observer?.disconnect();clearTimeout(staged.timer);clearTimeout(staged.mirrorTimer);
     staged.observer=new MutationObserver(()=>{if(this.activeSurface===staged&&!staged.element.querySelector(".compressed-note-content"))this.schedule();});
     staged.observer.observe(staged.element,{childList:true,subtree:true});
     if(previous)this.destroySurface(previous);
@@ -489,10 +547,10 @@ export class NoteEditor {
     }
     const previous = this.cm.state.doc.toString();
     const format = snapshot.format ??= preserveFormatting(snapshot.original, snapshot.original.trimEnd());
-    const next = snapshot.collaboration?(markdown.trimEnd()?markdown.trimEnd()+"\n":""):format(markdown);
+    const canonical = !!snapshot.collaboration||!!this.stagedSurface?.snapshot.collaboration?.draftConnected;
+    const next = canonical?(markdown.trimEnd()?markdown.trimEnd()+"\n":""):format(markdown);
     if(snapshot.collaboration)snapshot.collaboration.recordProjection(next);
     if (next === previous) return;
-    if(this.stagedSurface&&!snapshot.collaboration)this.dropStage(true);
     this.writing = true;
     try {
       this.cm.dispatch({ changes: textChange(previous, next), userEvent: "input.type" });

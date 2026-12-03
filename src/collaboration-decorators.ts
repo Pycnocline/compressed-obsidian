@@ -20,6 +20,23 @@ type Dict=Record<string,Json>;
 const props=(node:LexicalNode,names:string[]):Dict=>{
   const out:Dict={};for(const name of names){const value=normalizeField((node as unknown as Record<string,unknown>)[name]);if(value!==undefined)out[name]=value;}return out;
 };
+/** Apply a verified Markdown draft to an existing decorator, so the
+ * normal field-level CRDT diff keeps its table/code/image identity. */
+export function patchDraftDecorator(previous:LexicalNode,next:LexicalNode){
+  if(!$isDecoratorNode(previous)||!$isDecoratorNode(next)||previous.getType()!==next.getType())return false;
+  const names=fields[previous.getType()];if(!names)return false;
+  const before=props(previous,names),after=props(next,names);
+  if(sameField(before,after))return true;
+  const writable=previous.getWritable() as unknown as Record<string,unknown>;
+  for(const name of names){
+    if(sameField(before[name],after[name]))continue;
+    // The parser produced a valid instance of the same registered class.
+    // Copy only its data fields, never runtime functions or focus state.
+    const value=(next as unknown as Record<string,unknown>)[name];
+    writable[name]=value===undefined?undefined:structuredClone(value);
+  }
+  return true;
+}
 function idOf(element:Y.XmlElement){
   const id=Y.createRelativePositionFromTypeIndex(element,0).type;
   if(!id)throw Error("Collaborative decorator has no stable identity");

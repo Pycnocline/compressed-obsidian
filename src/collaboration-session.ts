@@ -52,6 +52,10 @@ export class CollaborationSession {
   error="";
   initialized=false;
   adopted=false;
+  hasMergedDraft=false;
+  draftConnected=false;
+  private latestDraft?:string;
+  private recordedDraft?:string;
   failure="";
   suspendOnFailure=false;
   private closed=false;
@@ -99,7 +103,18 @@ export class CollaborationSession {
   subscribe(fn:()=>void){this.listeners.add(fn);return()=>this.listeners.delete(fn);}
   private emit(){for(const fn of this.listeners)fn();this.statusChanged?.();}
   get members(){return [...this.awareness.getStates()].map(([id,state])=>({id,name:typeof state.name==="string"?state.name.slice(0,80):"",color:typeof state.color==="string"&&/^#[a-f0-9]{6}$/i.test(state.color)?state.color:"#888888",local:id===this.doc.clientID})).filter(s=>s.name);}
-  adopt(){if(this.editable&&!this.adopted){this.adopted=true;this.emit();}}
+  adopt(){if(this.editable&&!this.adopted){this.adopted=true;this.draftConnected=false;this.emit();}}
+  setDraftConnected(connected:boolean){if(this.draftConnected!==connected){this.draftConnected=connected;this.emit();}}
+  recordDraftProjection(markdown:string){
+    if(!this.editable||this.closed||this.latestDraft===markdown)return;
+    this.latestDraft=markdown;
+    this.scheduleProjectionRecord();
+  }
+  private scheduleProjectionRecord(){
+    if(this.projectionTimer===undefined)this.projectionTimer=setTimeout(()=>{
+      this.projectionTimer=undefined;void this.rememberProjection().catch(e=>this.fail(e));
+    },2000);
+  }
   get confirmed(){return this.initialized&&!this.dirty&&!this.pending.size&&this.ready&&!this.localError;}
   get editable(){return this.initialized&&this.acceptedSource&&this.status!=="error"&&this.status!=="closed";}
   private setStatus(status:Status,error=""){this.status=status;this.error=error;this.emit();}
@@ -134,27 +149,24 @@ export class CollaborationSession {
     if(!this.projections.has(this.initialHash))this.projections.set(this.initialHash,Date.now());
   }
   recordProjection(markdown:string){
-    if(!this.acceptedSource||this.closed)return;
-    this.latestProjection=markdown;
-    if(this.projectionTimer===undefined)this.projectionTimer=setTimeout(()=>{
-      this.projectionTimer=undefined;void this.rememberProjection().catch(e=>this.fail(e));
-    },2000);
+    if(!this.acceptedSource||this.closed||this.latestProjection===markdown)return;
+    this.latestProjection=markdown;this.scheduleProjectionRecord();
   }
   private async rememberProjection(){
-    const value=this.latestProjection;
-    if(value===undefined||value===this.recordedProjection||this.closed||!this.acceptedSource)return;
-    const hash=await projectionHash(value);
-    if(this.closed)return;
-    this.recordedProjection=value;
-    if(this.projections.has(hash))return;
+    if(this.closed||!this.acceptedSource)return;
+    const value=this.latestProjection,draft=this.latestDraft;
+    const hashes:string[]=[];
+    if(value!==undefined&&value!==this.recordedProjection){hashes.push(await projectionHash(value));this.recordedProjection=value;}
+    if(draft!==undefined&&draft!==this.recordedDraft){hashes.push(await projectionHash(draft));this.recordedDraft=draft;}
+    if(this.closed||!hashes.length)return;
     this.doc.transact(()=>{
-      this.projections.set(hash,Date.now());
-      const entries=[...this.projections.entries()].filter(([key])=>key!==hash&&key!==this.initialHash).sort(([a,x],[b,y])=>x-y||a.localeCompare(b));
+      for(const hash of hashes)if(!this.projections.has(hash))this.projections.set(hash,Date.now());
+      const entries=[...this.projections.entries()].filter(([key])=>!hashes.includes(key)&&key!==this.initialHash).sort(([a,x],[b,y])=>x-y||a.localeCompare(b));
       for(const [key] of entries.slice(0,Math.max(0,this.projections.size-512)))this.projections.delete(key);
     });
   }
   private fail(error:unknown){
-    this.abort(error instanceof Error?error.message:String(error),this.sourceMismatch||this.adopted);
+    this.abort(error instanceof Error?error.message:String(error),this.sourceMismatch||this.adopted||this.hasMergedDraft);
   }
   /** Failed preparation has never accepted user input or written Markdown.
    * Active rooms retain their local projection/cache on terminal failure. */

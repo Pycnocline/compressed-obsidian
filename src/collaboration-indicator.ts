@@ -29,13 +29,13 @@ export class CollaborationIndicator {
   }
   private render(){
     const remote=this.session?.members.filter(m=>!m.local)??[];
-    const visible=!!this.session?.adopted&&this.settings().sync.showCollaborationStatus&&remote.length>0;
+    const visible=!!this.session?.editable&&this.settings().sync.showCollaborationStatus&&remote.length>0;
     const doc=this.desktop.ownerDocument,mobile=Platform.isMobile||doc.body.classList.contains("is-mobile");
     const phone=mobile&&(Platform.isPhone||doc.body.classList.contains("is-phone"));
     const atHeader=visible&&phone&&this.settings().mobileToolbarPosition==="keyboard"&&!!this.header;
     const atDesktop=visible&&!mobile;
     const status=this.session?.status;
-    const label=(status==="online"?tr("Collaboration","协作"):tr("Reconnecting","重连"))+" · "+(remote.length+1)+tr(" participants"," 人");
+    const label=(status!=="online"?tr("Reconnecting","重连"):this.session?.adopted||this.session?.draftConnected?tr("Collaboration","协作"):tr("Joining","接入中"))+" · "+(remote.length+1)+tr(" participants"," 人");
     const detail=remote.map(m=>m.name).join(", ");
     const set=(el:HTMLElement,show:boolean)=>{
       el.hidden=!show;

@@ -87,6 +87,17 @@ export default class CompressedObsidian extends Plugin {
         return true;
       }
     });
+    this.addCommand({id:"collaboration-status",name:tr("Show current note collaboration status","查看当前笔记协作状态"),checkCallback:checking=>{
+      const view=this.app.workspace.getActiveViewOfType(MarkdownView),path=view?.file?.path,controller=this.syncController;
+      if(!path||!controller)return false;
+      if(!checking){
+        const s=controller.collaborationFor(path);
+        const state=s?(s.status==="online"?(s.adopted||s.draftConnected?tr("Connected","已连接"):tr("Joining","正在接入")):s.status==="offline"?tr("Reconnecting","正在重连"):s.status==="error"?tr("Connection error","连接错误"):tr("Connecting","正在连接")):controller.collaborationPaused(path)?tr("Paused","已暂停"):controller.settings.collaborationMode==="off"?tr("Disabled","未启用"):tr("Not connected","未连接");
+        const members=s?.members??[],names=members.map(m=>m.name+(m.local?tr(" (this device)","（本机）"):"")).join("、");
+        new Notice(tr("Collaboration: ","协作：")+state+"\n"+tr("Participants: ","成员：")+members.length+(names?"\n"+names:"")+(s?.error?"\n"+s.error:""),8000);
+      }
+      return true;
+    }});
     this.addCommand({id:"release-collaboration-protection",name:tr("Release interrupted collaboration protection","解除中断协作的文件保护"),checkCallback:checking=>{
       const path=this.app.workspace.getActiveFile()?.path;if(!path||!this.syncController||this.syncController.isCollaborating(path))return false;
       if(!checking)void this.syncController.releaseProtectedNote(path).then(()=>new Notice(tr("Note protected with a backup; normal synchronization resumed.","已备份当前笔记并恢复普通同步。"))).catch(e=>new Notice(String(e),8000));return true;

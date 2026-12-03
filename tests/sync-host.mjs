@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {mkdtemp,mkdir,writeFile,copyFile,readFile,rm} from "node:fs/promises";
 import {createServer} from "node:net";
-import {WebSocketServer} from "ws";
+import {WebSocketServer,WebSocket as RelaySocket} from "ws";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import JSZip from "jszip";
@@ -23,7 +23,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true){
   const vault=join(root,name,"vault"),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -750,6 +750,80 @@ try{
       console.log("PASS physical directory operations on "+(mobile?"phone":"desktop"));
     }
   });
+  await step("Early local edits merge into a delayed room while the phone keeps typing",async()=>{
+    const file="Delayed room.md",name=JSON.stringify(file),base="## Shared heading\n\nAlpha phone paragraph.\n\nBeta desktop paragraph.\n\n| One | Two |\n| --- | --- |\n| three | four |\n";
+    const rich='document.querySelector(".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content")',session=controller+".collaborationFor("+name+")";
+    for(const [host,display] of [[a,"Desktop draft test"],[b,"Phone draft test"]]){
+      await settings(host,{collaborationMode:"off",autoSync:false,liveSync:false,collaborationName:display,showCollaborationStatus:true});
+      await host.ev(expression("await app.vault.create("+name+","+JSON.stringify(base)+")"));
+    }
+    const open=host=>host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+name+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});document.activeElement?.blur()"));
+    const editDesktop=(index,added)=>a.ev(expression("const e="+rich+",editor=e.__lexicalEditor;editor.update(()=>{const node=editor.getEditorState()._nodeMap.get('root').getChildAtIndex("+index+").getFirstChild();node.spliceText(node.getTextContentSize(),0,"+JSON.stringify(added)+",false);},{discrete:true})"));
+    const relay=new WebSocketServer({host:"127.0.0.1",port:0}),upstreams=new Set();
+    await new Promise((resolve,reject)=>{relay.once("listening",resolve);relay.once("error",reject);});
+    let readySeen=false,released=false,flush=()=>{};
+    relay.on("connection",client=>{
+      const upstream=new RelaySocket(url.replace(/^http/,"ws")+"realtime"),outgoing=[],incoming=[];
+      upstreams.add(upstream);let holding=false;
+      client.on("message",data=>{if(upstream.readyState===1)upstream.send(data.toString());else outgoing.push(data.toString());});
+      upstream.on("open",()=>{for(const data of outgoing)upstream.send(data);outgoing.length=0;});
+      upstream.on("message",data=>{
+        const raw=data.toString(),message=JSON.parse(raw);
+        if(message.type==="ready"){readySeen=true;holding=!released;}
+        if(holding&&!released)incoming.push(raw);else if(client.readyState===1)client.send(raw);
+      });
+      flush=()=>{released=true;holding=false;for(const raw of incoming)if(client.readyState===1)client.send(raw);incoming.length=0;};
+      upstream.on("error",()=>client.close());upstream.on("close",()=>{upstreams.delete(upstream);if(client.readyState===1)client.close();});client.on("close",()=>upstream.close());
+    });
+    try{
+      await settings(a,{syncBackend:"selfhost",collaborationMode:"sync"});
+      await open(a);
+      await wait(()=>a.ev(session+"?.adopted&&"+session+"?.confirmed"),"desktop room ready");
+      const tableKey=await a.ev("(()=>{const state=("+rich+").__lexicalEditor.getEditorState();return state.read(()=>state._nodeMap.get('root').getChildren().find(n=>n.getType()==='table').getKey())})()");
+      await b.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:'keyboard'})"));
+      await settings(b,{collaborationMode:"server",collaborationUrl:"http://127.0.0.1:"+relay.address().port+"/vault/shared/",collaborationUsername:"phone"});
+      await b.ev(controller+".setCredentials('phone-fixture','synthetic shared sync passphrase','collaboration')");
+      await open(b);
+      await wait(()=>readySeen,"delay actual ready message");
+      const point=await wait(()=>b.ev("(()=>{const e="+rich+",p=[...e.querySelectorAll('p')].find(p=>p.textContent.includes('Alpha phone'));const r=p.getBoundingClientRect();const x=r.left+12,y=r.top+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:false})()"),"phone tap on visible local body");
+      await b.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[point]});await sleep(65);await b.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+      await wait(()=>b.ev("document.activeElement===("+rich+")"),"local phone focus before room ready");
+      await b.ev("(window.__draftLocal="+rich+",true)");
+      await b.send("Input.insertText",{text:" EARLY-PHONE "});
+      await wait(async()=> (await disk(b,file)).includes("EARLY-PHONE"),"local edit saved before ready");
+      assert(await b.ev(session+"&&!"+session+".editable&&!"+controller+".suspended.has("+name+")"),"early typing keeps original connection alive");
+      await editDesktop(2," REMOTE-BEFORE-READY ");
+      await wait(async()=> (await disk(a,file)).includes("REMOTE-BEFORE-READY"),"desktop concurrent edit");
+      flush();
+      await wait(async()=> (await disk(a,file)).includes("EARLY-PHONE")&&(await disk(b,file)).includes("REMOTE-BEFORE-READY")&&await b.ev(session+"?.draftConnected&&"+session+".members.length===2"),"draft merged both ways without blur",20000);
+      assert(await b.ev("window.__draftLocal===("+rich+")&&document.activeElement===window.__draftLocal&&!"+session+".adopted"),"actual focused mobile root survives merge");
+      await wait(()=>b.ev("!!document.querySelector('.compressed-collab-indicator-phone:not([hidden])')"),"phone room information appears while editor is focused");
+      await b.ev("app.commands.executeCommandById('compressed-obsidian:collaboration-status')");
+      await wait(()=>b.ev("[...document.querySelectorAll('.notice')].some(e=>e.textContent.includes('Desktop draft test')&&e.textContent.includes('Phone draft test'))"),"explicit room information includes both names");
+      await b.send("Input.insertText",{text:" CONTINUED-PHONE "});
+      await wait(async()=> (await disk(a,file)).includes("CONTINUED-PHONE"),"continued typing sends to real peer");
+      await editDesktop(2," REMOTE-AFTER-READY ");
+      await wait(async()=> (await disk(b,file)).includes("REMOTE-AFTER-READY"),"continued peer update reaches focused local editor");
+      assert(await b.ev("window.__draftLocal===("+rich+")&&document.activeElement===window.__draftLocal"),"no keyboard focus change while bridging");
+      await wait(async()=> (await disk(a,file))===(await disk(b,file)),"identical canonical Markdown saved by both clients");
+      const left=await disk(a,file),right=await disk(b,file);
+      assert.equal(left,right);assert(left.includes("Shared heading")&&left.includes("three")&&left.includes("four"));
+      const retained=await a.ev("(()=>{const state=("+rich+").__lexicalEditor.getEditorState();return state.read(()=>state._nodeMap.get('root').getChildren().find(n=>n.getType()==='table').getKey())})()");
+      assert.equal(retained,tableKey,"unrelated table retains its shared node identity");
+      assert.equal(left.split("EARLY-PHONE").length,2);assert.equal(left.split("CONTINUED-PHONE").length,2);
+      await b.ev("document.activeElement.blur()");
+      await wait(()=>b.ev(session+"?.adopted&&"+session+"?.confirmed"),"safe adoption when the user leaves the editor");
+      assert.equal((await disk(b,file)).trimEnd(),(await disk(a,file)).trimEnd());
+      await close(b,file);await wait(()=>b.ev("!"+controller+".isCollaborating("+name+")"),"draft room drains and closes");
+      await open(b);await wait(()=>b.ev(session+"?.adopted&&"+session+"?.confirmed"),"merged revision reopens without source mismatch");
+      assert.equal((await disk(b,file)).trimEnd(),(await disk(a,file)).trimEnd());
+      console.log("PASS delayed room local/remote merge, real typing, room presence, focus, and reopening");
+    }finally{
+      for(const host of [a,b]){await close(host,file);await settings(host,{collaborationMode:"off"});}
+      for(const c of relay.clients)c.terminate();for(const c of upstreams)c.terminate();
+      await new Promise(resolve=>relay.close(resolve));
+    }
+  });
   await step("Mobile editor recovery preserves the body, focus and toolbar through delayed and failed collaboration",async()=>{
     const host=b,file="Editor recovery fixture.md",original="Keep this original body visible.\n\nSecond paragraph.\n";
     const activeSurface=".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging)";
@@ -808,7 +882,8 @@ try{
       await host.send("Input.insertText",{text:" RECOVERY-INPUT "});
       await wait(async()=> (await disk(host,file)).includes("RECOVERY-INPUT"),"typing saved after transient zero keyboard inset");
       assert((await disk(host,file)).includes("Second paragraph."));
-      await wait(()=>host.ev("!"+staged+"&&!"+controller+".isCollaborating("+JSON.stringify(file)+")&&"+controller+".suspended.has("+JSON.stringify(file)+")&&!"+controller+".paused.has("+JSON.stringify(file)+")"),"local edit safely cancels an unadopted room");
+      assert(await host.ev("!"+controller+".suspended.has("+JSON.stringify(file)+")"),"local typing must never suspend room preparation");
+      assert(await host.ev("![...document.querySelectorAll('.notice')].some(e=>e.textContent.includes('Local editing continued'))"),"no erroneous suspension toast");
       await host.ev("document.documentElement.style.removeProperty('--keyboard-height');document.activeElement?.blur()");
       // Repeat the user's double mode switch while the service rejects
       // authentication. Old React cleanup must not erase a new editor.
