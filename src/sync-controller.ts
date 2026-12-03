@@ -411,9 +411,9 @@ export class SyncController extends Component{
       const common={url,username,password:credentials.password,allowHttp:config.allowHttp,stun,relayOnly,topology,device,maxBody:()=>Math.max(fileLimit()+28,64*1024*1024)} as const;
       const serving=role==="host"?new PeerLink({...common,role:"host"},local):undefined;
       const client=new PeerLink({...common,role:"client"});
-      const replica=new ReplicatedPeerTransport(url,metadata,async minimum=>{
+      const replica=new ReplicatedPeerTransport(url,metadata,async (minimum,waitPending)=>{
         if(serving)await serving.waitAuthenticated();
-        const peers=await client.replicaConnections(Math.max(0,minimum-(serving?1:0)));
+        const peers=await client.replicaConnections(Math.max(0,minimum-(serving?1:0)),waitPending);
         if(serving)peers.set(device,local);
         return peers;
       },role==="host");

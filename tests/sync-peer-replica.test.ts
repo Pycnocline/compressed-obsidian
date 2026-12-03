@@ -50,6 +50,18 @@ test("replicated P2P uses a metadata-only coordinator, repairs on failover, and 
   assert.equal((await metadata()(request("b-"+"a".repeat(64),"PUT",{"If-None-Match":"*"},new ArrayBuffer(512)))).status,413);
   const h1=await repo.head();
   online.delete("a");assert.equal(decodeText(await repo.getBlob(entry,h1.salt)),"first");
+  // A new storage host counts itself immediately, but must wait for the
+  // advertised surviving host when its local copy is absent.
+  let pendingChecks=0;
+  const delayed=new ReplicatedPeerTransport(base,metadata(),async(_minimum,waitPending)=>{
+    if(waitPending){pendingChecks++;return new Map([["b",b.transport],["c",c.transport]]);}
+    return new Map([["c",c.transport]]);
+  },true);
+  const joining=new WebDavRepository(base,true,"",{password:"",passphrase:"test replica encryption phrase"},req=>delayed.handle(req),"sync",()=>1024*1024,true);
+  const joiningHead=await joining.head();
+  assert.equal(decodeText(await joining.getBlob(entry,joiningHead.salt)),"first");
+  assert.equal(pendingChecks,2);
+
   await assert.rejects(repo.putBlob(next,second,h1.salt),/two online storage devices/);
   online.set("c",c.transport);
   await repo.putBlob(next,second,h1.salt);await repo.commit(h1,[next]);

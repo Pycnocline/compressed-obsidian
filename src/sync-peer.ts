@@ -381,7 +381,7 @@ export class PeerLink{
     while(!this.authenticated&&Date.now()<until&&!this.closed){if(this.error&&this.ws?.readyState===3)throw Error(this.error);await pause(100);}
     if(!this.authenticated)throw Error(this.error||"P2P signaling service unavailable");
   }
-  async replicaConnections(minimum=0){
+  async replicaConnections(minimum=0,waitPending=false){
     await this.waitAuthenticated();
     const until=Date.now()+15000;
     do{
@@ -390,7 +390,7 @@ export class PeerLink{
         const device=this.advertised.get(peer);
         if(device&&c.rpc?.channel.readyState==="open")found.set(device,req=>c.rpc!.request(req));
       }
-      if(found.size>=minimum||Date.now()>=until)return found;
+      if(found.size>=Math.max(minimum,waitPending?new Set(this.advertised.values()).size:0)||Date.now()>=until)return found;
       if(this.closed||!this.authenticated)throw Error("P2P signaling disconnected");
       await pause(100);
     }while(true);

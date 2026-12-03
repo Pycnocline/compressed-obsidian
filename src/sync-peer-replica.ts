@@ -10,7 +10,7 @@ const header=(headers:Record<string,string>,name:string)=>Object.entries(headers
 const ok=(r:HttpResponse)=>[200,201,204].includes(r.status);
 type Marker={version:1;size:number;digest:string};
 type ReplicaMap=Map<string,Transport>;
-type Connections=(minimum:number)=>Promise<ReplicaMap>;
+type Connections=(minimum:number,waitPending?:boolean)=>Promise<ReplicaMap>;
 function parseMarker(r:HttpResponse):Marker{
   if(r.status!==200||r.arrayBuffer.byteLength>256)throw Error("Invalid P2P replica marker");
   const m=JSON.parse(decodeText(r.arrayBuffer));
@@ -102,12 +102,15 @@ export class ReplicatedPeerTransport{
     const marker=await this.marker(name);if(!marker)return response(404);
     const peers=await this.connections(1);
     if(req.method==="HEAD"){
-      const good=(await this.inspect(peers,name,marker)).some(r=>r.valid);
-      // A write with a locally available plaintext can restore a missing
-      // copy. The read path below never treats a cataloged lost blob as empty.
+      let good=(await this.inspect(peers,name,marker)).some(r=>r.valid);
+      // An empty local replica can satisfy the minimum connection count
+      // before a surviving remote peer finishes ICE/DTLS negotiation.
+      // Only on a miss wait for pending advertised devices, then retry.
+      if(!good)good=(await this.inspect(await this.connections(1,true),name,marker)).some(r=>r.valid);
       return good?response(200,{"Content-Length":String(marker.size),ETag:'"'+marker.digest+'"'}):response(404);
     }
-    const result=await this.verifiedRead(name,marker,peers);
+    let result=await this.verifiedRead(name,marker,peers);
+    if(!result)result=await this.verifiedRead(name,marker,await this.connections(1,true));
     if(!result)throw Error("No online verified replica for "+name);
     return result;
   }
