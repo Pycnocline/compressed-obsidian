@@ -2,10 +2,12 @@ import { Platform } from "obsidian";
 import { safeExportName } from "./export-assets";
 import { tr } from "./settings";
 
-const contentTypes:Record<string,string>={pdf:"application/pdf",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",md:"text/markdown",txt:"text/plain",html:"text/html",rtf:"application/rtf",epub:"application/epub+zip",zip:"application/zip",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",webp:"image/webp",svg:"image/svg+xml"};
+const contentTypes:Record<string,string>={pdf:"application/pdf",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation",csv:"text/csv",tsv:"text/tab-separated-values",json:"application/json",md:"text/markdown",txt:"text/plain",html:"text/html",rtf:"application/rtf",epub:"application/epub+zip",zip:"application/zip",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",webp:"image/webp",svg:"image/svg+xml"};
 export const mimeFor=(name:string)=>contentTypes[name.slice(name.lastIndexOf(".")+1).toLowerCase()]||"application/octet-stream";
 export function deliveryFile(name:string,bytes:ArrayBuffer|string):File {
-  return new File([bytes],safeExportName(name),{type:mimeFor(name)});
+  const dot=name.lastIndexOf("."),suffix=dot>0&&name.length-dot<=16?name.slice(dot):"";
+  const filename=suffix?safeExportName(name.slice(0,dot)).slice(0,100-suffix.length)+safeExportName("x"+suffix).slice(1):safeExportName(name);
+  return new File([bytes],filename,{type:mimeFor(name)});
 }
 export function canShareFiles(files:File[],nav:Navigator=navigator){
   try{return typeof nav.share==="function"&&(!nav.canShare||nav.canShare({files}));}catch{return false;}

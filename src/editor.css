@@ -771,6 +771,10 @@
 .cdv-body{flex:1;min-height:0;overflow:auto;padding:14px;display:flex;flex-direction:column}
 .cdv-surface,.cdv-entry{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
 .cdv-entry{min-height:220px}
+/* Long text must participate in scroll height rather than overflow a
+ * shrunken flex item; otherwise the bottom safe-area padding is bypassed. */
+.cdv-surface:has(> .cdv-text,> .cdv-word-page,> .cdv-entry > .cdv-text),
+.cdv-entry:has(> .cdv-text){flex:1 0 auto;min-height:min-content}
 .cdv-frame{width:100%;flex:1;min-height:420px;border:1px solid var(--background-modifier-border);border-radius:7px;background:white}
 .cdv-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;font-size:var(--font-text-size);margin:0}
 .cdv-source{flex:1;width:100%;min-height:260px;resize:vertical;line-height:1.6;font-size:var(--font-text-size);font-family:var(--font-monospace);padding:10px;border-radius:7px;box-shadow:none}
@@ -913,7 +917,57 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 
 .compressed-sync-inline-detail:not(:empty){border-top:1px solid var(--background-modifier-border);border-bottom:1px solid var(--background-modifier-border);margin-block:var(--size-4-3);padding-block:var(--size-4-2);}
 
-.compressed-collab-status{display:flex;flex-wrap:wrap;align-items:center;gap:var(--size-2-2,4px);padding:var(--size-2-2,4px) var(--size-4-2,8px);font-size:var(--font-ui-smaller);color:var(--text-muted);border-bottom:1px solid var(--background-modifier-border);}
-.compressed-collab-state{font-weight:var(--font-medium);margin-inline-end:4px;}
-.compressed-collab-member{border:1px solid;border-radius:var(--radius-s);padding:1px 5px;max-width:120px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--text-normal);}
+/* Collaboration presence is native chrome, never part of note layout. */
+.compressed-collab-indicator[hidden]{display:none!important;}
+.compressed-collab-indicator{color:var(--text-muted);font-size:var(--font-ui-smaller);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;}
+.compressed-collab-indicator[data-state="online"]{color:var(--text-muted);}
+.compressed-collab-indicator-phone{flex:1 1 0;min-width:0;max-width:100%;text-align:center;align-self:center;}
+.is-phone .compressed-collab-header>.view-header-title-container{display:none;}
+.is-phone .compressed-collab-header>.view-header-left,.is-phone .compressed-collab-header>.view-actions{flex:none;}
 .compressed-collab-cursors{pointer-events:none;position:absolute;inset:0;z-index:var(--layer-popover,30);}
+
+/* Floating phone navigation overlays the native view content. Reserve the
+ * same bottom inset as Markdown, for every document preview and editor. */
+.is-phone:is(.is-floating-nav,.auto-full-screen) .cdv-body{
+  --cdv-bottom-inset:max(0px,var(--view-bottom-spacing,calc(var(--navbar-bottom-offset,env(safe-area-inset-bottom)) + var(--navbar-height,52px) - var(--keyboard-height,0px))));
+  padding-bottom:calc(10px + var(--cdv-bottom-inset));
+  scroll-padding-bottom:calc(10px + var(--cdv-bottom-inset));
+}
+
+/* Local, theme-aware Office document surfaces. All controls retain native
+ * Obsidian touch sizes. The slide canvas scales to the available width. */
+.cdv-grid-toolbar,.cdv-grid-controls,.cdv-slide-controls,.cdv-word-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:5px;flex:none}
+.cdv-cell-address{width:72px;min-width:60px}
+.cdv-cell-formula{flex:1;min-width:120px;width:100%}
+.cdv-grid-scroll{min-height:180px;overflow:auto;max-height:100%;flex:1;border:1px solid var(--background-modifier-border);border-radius:var(--radius-s)}
+.cdv-grid{border-collapse:separate;border-spacing:0;min-width:max-content;font-size:var(--font-ui-small);table-layout:fixed}
+.cdv-grid td,.cdv-grid th{border:0;border-inline-end:1px solid var(--background-modifier-border);border-bottom:1px solid var(--background-modifier-border);padding:5px 8px;white-space:nowrap;height:30px}
+.cdv-grid td{min-width:100px;max-width:200px;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.cdv-grid th{background:var(--background-secondary);font-weight:var(--font-medium);color:var(--text-muted);position:sticky;z-index:1}
+.cdv-grid thead th{top:0}
+.cdv-grid tr>th:first-child{left:0;min-width:46px;text-align:right}
+.cdv-grid thead th:first-child{z-index:2}
+.cdv-grid td.is-selected{outline:2px solid var(--interactive-accent);outline-offset:-2px}
+.cdv-grid td.cdv-locked{color:var(--text-muted)}
+.cdv-slide-scroll{min-width:0;overflow:auto;flex:1;padding:6px}
+.cdv-slide{position:relative;width:100%;max-width:1280px;margin:0 auto;container-type:inline-size;overflow:hidden;box-shadow:0 1px 6px #0002}
+.cdv-slide-shape{position:absolute;box-sizing:border-box;overflow:hidden}
+.cdv-slide-shape img{width:100%;height:100%;object-fit:fill;display:block}
+.cdv-slide-text{display:flex;flex-direction:column;box-sizing:border-box}
+.cdv-slide-paragraph{flex:none;line-height:1.16;min-height:1em;white-space:pre-wrap;overflow-wrap:anywhere;outline:0}
+.cdv-slide-paragraph[contenteditable]:focus{outline:1px solid #4472c4;background:#b8d9ff25}
+.cdv-slide-table{border-collapse:collapse;width:100%;height:100%;table-layout:fixed}
+.cdv-slide-table td{border:1px solid #8888;vertical-align:top;overflow:hidden;padding:0}
+.cdv-word-toolbar{position:sticky;top:0;z-index:2;background:var(--background-primary);padding-block:4px}
+.cdv-word-page{background:white;color:#202124;box-shadow:0 1px 6px #0002;box-sizing:border-box;width:100%;margin:0 auto;padding:var(--word-margin,36px);font-family:serif;font-size:11pt;line-height:1.45;min-height:300px}
+.cdv-word-paragraph{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.4em;margin:0 0 .5em;outline:0}
+.cdv-word-paragraph[contenteditable]:focus,.cdv-word-paragraph [contenteditable]:focus{outline:1px solid #4472c4;outline-offset:2px}
+.cdv-word-paragraph img{max-width:100%;height:auto;vertical-align:middle}
+.cdv-word-table{border-collapse:collapse;width:100%;table-layout:fixed;margin-block:8px}
+.cdv-word-table td{border:1px solid #aaa;padding:4px;vertical-align:top}
+.cdv-word-toolbar button.mod-warning{color:var(--text-error)}
+.is-phone .cdv-word-page{padding:min(20px,var(--word-margin,20px));}
+.is-phone .cdv-grid td,.is-phone .cdv-grid th{height:36px}
+.is-phone .cdv-slide-controls select{flex:1;min-width:60px}
+
+.cdv-slide-paragraph[data-bullet]::before{content:attr(data-bullet) " ";user-select:none}

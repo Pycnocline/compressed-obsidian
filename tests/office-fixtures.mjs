@@ -1,0 +1,38 @@
+import JSZip from "jszip";
+import {Document,Paragraph,TextRun,Table,TableRow,TableCell,Packer} from "docx";
+const R="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const X="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const P="http://schemas.openxmlformats.org/presentationml/2006/main";
+const A="http://schemas.openxmlformats.org/drawingml/2006/main";
+const relationships=items=>'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+items.map(([id,type,target])=>'<Relationship Id="'+id+'" Type="'+R+'/'+type+'" Target="'+target+'"/>').join("")+'</Relationships>';
+const contentTypes=items=>'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'+items.map(([path,type])=>'<Override PartName="/'+path+'" ContentType="application/vnd.openxmlformats-officedocument.'+type+'+xml"/>').join("")+'</Types>';
+const pixel=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/gM8AAAAASUVORK5CYII=","base64");
+export async function officeFixtures(){
+  const files=new Map();
+  files.set("Document.docx",await Packer.toBuffer(new Document({sections:[{children:[new Paragraph({children:[new TextRun({text:"Styled ",bold:true}),new TextRun({text:"original",italics:true})]}),new Paragraph("Second paragraph"),new Table({rows:[new TableRow({children:[new TableCell({children:[new Paragraph("Table value")]})]})]})]}]})));
+  const book=new JSZip();
+  book.file("[Content_Types].xml",contentTypes([["xl/workbook.xml","spreadsheetml.sheet.main"],["xl/worksheets/sheet7.xml","spreadsheetml.worksheet"],["xl/worksheets/sheet2.xml","spreadsheetml.worksheet"],["xl/styles.xml","spreadsheetml.styles"],["xl/sharedStrings.xml","spreadsheetml.sharedStrings"]]));
+  book.file("_rels/.rels",relationships([["rId1","officeDocument","xl/workbook.xml"]]));
+  book.file("xl/workbook.xml",'<workbook xmlns="'+X+'" xmlns:r="'+R+'"><bookViews><workbookView/></bookViews><sheets><sheet name="First" sheetId="7" r:id="rId7"/><sheet name="Second" sheetId="2" r:id="rId2"/></sheets><calcPr fullCalcOnLoad="1"/></workbook>');
+  book.file("xl/_rels/workbook.xml.rels",relationships([["rId7","worksheet","worksheets/sheet7.xml"],["rId2","worksheet","worksheets/sheet2.xml"],["rId3","styles","styles.xml"],["rId4","sharedStrings","sharedStrings.xml"]]));
+  book.file("xl/styles.xml",'<styleSheet xmlns="'+X+'"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><color rgb="FF123456"/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
+  book.file("xl/sharedStrings.xml",'<sst xmlns="'+X+'" count="1" uniqueCount="1"><si><t>Original string</t></si></sst>');
+  book.file("xl/worksheets/sheet7.xml",'<worksheet xmlns="'+X+'"><dimension ref="A1:C3"/><sheetData><row r="1"><c r="A1" s="1" t="s"><v>0</v></c><c r="B1"><v>2</v></c><c r="C1"><f>B1*2</f><v>4</v></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>Merged</t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="A3:B3"/></mergeCells></worksheet>');
+  book.file("xl/worksheets/sheet2.xml",'<worksheet xmlns="'+X+'"><sheetData><row r="1"><c r="A1"><f>First!B1+1</f><v>3</v></c><c r="B1" t="inlineStr"><is><t>Second worksheet</t></is></c></row></sheetData></worksheet>');
+  files.set("Workbook.xlsx",await book.generateAsync({type:"nodebuffer"}));
+  const deck=new JSZip();
+  deck.file("[Content_Types].xml",contentTypes([["ppt/presentation.xml","presentationml.presentation.main"],["ppt/slides/slide9.xml","presentationml.slide"],["ppt/slides/slide3.xml","presentationml.slide"]]));
+  deck.file("_rels/.rels",relationships([["rId1","officeDocument","ppt/presentation.xml"]]));
+  deck.file("ppt/presentation.xml",'<p:presentation xmlns:p="'+P+'" xmlns:a="'+A+'" xmlns:r="'+R+'"><p:sldIdLst><p:sldId id="256" r:id="rId9"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>');
+  deck.file("ppt/_rels/presentation.xml.rels",relationships([["rId9","slide","slides/slide9.xml"],["rId3","slide","slides/slide3.xml"]]));
+  const slide=text=>'<p:sld xmlns:p="'+P+'" xmlns:a="'+A+'" xmlns:r="'+R+'"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1200000" y="900000"/><a:ext cx="8000000" cy="1500000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="E0E8FF"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr b="1" sz="2600"/><a:t>'+text+'</a:t></a:r><a:endParaRPr/></a:p></p:txBody></p:sp><p:pic><p:nvPicPr><p:cNvPr id="3" name="Image"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="1000000" y="3000000"/><a:ext cx="1000000" cy="1000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></p:spTree></p:cSld></p:sld>';
+  deck.file("ppt/slides/slide9.xml",slide("First slide"));
+  deck.file("ppt/slides/slide3.xml",slide("Second slide"));
+  for(const n of [3,9])deck.file("ppt/slides/_rels/slide"+n+".xml.rels",relationships([["rId1","image","../media/image.png"]]));
+  deck.file("ppt/media/image.png",pixel);
+  files.set("Slides.pptx",await deck.generateAsync({type:"nodebuffer"}));
+  files.set("Delimited.csv",Buffer.from('\ufeffName,Value\r\n"A, B","Quoted ""text"""\r\n'));
+  files.set("Delimited.tsv",Buffer.from('Name\tValue\nAlpha\t"Tab\tvalue"\n'));
+  files.set("Long.json",Buffer.from(JSON.stringify({rows:Array.from({length:180},(_,i)=>({id:i,value:"Long JSON line "+i})),last:"JSON_END_MARKER"},null,2)+"\n"));
+  return files;
+}

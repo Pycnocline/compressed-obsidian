@@ -29,7 +29,6 @@ import { workspaceImportPlugin } from "./workspace-import";
 import { isMetadata } from "./workspace-model";
 import {collaborativeRichPlugin} from "./collaboration-binding";
 import type {CollaborationSession} from "./collaboration-session";
-import {useSyncExternalStore} from "react";
 
 const labels: Record<string, string> = {
   "toolbar.blockTypes.paragraph": "正文",
@@ -472,7 +471,6 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
   return (
     <NoteContext.Provider value={note}>
       <RichEditorBoundary onError={onError}>
-        {collaboration&&<CollaborationStatus session={collaboration}/>}
         <MDXEditor
           markdown={collaboration?"":source}
           editorState={collaboration?null:undefined}
@@ -493,16 +491,4 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
       </RichEditorBoundary>
     </NoteContext.Provider>
   );
-}
-
-function CollaborationStatus({session}:{session:CollaborationSession}){
-  const subscribe=useMemo(()=>((fn:()=>void)=>session.subscribe(fn)),[session]);
-  const snapshot=useSyncExternalStore(subscribe,()=>JSON.stringify({status:session.status,members:session.members,error:session.error}));
-  const state=JSON.parse(snapshot) as {status:string;members:{id:number;name:string;color:string;local:boolean}[];error:string};
-  const labels:Record<string,string>={connecting:tr("Connecting","连接中"),waiting:tr("Waiting for document","等待文档初始化"),online:tr("Live collaboration","实时协作"),offline:tr("Offline · changes retained locally","离线 · 本地保留修改"),error:tr("Collaboration error","协作错误"),closed:tr("Closed","已退出")};
-  return <div className="compressed-collab-status" role="status" aria-live="polite" data-collab-status={state.status}>
-    <span className="compressed-collab-state">{labels[state.status]||state.status}</span>
-    {state.members.map(member=><span className="compressed-collab-member" key={member.id} data-collab-member={member.id} title={member.name} style={{borderColor:member.color}}>{member.name}{member.local?tr(" (you)","（本机）"):""}</span>)}
-    {state.error&&<span className="mod-warning">{state.error}</span>}
-  </div>;
 }

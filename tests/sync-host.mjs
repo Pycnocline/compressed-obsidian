@@ -4,6 +4,8 @@ import {mkdtemp,mkdir,writeFile,copyFile,readFile,rm} from "node:fs/promises";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
+import JSZip from "jszip";
+import {officeFixtures} from "./office-fixtures.mjs";
 import {createSyncServer} from "../sync-server/server.mjs";
 const executable=process.env.OBSIDIAN_TEST_EXECUTABLE;
 if(!executable||process.platform!=="linux")throw Error("Set OBSIDIAN_TEST_EXECUTABLE for the isolated Linux host");
@@ -20,9 +22,9 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true){
-  const vault=join(root,name,"vault"),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid),debug=await port();
+  const vault=join(root,name,"vault"),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
   for(const file of ["main.js","manifest.json","styles.css"])await copyFile(resolve("dist",file),join(dir,file));
   await writeFile(join(vault,".obsidian","community-plugins.json"),JSON.stringify([pid]));
@@ -31,21 +33,36 @@ async function launch(name,mobile,initial=true){
   // The two clients have completely separate vaults, caches, credentials,
   // plugin state and Electron renderer processes.
   if(initial)await writeFile(join(vault,"Start.md"),"Initial shared note\n");
-  const child=spawn("xvfb-run",["-a","-s","-screen 0 1600x1200x24",executable,"--no-sandbox","--disable-gpu","--remote-debugging-port="+debug],{env:{...process.env,XDG_CONFIG_HOME:config},detached:true,stdio:["ignore","pipe","pipe"]});
-  const host={child,vault,logs:[]};hosts.push(host);
-  for(const stream of [child.stdout,child.stderr])stream.on("data",d=>{host.logs.push(String(d));if(host.logs.length>20)host.logs.shift();});
-  const target=await wait(async()=>(await (await fetch("http://127.0.0.1:"+debug+"/json/list")).json()).find(t=>t.type==="page"&&t.url.startsWith("app://obsidian")),name+" startup");
-  const ws=new WebSocket(target.webSocketDebuggerUrl);host.ws=ws;
-  await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});
-  let serial=0;const pending=new Map();
-  ws.onmessage=({data})=>{const m=JSON.parse(data);if(m.method==="Runtime.exceptionThrown"||m.method==="Runtime.consoleAPICalled"&&["error","warning"].includes(m.params?.type)){host.logs.push(JSON.stringify(m.params).slice(0,5000));if(host.logs.length>40)host.logs.shift();}const task=pending.get(m.id);if(!task)return;pending.delete(m.id);clearTimeout(task.timer);m.error?task.reject(Error(JSON.stringify(m.error))):task.resolve(m.result);};
-  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout "+method));},30000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}));});
-  await send("Runtime.enable");host.send=send;const ev=host.ev=async expression=>{const r=await send("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description??r.exceptionDetails.text);return r.result.value;};
+  const start=()=>spawn("xvfb-run",["-a","-s","-screen 0 1600x1200x24",executable,"--no-sandbox","--disable-gpu","--remote-debugging-port="+debug],{env:{...process.env,XDG_CONFIG_HOME:config},detached:true,stdio:["ignore","pipe","pipe"]});
+  const host={child:start(),vault,logs:[]};hosts.push(host);
+  const logChild=()=>{for(const stream of [host.child.stdout,host.child.stderr])stream.on("data",d=>{host.logs.push(String(d));if(host.logs.length>20)host.logs.shift();});};
+  logChild();
+  const connect=async()=>{
+    host.ws?.close();
+    const target=await wait(async()=>(await (await fetch("http://127.0.0.1:"+debug+"/json/list",{signal:AbortSignal.timeout(3000)})).json()).find(t=>t.type==="page"&&t.url.startsWith("app://obsidian")),name+" startup");
+    const ws=new WebSocket(target.webSocketDebuggerUrl);host.ws=ws;
+    await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});
+    let serial=0;const pending=new Map();
+    ws.onclose=()=>{for(const task of pending.values()){clearTimeout(task.timer);task.reject(Error("CDP closed"));}pending.clear();};
+    ws.onmessage=({data})=>{const m=JSON.parse(data);if(m.method==="Runtime.exceptionThrown"||m.method==="Runtime.consoleAPICalled"&&["error","warning"].includes(m.params?.type)){host.logs.push(JSON.stringify(m.params).slice(0,5000));if(host.logs.length>40)host.logs.shift();}const task=pending.get(m.id);if(!task)return;pending.delete(m.id);clearTimeout(task.timer);m.error?task.reject(Error(JSON.stringify(m.error))):task.resolve(m.result);};
+    const send=(method,params={},timeout=30000)=>new Promise((resolve,reject)=>{const id=++serial,timer=setTimeout(()=>{pending.delete(id);reject(Error("CDP timeout "+method));},timeout);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}));});
+    host.send=send;
+    host.ev=async(expression,timeout=30000)=>{const r=await send("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true},timeout);if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description??r.exceptionDetails.text);return r.result.value;};
+  };
+  await connect();
+  const ev=(...args)=>host.ev(...args);
   await wait(()=>ev("typeof app!=='undefined'&&app.workspace.layoutReady"),name+" ready");
   assert.equal(await ev("app.vault.adapter.getBasePath()"),vault);
   await ev('[...document.querySelectorAll("button")].find(b=>b.textContent==="Trust author and enable plugins")?.click()');
   await wait(()=>ev("!!"+appPlugin),name+" plugin loaded");
-  if(mobile){await ev("app.emulateMobile(true)");await send("Emulation.setDeviceMetricsOverride",{width:402,height:874,screenWidth:402,screenHeight:874,deviceScaleFactor:1,mobile:true});await send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:5});await wait(()=>ev('app.isMobile||document.body.classList.contains("is-mobile")'),name+" mobile");}
+  if(mobile){
+    await sleep(1500);
+    await ev("app.emulateMobile(true)");
+    await sleep(500);
+    await wait(()=>ev("typeof app!=='undefined'&&app.isMobile&&app.workspace.layoutReady&&!!"+appPlugin,5000),name+" mobile layout ready",45000);
+    await host.send("Emulation.setDeviceMetricsOverride",{width:402,height:874,screenWidth:402,screenHeight:874,deviceScaleFactor:1,mobile:true});
+    await host.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:5});
+  }
   await wait(()=>ev("!!"+controller+"&&app.workspace.layoutReady"),name+" controller after layout");
   return host;
 }
@@ -238,12 +255,37 @@ try{
       await wait(()=>host.ev(session+"?.status==='online'&&("+rich+")?.isContentEditable"),"rich collaboration online",12000).catch(async e=>{console.log("Collaboration startup diagnostic",await host.ev("JSON.stringify({session:"+session+"?{status:"+session+".status,error:"+session+".error,initialized:"+session+".initialized,started:"+session+".started}:null,rich:!!("+rich+"),editable:("+rich+")?.isContentEditable,notice:[...document.querySelectorAll('.notice')].map(x=>x.textContent),state:document.querySelector('.compressed-collab-status')?.textContent})"));throw e;});
       if(host===a){
         assert.equal(await a.ev(session+".members.length"),1);
+        assert(await a.ev("!document.querySelector('.compressed-collab-status')&&!document.querySelector('.compressed-collab-indicator:not([hidden])')"),"solo collaboration does not display a status");
         await edit(a,"node.spliceText(node.getTextContentSize(),0,' SOLO',true)");
         await wait(()=>a.ev(session+".confirmed"),"solo CRDT batched update acknowledged");
         assert.equal(await disk(b,file),base,"ordinary file sync is suspended during collaboration");
       }
     }
     for(const host of [a,b])await wait(()=>host.ev(session+"?.members.length===2"),"two visible collaborators");
+    await wait(()=>a.ev("!!document.querySelector('.status-bar .compressed-collab-indicator:not([hidden])')"),"desktop native status bar");
+    await wait(()=>b.ev("!!document.querySelector('.workspace-leaf.mod-active .view-header .compressed-collab-indicator-phone:not([hidden])')"),"phone top header status");
+    assert(await b.ev("!document.querySelector('.compressed-collab-status')"));
+    const chrome=await b.ev("(()=>{const el=document.querySelector('.compressed-collab-indicator-phone'),r=el.getBoundingClientRect(),h=el.parentElement,l=h.querySelector('.view-header-left').getBoundingClientRect(),a=h.querySelector('.view-actions').getBoundingClientRect();return {visible:r.width>0&&r.height>0,between:r.left>=l.right-1&&r.right<=a.left+1,center:Math.abs((r.top+r.bottom-l.top-l.bottom)/2)<=3}})()");
+    assert(chrome.visible&&chrome.between&&chrome.center,JSON.stringify(chrome));
+    await b.ev(expression("const p="+appPlugin+";window.__sessionIdentity="+session+";await p.updateSettings({...p.editorSettings,sync:{...p.editorSettings.sync,showCollaborationStatus:false}})"));
+    await wait(()=>b.ev("!document.querySelector('.compressed-collab-indicator-phone')"),"optional indicator disabled");
+    assert(await b.ev("window.__sessionIdentity==="+session));
+    await b.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,sync:{...p.editorSettings.sync,showCollaborationStatus:true}})"));
+    await wait(()=>b.ev("!!document.querySelector('.compressed-collab-indicator-phone:not([hidden])')"),"optional indicator reenabled");
+    const focusPhone=()=>b.ev(expression("const el="+rich+";el.focus();window.__focusedRich=el;const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);const t=walker.nextNode();if(!t)throw Error('Missing text');getSelection().setBaseAndExtent(t,t.length,t,t.length);document.documentElement.style.setProperty('--keyboard-height','280px');"));
+    await focusPhone();
+    await wait(()=>b.ev("document.activeElement===window.__focusedRich&&!!document.querySelector('.compressed-editor-active.compressed-keyboard-open')"),"mobile keyboard before status changes");
+    await b.send("Input.insertText",{text:" PHONE-Focus "});
+    await wait(async()=> (await disk(a,file)).includes("PHONE-Focus"),"actual keyboard input reaches peer");
+    await a.ev(session+".socket.close(4000,'presence focus fixture')");
+    await wait(()=>b.ev(session+".members.length===1&&!document.querySelector('.compressed-collab-indicator-phone')"),"peer left, solo status hidden");
+    assert(await b.ev("document.activeElement===window.__focusedRich&&window.__focusedRich===("+rich+")&&!!document.querySelector('.compressed-keyboard-open')"),"presence change must keep mobile keyboard and DOM");
+    await b.send("Input.insertText",{text:" STILL-TYPING "});
+    await wait(()=>b.ev(session+".members.length===2&&!!document.querySelector('.compressed-collab-indicator-phone:not([hidden])')"),"peer rejoined without remount");
+    assert(await b.ev("document.activeElement===window.__focusedRich&&window.__focusedRich===("+rich+")&&!!document.querySelector('.compressed-keyboard-open')"),"peer join must preserve focus");
+    await wait(async()=> (await disk(a,file)).includes("STILL-TYPING")&&(await disk(b,file)).includes("STILL-TYPING"),"input during status transition converges");
+    await b.ev("document.documentElement.style.removeProperty('--keyboard-height');delete window.__focusedRich;delete window.__sessionIdentity");
+
     await wait(async()=> (await disk(a,file)).includes("SOLO")&&(await disk(b,file)).includes("SOLO"),"late joiner receives solo edits from recognized source");
     // Disconnect both clients, then edit the same location concurrently. Both
     // updates must survive reconnection; no line-based conflict resolution.
@@ -500,6 +542,212 @@ try{
     await setup(b,"phone","host");assertClean(await sync(c));assertClean(await sync(reader));
     assert.equal(await disk(reader,"Replicated-only.md"),"must not publish with one copy");
     await settings(c,{remoteHistoryKeep:1});assert.equal((await c.ev(controller+".garbageCollect()")).retained,1);
+  });
+  await step("Local Office preview, editing and original-format saving on desktop and phone",async()=>{
+    const fixtures=await officeFixtures(),base=".workspace-leaf.mod-active .cdv-host";
+    for(const [host,mobile] of [[a,false],[b,true]]){
+      for(const [name,bytes] of fixtures)await writeFile(join(host.vault,name),bytes);
+      await wait(()=>host.ev("!!app.vault.getFileByPath('Workbook.xlsx')&&!!app.vault.getFileByPath('Long.json')"),"office files indexed");
+      const select=(selector)=>"document.querySelector("+JSON.stringify(base+" "+selector)+")";
+      const open=async name=>{
+        // Exercise the actual extension dispatch, not setViewState with
+        // a hard-coded custom view type.
+        await host.ev(expression("const f=app.vault.getFileByPath("+JSON.stringify(name)+"),leaf=app.workspace.getLeaf(false);await leaf.openFile(f);app.workspace.setActiveLeaf(leaf,{focus:false})"));
+        await wait(()=>host.ev("app.workspace.getActiveFile()?.path==="+JSON.stringify(name)+"&&!!"+select(".cdv-surface")+"&&!"+select("button[aria-label=Edit]")+"?.disabled"),"open "+name);
+        assert(await host.ev("app.workspace.activeLeaf.getViewState().type==='compressed-document'"),"native registered extension");
+      };
+      const press=label=>host.ev(select("button[aria-label="+JSON.stringify(label)+"]")+".click()");
+      const save=async()=>{
+        await press("Save");
+        await wait(()=>host.ev(select("button[aria-label=Save]")+"?.disabled===true&&"+select("button[aria-label=Edit]")+"?.disabled===false&&!"+select(".cdv-status.cdv-error")),"document save completed");
+      };
+      const enter=async(selector,value)=>{
+        const el=select(selector);
+        await host.ev("(()=>{const e="+el+";e.scrollIntoView({block:'nearest'});e.focus();if(e.isContentEditable){const r=document.createRange();r.selectNodeContents(e);getSelection().removeAllRanges();getSelection().addRange(r);}else e.select();})()");
+        await host.send("Input.insertText",{text:value});
+      };
+      await open("Document.docx");
+      await wait(()=>host.ev("!!"+select(".cdv-frame")),"Word layout preview");
+      await host.ev("(()=>{window.__externalCalls=[];window.__originalExternal=app.openWithDefaultApp;app.openWithDefaultApp=(path,force)=>{window.__externalCalls.push({path,force});};})()");
+      await press("Open in external app");
+      await wait(()=>host.ev("window.__externalCalls.length===1"),"native external open called");
+      assert.deepEqual(await host.ev("window.__externalCalls"),[{path:"Document.docx",force:true}]);
+
+      await press("Edit");
+      await wait(()=>host.ev("!!"+select(".cdv-word-paragraph[contenteditable]")),"native Word editor");
+      await enter(".cdv-word-paragraph[contenteditable]","Styled revised");
+      await wait(()=>host.ev("!"+select("button[aria-label=Save]")+".disabled"),"Word modified");
+      await press("Open in external app");
+      assert.equal(await host.ev("window.__externalCalls.length"),1,"unsaved edit cannot open stale original");
+      await host.ev("app.openWithDefaultApp=window.__originalExternal;delete window.__originalExternal;delete window.__externalCalls");
+
+      await enter(".cdv-word-table .cdv-word-paragraph[contenteditable]","New table value");
+      await save();
+      let saved=await JSZip.loadAsync(await readFile(join(host.vault,"Document.docx"))),original=await JSZip.loadAsync(fixtures.get("Document.docx"));
+      const doc=await saved.file("word/document.xml").async("string");
+      assert(doc.includes("revised")&&doc.includes("New table value")&&doc.includes("w:b")&&doc.includes("w:i"));
+      assert.equal(await saved.file("word/styles.xml").async("string"),await original.file("word/styles.xml").async("string"));
+      await open("Workbook.xlsx");
+      await wait(()=>host.ev(select('[data-cell="A1"]')+"?.textContent==='Original string'&&"+select('[data-cell="C1"]')+"?.textContent==='4'"),"spreadsheet shared strings and cached formula");
+      await press("Edit");
+      await wait(()=>host.ev("!!"+select(".cdv-cell-formula")+ "&&!"+select(".cdv-cell-formula")+".readOnly"),"spreadsheet editable grid");
+      await host.ev(select('[data-cell="B1"]')+".click()");
+      await enter(".cdv-cell-formula","7");
+      await wait(()=>host.ev(select('[data-cell="C1"]')+".textContent==='14'"),"live spreadsheet recalculation");
+      await host.ev(select('[data-cell="A2"]')+".click()");
+      await enter(".cdv-cell-formula","=SUM(B1:C1)");
+      await wait(()=>host.ev(select('[data-cell="A2"]')+".textContent==='21'"),"new formula cell");
+      await host.ev("(()=>{const e="+select('select[aria-label="Worksheet"]')+";e.value='1';e.dispatchEvent(new Event('change',{bubbles:true}));})()");
+      await wait(()=>host.ev(select('[data-cell="A1"]')+".textContent==='8'"),"cross-sheet formula recalculated");
+      await save();
+      saved=await JSZip.loadAsync(await readFile(join(host.vault,"Workbook.xlsx")));original=await JSZip.loadAsync(fixtures.get("Workbook.xlsx"));
+      const sheet=await saved.file("xl/worksheets/sheet7.xml").async("string"),second=await saved.file("xl/worksheets/sheet2.xml").async("string");
+      assert(/<c r="B1"[^>]*>\s*<v>7<\/v>/.test(sheet),sheet);
+      assert(sheet.includes("<f>SUM(B1:C1)</f>")&&sheet.includes("<v>21</v>")&&sheet.includes("<v>14</v>")&&sheet.includes('ref="A3:B3"'));
+      assert(second.includes("<f>First!B1+1</f>")&&second.includes("<v>8</v>"));
+      assert.equal(await saved.file("xl/styles.xml").async("string"),await original.file("xl/styles.xml").async("string"));
+      assert.equal(await saved.file("xl/sharedStrings.xml").async("string"),await original.file("xl/sharedStrings.xml").async("string"));
+      await open("Slides.pptx");
+      await wait(()=>host.ev(select(".cdv-slide")+"?.textContent.includes('First slide')&&!!"+select(".cdv-slide img")),"first slide, local image and relationship order");
+      await host.ev("(()=>{const e="+select('select[aria-label="Slide"]')+";e.value='1';e.dispatchEvent(new Event('change',{bubbles:true}));})()");
+      await wait(()=>host.ev(select(".cdv-slide")+"?.textContent.includes('Second slide')"),"second slide");
+      await press("Edit");
+      await wait(()=>host.ev("!!"+select(".cdv-slide-paragraph[contenteditable]")),"slide text editable");
+      await enter(".cdv-slide-paragraph[contenteditable]","Updated second slide");
+      await save();
+      saved=await JSZip.loadAsync(await readFile(join(host.vault,"Slides.pptx")));original=await JSZip.loadAsync(fixtures.get("Slides.pptx"));
+      assert((await saved.file("ppt/slides/slide3.xml").async("string")).includes("Updated second slide"));
+      assert.equal(await saved.file("ppt/slides/slide9.xml").async("string"),await original.file("ppt/slides/slide9.xml").async("string"));
+      assert.deepEqual(await saved.file("ppt/media/image.png").async("nodebuffer"),await original.file("ppt/media/image.png").async("nodebuffer"));
+      for(const name of ["Delimited.csv","Delimited.tsv"]){
+        await open(name);await wait(()=>host.ev("!!"+select('[data-cell="B2"]')),"delimited grid");
+        await press("Edit");await wait(()=>host.ev("!!"+select(".cdv-cell-formula")+"&&!"+select(".cdv-cell-formula")+".readOnly"),"delimited edit");
+        await host.ev(select('[data-cell="B2"]')+".click()");await enter(".cdv-cell-formula",'New, "value"');await save();
+        const text=await disk(host,name);assert(text.includes('New, ""value""'));
+        if(name.endsWith(".csv"))assert(text.startsWith("\ufeff")&&text.endsWith("\r\n"));
+      }
+      await open("Long.json");
+      if(mobile){
+        const info=await host.ev("(()=>{const body="+select(".cdv-body")+",pre="+select(".cdv-text")+";body.scrollTop=body.scrollHeight;const t=pre.firstChild,r=document.createRange();r.setStart(t,t.length-4);r.setEnd(t,t.length-1);const end=r.getBoundingClientRect(),viewport=body.getBoundingClientRect(),s=getComputedStyle(body);return {end:end.bottom,viewport:viewport.bottom,padding:parseFloat(s.paddingBottom),body:document.body.className,bottom:parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--view-bottom-spacing'))||0,navbar:[...document.querySelectorAll('.mobile-navbar,.mobile-toolbar')].map(e=>({top:e.getBoundingClientRect().top,height:e.getBoundingClientRect().height}))}})()");
+        assert(info.end<=info.viewport+1,JSON.stringify(info));
+        if(/is-floating-nav|auto-full-screen/.test(info.body))assert(info.padding>=10+info.bottom-1,JSON.stringify(info));
+        for(const nav of info.navbar.filter(n=>n.height>0&&n.top>info.viewport-130&&n.top<info.viewport))assert(info.end<=nav.top+2,JSON.stringify(info));
+      }
+      await close(host,"Long.json");
+      for(const name of fixtures.keys()){await close(host,name);await host.ev(expression("const f=app.vault.getFileByPath("+JSON.stringify(name)+");if(f)await app.vault.delete(f)"));}
+      console.log("PASS local Office file round trips and "+(mobile?"phone":"desktop")+" document interaction");
+    }
+  });
+  await step("Original directory physical operations, touch menus and external open",async()=>{
+    for(const [host,mobile] of [[a,false],[b,true]]){
+      const tree="Physical test",src=tree+"/Source",dst=tree+"/Target";
+      await host.ev(expression("await app.vault.createFolder("+JSON.stringify(tree)+");await app.vault.createFolder("+JSON.stringify(src)+");await app.vault.createFolder("+JSON.stringify(dst)+");await app.vault.create("+JSON.stringify(src+"/Original.md")+",'# Physical fixture\\n')"));
+      const query=sel=>"document.querySelector("+JSON.stringify(sel)+")";
+      const row=path=>".cw-physical-row[data-path="+JSON.stringify(path)+"]";
+      const openWorkspace=async()=>{
+        await host.ev(appPlugin+".workspaceController.open()");
+        await wait(()=>host.ev("!!document.querySelector('.cw-workspace')&&document.querySelector('.cw-workspace').getBoundingClientRect().width>80"),"workspace visible");
+      };
+      await openWorkspace();
+      await host.ev("(()=>{const root=document.querySelector('.cw-workspace');if(!root.classList.contains('cw-wide')&&root.classList.contains('cw-show-list'))root.querySelector('.cw-list-heading .cw-icon')?.click();})()");
+      await wait(()=>host.ev("!!"+query('[data-nav-id="physical:"]')),"original tree navigation");
+      await host.ev(query('[data-nav-id="physical:"]')+".click()");
+      await wait(()=>host.ev("!!"+query(".cw-physical-tree")),"original directory");
+      const expand=async path=>{
+        await wait(()=>host.ev("!!"+query(row(path))),"directory row "+path);
+        await host.ev("(()=>{const e="+query(row(path))+";if(e.getAttribute('aria-expanded')==='false')e.click()})()");
+      };
+      await expand(tree);await expand(src);
+      const menu=async selector=>{
+        await wait(()=>host.ev("!document.querySelector('.cw-workspace-menu')"),"prior context dismissed");
+        await wait(()=>host.ev("!!"+query(selector)),"mounted physical menu target "+selector);
+        if(!mobile)await host.ev(query(selector)+".dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}))");
+        else{
+          await host.ev(query(selector)+".scrollIntoView({block:'nearest'})");await sleep(230);
+          const point=await wait(()=>host.ev("(()=>{const e="+query(selector)+",r=e?.getBoundingClientRect();if(!r)return false;const x=r.left+r.width/2,y=r.top+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:false})()"),"touch target "+selector);
+          await host.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{...point,id:1}]});await sleep(680);
+          await host.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+        }
+        await wait(()=>host.ev("!!document.querySelector('.cw-workspace-menu')"),"physical context menu "+selector);
+      };
+      const choice=label=>"[...document.querySelectorAll('.cw-workspace-menu .menu-item-title')].find(e=>e.textContent==="+JSON.stringify(label)+")?.closest('.menu-item')";
+      const choose=async label=>{
+        await wait(()=>host.ev("!!("+choice(label)+")"),"physical menu choice "+label);
+        assert(!await host.ev("("+choice(label)+").classList.contains('is-disabled')"),"enabled action "+label);
+        await host.ev("("+choice(label)+").scrollIntoView({block:'nearest'})");
+        await sleep(180);
+        let previous;
+        const point=await wait(async()=>{
+          const hit=await host.ev("(()=>{const e=("+choice(label)+"),r=e?.getBoundingClientRect();if(!r)return false;const x=r.left+r.width/2,y=r.top+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:false})()");
+          const stable=hit&&previous&&Math.abs(hit.x-previous.x)<1&&Math.abs(hit.y-previous.y)<1;
+          previous=hit;return stable?hit:false;
+        },"stable visible menu choice "+label);
+        if(mobile){
+          await host.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{...point,id:1}]});await sleep(80);await host.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+        }else{
+          await host.send("Input.dispatchMouseEvent",{type:"mousePressed",...point,button:"left",clickCount:1});
+          await host.send("Input.dispatchMouseEvent",{type:"mouseReleased",...point,button:"left",clickCount:1});
+        }
+        await wait(()=>host.ev("!document.querySelector('.cw-workspace-menu')"),"selected menu dismissed "+label);
+        await sleep(100);
+      };
+      const prompt=async(name,heading)=>{
+        await wait(()=>host.ev("!!document.querySelector('.cw-action-page input[type=text]')"),"physical name prompt",10000).catch(async e=>{console.log("Physical prompt diagnostics",mobile,await host.ev("JSON.stringify({notices:[...document.querySelectorAll('.notice')].map(e=>e.textContent),panels:[...document.querySelectorAll('.cw-action-page,.modal')].map(e=>e.textContent.slice(0,500)),menus:[...document.querySelectorAll('.cw-workspace-menu')].map(e=>e.textContent.slice(0,200)),body:document.body.className,scope:"+store+".scope})"));throw e;});
+        assert.equal(await host.ev("document.querySelector('.cw-action-page .cw-action-header h3').textContent"),heading,"selected correct physical action");
+        await host.ev("(()=>{const e=document.querySelector('.cw-action-page input[type=text]');e.value="+JSON.stringify(name)+";e.dispatchEvent(new Event('input',{bubbles:true}));[...document.querySelectorAll('.cw-action-page button')].find(b=>b.textContent==='Apply').click()})()");
+        await wait(()=>host.ev("!document.querySelector('.cw-action-page')"),"name prompt closed");
+      };
+      const picker=async path=>{
+        const match="[...document.querySelectorAll('.cw-picker-item')].find(b=>b.textContent.trim()==="+JSON.stringify(path)+")";
+        await wait(()=>host.ev("!!("+match+")"),"destination "+path);
+        await host.ev("("+match+").click()");
+        await wait(()=>host.ev("!document.querySelector('.cw-action-page')"),"destination chosen");
+      };
+      const exists=(path,yes=true)=>wait(()=>host.ev("!!app.vault.getAbstractFileByPath("+JSON.stringify(path)+")==="+yes),(yes?"created ":"removed ")+path);
+      const original=src+"/Original.md",renamed=src+"/Renamed.md";
+      console.log("Physical directory fixture ready",mobile?"phone":"desktop");
+      const id=await host.ev(store+".resourceFor(app.vault.getFileByPath("+JSON.stringify(original)+")).id");
+      await menu(row(original));
+      assert(await host.ev("("+choice("Move actual file to trash")+").classList.contains('is-warning')"),"danger action red");
+      await host.ev("window.__nativeExternal=app.openWithDefaultApp;window.__physicalOpen=[];app.openWithDefaultApp=(path,force)=>window.__physicalOpen.push({path,force})");
+      await choose("Open in external app");
+      await wait(()=>host.ev("window.__physicalOpen.length===1"),"workspace external action");
+      assert.deepEqual(await host.ev("window.__physicalOpen"),[{path:original,force:true}]);
+      await host.ev("app.openWithDefaultApp=window.__nativeExternal;delete window.__nativeExternal;delete window.__physicalOpen");
+      await menu(row(original));await choose("Rename actual file or folder");await prompt("Renamed.md","Rename actual file or folder");
+      await exists(renamed);await exists(original,false);
+      assert.equal(await host.ev(store+".resourceFor(app.vault.getFileByPath("+JSON.stringify(renamed)+")).id"),id);
+      await menu(row(renamed));await choose("Duplicate actual file or folder");
+      const duplicate=src+"/Renamed copy.md";await exists(duplicate);
+      await menu(row(duplicate));await choose("Move to original folder");await picker(dst);
+      const moved=dst+"/Renamed copy.md";await exists(moved);await exists(duplicate,false);await expand(dst);
+      await menu(row(moved));await choose("Copy to original folder");await picker(src);await exists(duplicate);
+      assert.equal(await disk(host,duplicate),"# Physical fixture\n");
+      await menu(row(duplicate));await choose("Move actual file to trash");
+      await wait(()=>host.ev("[...document.querySelectorAll('.cw-action-page button')].some(b=>b.textContent==='Confirm')"),"trash confirmation");
+      await host.ev("[...document.querySelectorAll('.cw-action-page button')].find(b=>b.textContent==='Confirm').click()");
+      await exists(duplicate,false);
+      await menu(row(src));await choose("New physical folder");await prompt("Nested","New physical folder");
+      await exists(src+"/Nested");await expand(src+"/Nested");
+      await menu(row(src+"/Nested"));await choose("New file here");await prompt("New.xlsx","New file");
+      await exists(src+"/Nested/New.xlsx");
+      const newBook=await JSZip.loadAsync(await readFile(join(host.vault,src,"Nested","New.xlsx")));
+      assert(newBook.file("xl/workbook.xml")&&newBook.file("xl/worksheets/sheet1.xml"));
+      await openWorkspace();await wait(()=>host.ev("!!"+query(".cw-physical-tree")),"return to physical tree");
+      await expand(tree);await expand(src);await expand(src+"/Nested");
+      await menu(row(src+"/Nested"));await choose("Copy to original folder");await picker(dst);
+      await exists(dst+"/Nested/New.xlsx");
+      await menu(row(src+"/Nested"));await choose("Move actual file to trash");
+      await wait(()=>host.ev("[...document.querySelectorAll('.cw-action-page button')].some(b=>b.textContent==='Confirm')"),"folder trash confirmation");
+      await host.ev("[...document.querySelectorAll('.cw-action-page button')].find(b=>b.textContent==='Confirm').click()");
+      await exists(src+"/Nested",false);
+      await expand("Compressed Workspace");
+      await menu(row("Compressed Workspace/index.json"));
+      assert(await host.ev("("+choice("Move actual file to trash")+").classList.contains('is-disabled')"),"metadata protected");
+      await host.ev("document.body.click()");
+      await wait(()=>host.ev("!document.querySelector('.cw-workspace-menu')"),"context dismissed");
+      console.log("PASS physical directory operations on "+(mobile?"phone":"desktop"));
+    }
   });
   console.log("PASS "+count+" real-host synchronization checks (desktop and emulated phone).");
 }catch(e){console.error(e);for(const host of hosts)console.error(host.logs.join("\n").slice(-20000));process.exitCode=1;}

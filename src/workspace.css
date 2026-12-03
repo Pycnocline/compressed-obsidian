@@ -495,3 +495,7 @@ body:not(.is-mobile) .cw-workspace .cw-list-title-icon{--icon-size:var(--icon-s,
 body:not(.is-mobile) .cw-workspace{--cw-row:32px;}
 body:not(.is-mobile) .cw-workspace .cw-list-context>.cw-search{min-height:32px;height:32px;}
 @container (max-width:265px){body:not(.is-mobile) .cw-workspace .cw-pane-heading{padding-inline:4px;gap:2px;}}
+
+body.is-mobile .cw-workspace .cw-collection-row:not([data-cw-reorder-id]){grid-template-columns:22px minmax(0,1fr);}
+.cw-workspace-menu .menu-item.is-warning,.cw-workspace-menu .menu-item.is-warning .menu-item-icon,.cw-workspace-menu .menu-item.is-warning .menu-item-title{color:var(--text-error);}
+.is-mobile .cw-workspace :is(.cw-tile-wrap,.cw-collection-row,.cw-nav-row,.cw-archived-row){-webkit-touch-callout:none;user-select:none;}

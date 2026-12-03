@@ -1,4 +1,5 @@
 import {SyncController} from "./sync-controller";
+import {CollaborationIndicator} from "./collaboration-indicator";
 import {SyncSettingsView} from "./sync-panel";
 import { MarkdownView, Notice, Plugin, TFile } from "obsidian";
 import { editorExtension, type NoteEditor } from "./obsidian-editor";
@@ -21,6 +22,7 @@ export default class CompressedObsidian extends Plugin {
   private documentViews: DocumentViews | undefined;
   private linkService?:ObsidianLinkService;
   private syncController?:SyncController;
+  private collaborationIndicator?:CollaborationIndicator;
 
   async onload(): Promise<void> {
     this.editorSettings = this.savedSettings = loadSettings(await this.loadData());
@@ -29,6 +31,9 @@ export default class CompressedObsidian extends Plugin {
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.workspaceController.store.setLayoutSettings(this.editorSettings);
     const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
+    this.collaborationIndicator=new CollaborationIndicator(this.app,this.addStatusBarItem(),()=>this.editorSettings,path=>syncController.collaborationFor(path));
+    this.register(()=>this.collaborationIndicator?.dispose());
+    this.app.workspace.onLayoutReady(()=>this.collaborationIndicator?.refresh());
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false,path=>this.syncController?.collaborationFor(path),()=>this.syncController?.scheduleAutoCollaboration()));
     const settingsTab = new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings), (container,section) => {
@@ -128,6 +133,7 @@ export default class CompressedObsidian extends Plugin {
 
   private readonly refreshEditors = (): void => {
     for (const editor of this.editors) editor.schedule();
+    this.collaborationIndicator?.refresh();
   };
 
   private async openExport(file: TFile): Promise<void> {

@@ -4,10 +4,11 @@ import { workspaceStore } from "./workspace-store";
 import { tr } from "./settings";
 import { contentHash } from "./workspace-model";
 import { mimeFor } from "./file-delivery";
+import {externalOpenLabel,openExternalFile} from "./external-file";
 
 export const DOCUMENT_VIEW="compressed-document";
-const extensions=["docx","pdf","html","htm","txt","rtf","epub","zip","csv","json","xml","svg","css","js","ts","yaml","yml"];
-const textExt=/\.(?:txt|md|html?|xhtml|css|js|ts|json|xml|svg|csv|ya?ml|rtf|log|ini|toml|opf|ncx)$/i;
+const extensions=["docx","xlsx","pptx","tsv","log","ini","toml","pdf","html","htm","txt","rtf","epub","zip","csv","json","xml","svg","css","js","ts","yaml","yml"];
+const textExt=/\.(?:txt|md|html?|xhtml|css|js|ts|json|xml|svg|csv|tsv|ya?ml|rtf|log|ini|toml|opf|ncx)$/i;
 const MAX_FILE=100*1024*1024,MAX_ENTRY=24*1024*1024,MAX_ARCHIVE=180*1024*1024;
 const UTF8=new TextEncoder();
 type Draft={hash:string;bytes:ArrayBuffer};
@@ -22,7 +23,6 @@ export async function openDocumentResource(app:App,file:TFile,leaf=app.workspace
   }
   await leaf.openFile(file);
 }
-const wordNS="http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 function xml(source:string){
   const doc=new DOMParser().parseFromString(source,"application/xml");
   if(doc.querySelector("parsererror")||doc.doctype)throw Error("Invalid or unsupported XML");return doc;
@@ -142,13 +142,14 @@ class DocumentView extends FileView {
   private bytes?:ArrayBuffer;private originalHash="";private mode:"preview"|"edit"="preview";private generation=0;
   private dirty=false;private busy=false;private editing?:()=>Promise<ArrayBuffer>;private child?:Component;
   private urls:string[]=[];private entry="";private sourceChanges=new Map<string,string>();
+  private gridState={sheet:0,row:0,column:0};private slideState={slide:0};
   constructor(leaf:WorkspaceLeaf,private manager:DocumentViews){super(leaf);this.allowNoFile=false;}
   getViewType(){return DOCUMENT_VIEW;}
   getDisplayText(){return this.file?workspaceStore(this.app)?.titleFor(this.file)||this.file.name:tr("Document","文档");}
   getIcon(){return "file-text";}
   canAcceptExtension(extension:string){return extensions.includes(extension.toLowerCase());}
   async onLoadFile(file:TFile){
-    this.contentEl.empty();this.contentEl.addClass("cdv-host");this.mode="preview";this.dirty=false;this.editing=undefined;this.entry="";this.sourceChanges.clear();
+    this.contentEl.empty();this.contentEl.addClass("cdv-host");this.mode="preview";this.dirty=false;this.editing=undefined;this.entry="";this.gridState={sheet:0,row:0,column:0};this.slideState={slide:0};this.sourceChanges.clear();
     this.toolbar=this.contentEl.createDiv({cls:"cdv-toolbar"});this.status=this.contentEl.createDiv({cls:"cdv-status"});this.body=this.contentEl.createDiv({cls:"cdv-body"});
     const generation=++this.generation;
     try{
@@ -181,9 +182,15 @@ class DocumentView extends FileView {
     const spacer=this.toolbar.createDiv({cls:"cdv-spacer"});spacer.setAttribute("aria-hidden","true");
     const save=button(this.toolbar,tr("Save","保存"),()=>void this.save(),"save");save.disabled=this.busy||!this.dirty;
     const reset=button(this.toolbar,tr("Discard","放弃修改"),()=>void this.discard(),"undo-2");reset.disabled=this.busy||!this.dirty;
+    const external=button(this.toolbar,externalOpenLabel(),()=>void this.openExternal(),"arrow-up-right");external.disabled=this.busy||!this.file;
     if(this.file?.extension==="pdf")button(this.toolbar,tr("Native PDF","原生 PDF"),()=>void this.returnToNative(),"external-link");
   }
-  private markDirty(){this.dirty=true;this.status.classList.remove("cdv-error");this.status.textContent=tr("Unsaved changes","尚未保存");this.refreshToolbar();}
+  private async openExternal(){
+    if(!this.file||this.busy)return;
+    if(this.dirty){new Notice(tr("Save or discard document changes before opening the original file in another app.","请先保存或放弃文档修改，再使用外部应用打开原文件。"));return;}
+    try{await openExternalFile(this.app,this.file,"editor");}catch(error){this.showError(error);}
+  }
+  private markDirty(){const first=!this.dirty;this.dirty=true;this.status.classList.remove("cdv-error");this.status.textContent=tr("Unsaved changes","尚未保存");if(first)this.refreshToolbar();}
   private async commitDraft(){if(this.editing&&this.dirty){this.bytes=await this.editing();this.editing=undefined;}}
   private async switchMode(mode:"preview"|"edit"){
     if(this.busy||!this.bytes||mode===this.mode)return;this.busy=true;
@@ -220,6 +227,8 @@ class DocumentView extends FileView {
     const host=this.body.createDiv({cls:"cdv-surface"});
     try{
       if(ext==="docx")await this.word(bytes,host,generation);
+      else if(ext==="xlsx"||ext==="csv"||ext==="tsv")await this.spreadsheet(bytes,host,ext,generation);
+      else if(ext==="pptx")await this.presentation(bytes,host,generation);
       else if(ext==="epub"||ext==="zip")await this.archive(bytes,host,ext,generation);
       else if(ext==="pdf")await this.pdf(bytes,host,generation);
       else if(ext==="rtf")await this.richText(bytes,host,generation);
@@ -248,22 +257,36 @@ class DocumentView extends FileView {
       if(generation===this.generation)this.frame(html,host);return;
     }
     if(signedZip(zip))throw Error(tr("Signed documents cannot be edited without invalidating their signature.","已签名的文档不能在不破坏签名的情况下编辑。"));
-    const name="word/document.xml",doc=xml(await entryText(zip,name));
-    const paragraphs=Array.from(doc.getElementsByTagNameNS(wordNS,"p")).map(p=>Array.from(p.getElementsByTagNameNS(wordNS,"t"))).filter(runs=>runs.length);
-    if(!paragraphs.length)throw Error(tr("No editable text runs.","未找到可编辑的文本片段。"));
-    host.createEl("p",{cls:"cdv-help",text:tr("Edit text in existing Word paragraphs. Original runs, styles, tables, images and other package parts remain intact. This is not a full Word layout editor.","编辑 Word 原有段落中的文字，保留原文本片段、样式、表格、图片和其他文件部件；不提供完整 Word 排版编辑。")});
-    const list=host.createDiv({cls:"cdv-paragraphs"});let limit=50;
-    const render=()=>{
-      list.empty();for(const [index,runs] of paragraphs.slice(0,limit).entries()){
-        const row=list.createDiv({cls:"cdv-paragraph"});row.createSpan({cls:"cdv-muted",text:String(index+1)});
-        const input=row.createEl("input",{attr:{type:"text","aria-label":tr("Paragraph ","段落 ")+(index+1)}});
-        input.value=runs.map(r=>r.textContent||"").join("");
-        const lengths=runs.map(r=>r.textContent?.length||0);
-        input.oninput=()=>{let offset=0;const value=input.value;for(const [i,run] of runs.entries()){const old=lengths[i]!;const next=i===runs.length-1?value.slice(offset):value.slice(offset,offset+old);run.textContent=next;run.setAttributeNS("http://www.w3.org/XML/1998/namespace","xml:space","preserve");offset+=old;}this.markDirty();};
-      }
-      if(paragraphs.length>limit)button(list,tr("Show more paragraphs","显示更多段落"),()=>{limit+=50;render();});
-    };render();
-    this.editing=async()=>{zip.file(name,xmlText(doc));return zip.generateAsync({type:"arraybuffer",compression:"DEFLATE"});};
+    const {OfficePackage}=await import("./office-package"),{WordDocument}=await import("./office-word");
+    const model=await new WordDocument(new OfficePackage(zip)).load();
+    if(generation!==this.generation)return;
+    await model.render(host,()=>{if(generation===this.generation)this.markDirty();},()=>generation===this.generation);
+    if(generation===this.generation)this.editing=()=>model.save();
+  }
+  private async spreadsheet(bytes:ArrayBuffer,host:HTMLElement,ext:string,generation:number){
+    const {Spreadsheet,DelimitedGrid,renderGrid}=await import("./office-spreadsheet");
+    let model:import("./office-spreadsheet").DocumentGrid;
+    if(ext==="xlsx"){
+      const zip=await openZip(bytes);
+      if(this.mode==="edit"&&signedZip(zip))throw Error(tr("Signed documents cannot be edited.","已签名的文档不可编辑。"));
+      const {OfficePackage}=await import("./office-package");
+      model=await new Spreadsheet(new OfficePackage(zip)).load();
+    }else{
+      // TextDecoder's ignoreBOM flag retains the BOM for a format-preserving save.
+      model=new DelimitedGrid(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes),ext==="csv"?",":"\t");
+    }
+    if(generation!==this.generation)return;
+    renderGrid(host,model,this.mode==="edit",this.gridState,()=>this.markDirty(),error=>{this.status.classList.add("cdv-error");this.status.textContent=String(error);});
+    if(this.mode==="edit")this.editing=()=>model.save();
+  }
+  private async presentation(bytes:ArrayBuffer,host:HTMLElement,generation:number){
+    const zip=await openZip(bytes);
+    if(this.mode==="edit"&&signedZip(zip))throw Error(tr("Signed documents cannot be edited.","已签名的文档不可编辑。"));
+    const {OfficePackage}=await import("./office-package"),{Presentation}=await import("./office-presentation");
+    const model=await new Presentation(new OfficePackage(zip)).load();
+    if(generation!==this.generation)return;
+    await model.render(host,this.mode==="edit",this.slideState,()=>{if(generation===this.generation)this.markDirty();},()=>generation===this.generation);
+    if(generation===this.generation&&this.mode==="edit")this.editing=()=>model.save();
   }
   private async richText(bytes:ArrayBuffer,host:HTMLElement,generation:number){
     if(this.mode==="edit"){let value=rtfSource(bytes);host.createEl("p",{cls:"cdv-help",text:tr("Edit RTF source; existing control words preserve formatting.","编辑 RTF 源码，保留控制字可保留排版。")});this.textEditor(value,v=>value=v,host);this.editing=async()=>{if(!/^\{\\rtf[0-9]/.test(value))throw Error("Invalid RTF header");return encodeRtf(value);};return;}

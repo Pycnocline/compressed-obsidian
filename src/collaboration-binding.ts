@@ -90,13 +90,16 @@ function CollaborationMount(options:Options,currentMarkdown:()=>string){
         const release=editor.registerUpdateListener(()=>{if(shared.length){clearTimeout(timeout);release();for(const manager of managers.keys())manager.clear();resolve();}});
         setMarkdown(source);
       });
-      let projectionDelivered=false;
+      let projectionDelivered=false,lastReadOnly=!session.editable;
       void session.start(boot,()=>{
         if(disposed)return;
         if(session.editable&&!projectionDelivered){
           projectionDelivered=true;options.onProjection(currentMarkdown());
         }
-        setReadOnly(!session.editable);
+        // Presence, acknowledgements and cursor changes must never toggle
+        // Lexical editability or reset the focused contenteditable on iOS.
+        const readOnly=!session.editable;
+        if(lastReadOnly!==readOnly){lastReadOnly=readOnly;setReadOnly(readOnly);}
         if(session.status==="error")console.warn("Compressed collaboration: "+session.error);
       },source,currentMarkdown).catch(onError);
       return ()=>{

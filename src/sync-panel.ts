@@ -69,7 +69,7 @@ export class SyncSettingsView {
     const guide=(host:HTMLElement,text:string)=>host.createDiv({cls:"setting-item-description compressed-sync-guide",text});
     const heading=(host:HTMLElement,name:string)=>new Setting(host).setName(name).setHeading();
     const change=()=>{this.unsaved=true;this.updateStatus();};
-    const toggle=(parent:HTMLElement,label:string,key:"autoBackup"|"archiveScheduled"|"backupConfig"|"backupPlugins"|"autoSync"|"liveSync"|"mergeNotes"|"profileData"|"syncConfig"|"allowHttp",desc?:string,after?:()=>void)=>{
+    const toggle=(parent:HTMLElement,label:string,key:"autoBackup"|"archiveScheduled"|"backupConfig"|"backupPlugins"|"autoSync"|"liveSync"|"mergeNotes"|"profileData"|"syncConfig"|"allowHttp"|"showCollaborationStatus",desc?:string,after?:()=>void)=>{
       const s=new Setting(parent).setName(label);if(desc)s.setDesc(desc);
       s.addToggle(t=>t.setValue(this.draft[key]).onChange(v=>{this.draft[key]=v;after?.();change();}));
     };
@@ -238,6 +238,7 @@ export class SyncSettingsView {
     text(collabConnection,tr("Password","密码"),"",v=>collabPassword=v,"",true,tr("Leave blank to keep saved credentials.","留空保留已保存的凭证。"));
     text(collabConnection,tr("Encryption passphrase","加密口令"),"",v=>collabPhrase=v,"",true);
     text(collabOptions,tr("Display name","协作显示名称"),this.draft.collaborationName,v=>this.draft.collaborationName=v,"",false,tr("Defaults to your service username.","未指定时使用服务账号名称。"));
+    toggle(collabOptions,tr("Show collaboration status","显示协作状态"),"showCollaborationStatus",tr("Show a compact status in the native desktop status bar or phone header only when another collaborator is present. Does not affect collaboration.","仅在有其他协作者时于桌面原生状态栏或手机顶部栏显示简略状态；不影响协作功能。"));
     guide(collabOptions,tr("A safety snapshot is retained before joining. Active collaborative documents use the CRDT channel; ordinary file synchronization resumes after confirmed exit. Interrupted sessions are recovered on reopening.","加入协作前保留保护快照。协作期间使用 CRDT 通道；确认退出后恢复普通文件同步。意外中断后重新打开笔记可恢复协作。"));
     updateCollab=()=>{
       const canReuse=syncBackend!=="off"&&backendCapabilities(syncBackend).realtime;

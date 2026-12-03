@@ -202,6 +202,23 @@ try {
     },"stable click target "+selector).catch(async err=>{console.log("Click diagnostics",selector,await ev(`(()=>{const e=document.querySelectorAll(${JSON.stringify(selector)})[${index}];if(!e)return null;const r=e.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {r:r.toJSON(),hit:hit?.outerHTML.slice(0,500),root:document.querySelector(".cw-workspace")?.className,menus:[...document.querySelectorAll(".menu")].map(e=>({class:e.className,rect:e.getBoundingClientRect().toJSON()}))};})()`));throw err;});
     await clickPoint(point,p);
   };
+  const contextElement=async(selector,profile)=>{
+    await waitFor(()=>ev("!!document.querySelector("+JSON.stringify(selector)+")"),"context row mounted "+selector);
+    if(!profile.mobile){await ev("document.querySelector("+JSON.stringify(selector)+").dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}))");return;}
+    await ev("document.querySelector("+JSON.stringify(selector)+").scrollIntoView({block:'nearest',inline:'nearest'})");
+    let previous=null;
+    const point=await waitFor(async()=>{
+      const hit=await ev("(()=>{const e=document.querySelector("+JSON.stringify(selector)+"),r=e?.getBoundingClientRect();if(!r)return false;const x=r.left+r.width/2,y=r.top+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:false})()");
+      const stable=hit&&previous&&Math.abs(hit.x-previous.x)<1&&Math.abs(hit.y-previous.y)<1;
+      previous=hit;return stable?hit:false;
+    },"stable touch hold target "+selector);
+    await ev("(()=>{window.__pressTrace=[];window.__pressTraceCleanup?.();const types=['touchstart','touchend','touchcancel','contextmenu','click'];const record=e=>window.__pressTrace.push({event:e.type,target:e.target?.className?.baseVal??e.target?.className,time:Math.round(performance.now()),menu:!!document.querySelector('.cw-workspace-menu')});for(const t of types)window.addEventListener(t,record,true);window.__pressTraceCleanup=()=>{for(const t of types)window.removeEventListener(t,record,true)}})()");
+    await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{...point,id:1}]});
+    await delay(680);
+    await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    await waitFor(()=>ev('!!document.querySelector(".cw-workspace-menu")'),"long press context menu "+selector).catch(async e=>{console.log("Long press diagnostics",await ev("window.__pressTrace"));throw e;});
+    await ev("window.__pressTraceCleanup?.()");
+  };
   const actionGeometry=async(profile,where)=>{
     if(!profile.mobile){
       await waitFor(()=>ev('!!document.querySelector(".cw-desktop-action-modal .cw-desktop-panel")'),"desktop native modal");
@@ -1078,26 +1095,25 @@ try {
       await clickElement(".cw-project-heading",profile);
       await delay(250);
       const row='.cw-resource[data-resource-id="'+f.id+'"]';
-      if(profile.mobile)await clickElement(row+' .cw-item-menu',profile);
-      else await ev(`document.querySelector(${JSON.stringify(row)}).dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))`);
+      await contextElement(row,profile);
+      assert(await ev('[...document.querySelectorAll(".cw-workspace-menu .menu-item-title")].find(e=>e.textContent==="Move actual file to trash")?.closest(".menu-item").classList.contains("is-warning")'),"delete action uses native warning color");
       await pickMenu("Archive note",profile,true);
       await waitFor(()=>workspaceCall(`return store.resources.get(${JSON.stringify(f.id)}).archived&&!store.entries("all").some(r=>r.id===${JSON.stringify(f.id)})&&!store.baseResources("collection:"+${JSON.stringify(f.other)}).some(r=>r.id===${JSON.stringify(f.id)})&&store.fileFor(${JSON.stringify(f.id)})?.path===${JSON.stringify(f.path)}&&store.collections.get(${JSON.stringify(f.other)}).members.includes(${JSON.stringify(f.id)});`),"note archive non-destructive");
       await ev('(()=>{const root=document.querySelector(".cw-workspace");if(!root.classList.contains("cw-wide")&&root.classList.contains("cw-show-list"))root.querySelector(".cw-list-heading .cw-icon").click();})()');
       await delay(220);await clickElement('[data-nav-id="archived"]',profile);
       await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(row)})`),"archived note is discoverable");
-      if(profile.mobile)await clickElement(row+' .cw-item-menu',profile);
-      else await ev(`document.querySelector(${JSON.stringify(row)}).dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))`);
+      await contextElement(row,profile);
       await pickMenu("Restore from archive",profile,true);
       await waitFor(()=>workspaceCall(`return !store.resources.get(${JSON.stringify(f.id)}).archived&&store.baseResources("collection:"+${JSON.stringify(f.other)}).some(r=>r.id===${JSON.stringify(f.id)});`),"restore note");
       // Archive a plain folder (not just projects) from its actual context menu.
       await ev('(()=>{const root=document.querySelector(".cw-workspace");if(!root.classList.contains("cw-wide")&&root.classList.contains("cw-show-list"))root.querySelector(".cw-list-heading .cw-icon").click();})()');await delay(220);
       const folderRow='.cw-collection-row[data-collection-id="'+f.other+'"]';
-      if(profile.mobile)await clickElement(folderRow+' .cw-item-menu',profile);
-      else await ev(`document.querySelector(${JSON.stringify(folderRow)}).dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))`);
+      await contextElement(folderRow,profile);
       await pickMenu("Archive organization",profile,true);
       await waitFor(()=>workspaceCall(`return store.isArchived(${JSON.stringify(f.other)})&&store.scope==="archived";`),"plain folder archived");
       await waitFor(()=>ev('!!document.querySelector(".cw-archive-organizations .cw-archived-row")'),"archived organization listed");
-      await ev(`[...document.querySelectorAll(".cw-archived-row")].find(e=>e.textContent==="Layout related "+${i}).querySelector('button[aria-label="Folder options"]').click()`);
+      await ev(`[...document.querySelectorAll(".cw-archived-row")].find(e=>e.textContent==="Layout related "+${i}).setAttribute("data-archive-context","true")`);
+      await contextElement('[data-archive-context="true"]',profile);
       await pickMenu("Restore organization",profile,true);
       await waitFor(()=>workspaceCall(`return !store.isArchived(${JSON.stringify(f.other)});`),"plain folder restored");
       await workspaceCall("await store.flush();return true;");
@@ -1294,7 +1310,7 @@ try {
       await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(tile+" .cw-shortcut-thumbnail img")})`),"workspace shortcut cover");
       assert(await ev(`document.querySelector(${JSON.stringify(tile+" .cw-resource-title")}).textContent===${JSON.stringify(name)}`));
       await waitFor(()=>workspaceCall(`return store.references(store.resourceAt("image.png").id).some(r=>r.id===${JSON.stringify(rid)});`),"cover indexed as a reference");
-      assert.equal(await ev(`!!document.querySelector(${JSON.stringify(tile+" .cw-item-menu")})`),profile.mobile);
+      assert.equal(await ev(`!!document.querySelector(${JSON.stringify(tile+" .cw-item-menu")})`),false,"no per-row ellipsis");
       assert(await ev('!document.querySelector(".cw-list-tools")&&!!document.querySelector(".cw-view-menu-button,.cw-list-pane .cw-header-more")'),"compact native menu replaces selects");
       await updateSettings({hideLinkExtension:false});
       await waitFor(()=>ev(`document.querySelector(${JSON.stringify(tile+" .cw-resource-title")})?.textContent===${JSON.stringify(name+".link")}`),"show extension setting");
@@ -1312,10 +1328,7 @@ try {
       // Wait for the native reveal of the deferred target to finish.
       await delay(500);
       await navTo(fixture.project);
-      if(profile.mobile)await clickElement(tile+" .cw-item-menu",profile);else{
-        const r=await ev(`document.querySelector(${JSON.stringify(tile)}).getBoundingClientRect().toJSON()`);
-        await send("Input.dispatchMouseEvent",{type:"mousePressed",button:"right",buttons:2,x:r.x+r.width/2,y:r.y+r.height/2,clickCount:1});await send("Input.dispatchMouseEvent",{type:"mouseReleased",button:"right",buttons:0,x:r.x+r.width/2,y:r.y+r.height/2,clickCount:1});
-      }
+      await contextElement(tile,profile);
       await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Edit interface shortcut")'),"shortcut context menu");
       await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Edit interface shortcut").closest(".menu-item").click()');
       await waitFor(()=>ev('!!document.querySelector(".obsidian-link-cover-preview img")'),"editing existing shortcut");
@@ -1575,7 +1588,7 @@ try {
       await ev(`document.querySelector(${field}).blur()`);
     };
     const tile='.cw-resource[data-resource-id="'+f.otherId+'"]';
-    await clickElement(tile+" .cw-item-menu",profiles[3]);
+    await contextElement(tile,profiles[3]);
     await waitFor(()=>ev('[...document.querySelectorAll(".menu-item-title")].some(e=>e.textContent==="Rename display name")'),"rename menu");
     await ev('[...document.querySelectorAll(".menu-item-title")].find(e=>e.textContent==="Rename display name").closest(".menu-item").click()');
     await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(tile+" .cw-inline-field input")})`),"resource row editing");
@@ -1821,7 +1834,11 @@ try {
       assert.equal(await ev("window.__unsafePreview||false"),false);
       await press("Edit");
       await waitFor(()=>ev(`!!document.querySelector(${JSON.stringify(selector)})`),"editing control "+fmt);
-      await ev(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(replacement)};e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
+      const contentEditable=await ev("document.querySelector("+JSON.stringify(selector)+").isContentEditable");
+      if(contentEditable){
+        await ev("(()=>{const e=document.querySelector("+JSON.stringify(selector)+");e.focus();const range=document.createRange();range.selectNodeContents(e);const selection=getSelection();selection.removeAllRanges();selection.addRange(range)})()");
+        await send("Input.insertText",{text:replacement});
+      }else await ev(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(replacement)};e.dispatchEvent(new Event("input",{bubbles:true}));})()`);
       await press("Save");
       await waitFor(()=>ev('document.querySelector(".workspace-leaf.mod-active .cdv-toolbar button[aria-label=Save]")?.disabled===true&&document.querySelector(".workspace-leaf.mod-active .cdv-toolbar button[aria-label=Edit]")?.disabled===false'),"saved "+fmt);
       await waitFor(()=>ev('!document.querySelector(".workspace-leaf.mod-active .cdv-status.cdv-error")'),"no save error "+fmt);
@@ -1837,7 +1854,7 @@ try {
     await edit("epub",".workspace-leaf.mod-active .cdv-source","<html><body><h1>EPUB changed</h1></body></html>");
     assert((await (await JSZip.loadAsync(await readFile(join(fixturesDir,"Example.epub")))).file("OEBPS/chapter.xhtml").async("string")).includes("EPUB changed"));
     if(exported.has("docx")){
-      await edit("docx",".workspace-leaf.mod-active .cdv-paragraph input","Changed Word title");
+      await edit("docx",".workspace-leaf.mod-active .cdv-word-paragraph[contenteditable=true],.workspace-leaf.mod-active .cdv-word-paragraph[contenteditable=plaintext-only],.workspace-leaf.mod-active .cdv-word-paragraph span[contenteditable]","Changed Word title");
       const docx=await JSZip.loadAsync(await readFile(join(fixturesDir,"Example.docx")));
       assert((await docx.file("word/document.xml").async("string")).includes("Changed Word title"));
       assert(docx.file("word/styles.xml")&&Object.keys(docx.files).some(n=>n.startsWith("word/media/")));
