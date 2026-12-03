@@ -1,6 +1,7 @@
 import {Modal,Notice,Setting,type App} from "obsidian";
 import type {SyncController} from "./sync-controller";
-import {tr,type EditorSettings} from "./settings";
+import {tr,type EditorSettings,type SyncSettingsSection} from "./settings";
+import type {DeferredReason} from "./sync-engine";
 import {archiveUrl,normalizeRemoteUrl,readSyncConfig,limitBytes,zipInputLimit,validLimitMiB,MAX_LIMIT_MIB,syncSchedule,backendCapabilities,availableSyncSchedules,type SyncSchedule,type RemoteSelection,type RemoteBackend,INDEX_KEY,type SyncConfig,type Snapshot} from "./sync-model";
 import {cloudFolder} from "./sync-cloud";
 import {realtimeUrl} from "./collaboration-session";
@@ -45,7 +46,8 @@ export class SyncSettingsView {
     private readonly read:()=>EditorSettings,
     private readonly save:(settings:EditorSettings)=>Promise<void>,
     private readonly contentEl:HTMLElement,
-    private readonly section:"sync"|"backup"="sync",
+    private readonly section:SyncSettingsSection="sync",
+    private readonly openIssues:()=>Promise<void>=async()=>{},
   ){this.draft=controller.settings;}
   private async run<T>(task:()=>Promise<T>,after?:(value:T)=>void|Promise<void>){
     try{const result=await task();if(this.live)await after?.(result);}
@@ -59,10 +61,22 @@ export class SyncSettingsView {
     this.contentEl.empty();this.actions=[];this.configurationActions.clear();this.unsaved=false;
     const root=this.contentEl,showSync=this.section==="sync";
     root.dataset.section=this.section;
+    if(this.section==="issues"){
+      this.status=root.createDiv({cls:"compressed-sync-status",attr:{role:"status","aria-live":"polite"}});
+      root.createEl("p",{cls:"setting-item-description",text:tr("Pending changes are not necessarily conflicts. Resolve the listed cause; no file is overwritten without checking its current version.","待处理不等于冲突。请按每项列出的原因处理；覆盖前会重新校验文件版本。")});
+      const retry=new Setting(root).setName(tr("Scan and retry","检查并重试"));
+      this.button(retry,tr("Sync now","立即同步"),()=>void this.run(()=>this.controller.sync()),true);
+      this.button(retry,tr("Full scan sync","完整扫描同步"),()=>void this.run(()=>this.controller.sync(undefined,true)));
+      this.reportEl=root.createDiv({cls:"compressed-sync-issues"});
+      this.unsubscribe=this.controller.subscribe(()=>{if(this.statusFrame!==undefined)return;this.statusFrame=requestAnimationFrame(()=>{this.statusFrame=undefined;this.updateStatus();});});
+      this.updateStatus();
+      return;
+    }
     // The other page is deliberately detached. Its settings remain
     // available to the shared validation routine without exposing its UI.
     const detached=root.ownerDocument.createElement("div");
     this.status=root.createDiv({cls:"compressed-sync-status",attr:{role:"status","aria-live":"polite"}});
+    if(showSync)this.button(new Setting(root).setName(tr("Synchronization issues","同步问题处理")).setDesc(tr("Review pending changes, conflicts and recovery actions.","查看待处理原因、冲突版本和恢复操作。")),tr("Open","打开"),()=>void this.openIssues(),false,true);
     const configuration=root.createDiv({cls:"compressed-sync-configuration"});
     const syncConfiguration=showSync?configuration:detached,backupConfiguration=showSync?detached:configuration;
     const syncOperations=showSync?root:detached,backupOperations=showSync?detached:root;
@@ -390,16 +404,16 @@ export class SyncSettingsView {
   private updateStatus(){
     if(!this.live)return;
     const c=this.controller;this.status.empty();
-    const report=this.section==="sync"?c.report:undefined;
+    const report=this.section!=="backup"?c.report:undefined;
     const failed=!!c.error||!!report?.errors.length;
     const pending=!!report?.conflicts.length||!!report?.deferred.length;
-    const disabled=this.section==="sync"&&!c.settings.url;
+    const disabled=this.section!=="backup"&&!c.settings.url;
     this.status.dataset.state=c.busy?"running":failed?"error":this.unsaved||pending?"pending":disabled?"disabled":"ready";
     const line=this.status.createDiv({cls:"compressed-sync-status-line"});
     line.createSpan({cls:"compressed-sync-status-dot","attr":{"aria-hidden":"true"}});
     line.createSpan({cls:"compressed-sync-status-label",text:c.busy?c.message:failed?tr("Operation failed","任务异常"):this.unsaved?tr("Unsaved changes","待保存设置"):report?.conflicts.length?tr("Conflicts require resolution","存在待解决的冲突"):report?.deferred.length?tr("Changes pending","存在待同步的变更"):disabled?tr("Not configured","尚未配置"):tr("Ready","就绪")});
     const metrics=this.status.createDiv({cls:"compressed-sync-status-details"});
-    if(this.section==="sync"){
+    if(this.section!=="backup"){
       const mode=syncSchedule(c.settings);
       metrics.createDiv({text:tr("Saved sync mode: ","已生效的同步方式：")+(!c.settings.url?tr("Disabled","关闭"):mode==="live"?tr("Near real time","近实时"):mode==="scheduled"?tr("Scheduled","定时"):tr("Manual","手动"))});
       if(c.settings.url&&mode!=="manual"){
@@ -415,18 +429,51 @@ export class SyncSettingsView {
     if(c.busy&&c.total>0){const p=this.status.createEl("progress");p.max=c.total;p.value=c.done;this.status.createEl("small",{text:c.done+" / "+c.total});}
     if(c.error)this.status.createEl("div",{text:c.error,cls:"mod-warning"});
     for(const button of this.actions)if(button.isConnected)button.disabled=this.saving||c.busy||this.unsaved&&!this.configurationActions.has(button);
-    if(this.section==="sync")this.renderReport();
+    if(this.section!=="backup")this.renderReport();
   }
   private renderReport(){
-    const c=this.controller,r=c.report;if(!this.reportEl||this.renderedReport===r&&this.renderedBusy===c.busy&&this.renderedUnsaved===this.unsaved)return;this.renderedReport=r;this.renderedBusy=c.busy;this.renderedUnsaved=this.unsaved;this.reportEl.empty();if(!r)return;
+    const c=this.controller,r=c.report;if(!this.reportEl||this.renderedReport===r&&this.renderedBusy===c.busy&&this.renderedUnsaved===this.unsaved)return;this.renderedReport=r;this.renderedBusy=c.busy;this.renderedUnsaved=this.unsaved;this.reportEl.empty();if(!r){if(this.section==="issues")this.reportEl.createEl("p",{text:tr("Run synchronization to detect pending changes and conflicts.","请先执行同步，检测待处理变更与冲突。")});return;}
     this.reportEl.createEl("p",{text:tr("Pushed / received / conflicts / deferred / errors: ","上传 / 接收 / 冲突 / 待处理 / 错误：")+[r.pushed,r.pulled,r.conflicts.length,r.deferred.length,r.errors.length].join(" / ")});
     if(r.merged)this.reportEl.createEl("p",{text:tr("Automatically merged: ","自动合并：")+r.merged});
-    if(r.deferred.length)this.reportEl.createEl("p",{text:(syncSchedule(c.settings)==="live"?tr("Pending remote changes (automatically retried after editing ends or files close): ","待接收的远端修改（结束编辑或关闭文件后自动重试）："):tr("Finish editing or close these files, then sync again: ","请结束编辑或关闭以下文件后再同步："))+r.deferred.join(", ")});
+    if(r.deferred.length){
+      new Setting(this.reportEl).setName(tr("Pending changes","待处理变更")+" ("+r.deferred.length+")").setHeading();
+      const explanations:Record<DeferredReason,string>={
+        collaboration:tr("Protected by an active or interrupted collaboration session.","此文件处于实时协作或中断协作保护状态。"),
+        "related-collaboration":tr("Another path of this resource is protected by collaboration.","此资源的关联路径处于协作保护状态。"),
+        rename:tr("A related rename or backlink update must be completed safely first.","须先安全处理关联重命名或回链更新。"),
+        index:tr("The workspace index depends on an unresolved structural file change.","工作台索引依赖尚未完成的文件新增、删除或重命名。"),
+        profile:tr("The associated plugin configuration is pending.","关联插件配置尚未同步。"),
+        "open-or-changed":tr("An open editor or a changed local version prevented a safe write. Close the affected tab, then retry.","打开的编辑器或本地版本变化阻止了安全写入。请关闭对应标签页后重试。"),
+      };
+      const details=new Map(r.deferredDetails?.map(d=>[d.path,d]));
+      for(const path of r.deferred.slice(0,100)){
+        const d=details.get(path),direction=d?.direction==="upload"?tr("Upload","上传"):d?.direction==="download"?tr("Receive","接收"):d?.direction==="conflict"?tr("Reconcile","核对"):tr("Pending","待处理");
+        const row=new Setting(this.reportEl).setName(c.syncIssueTitle(path)).setDesc(direction+" · "+(d?explanations[d.reason]:explanations["open-or-changed"])+(d?.related?" · "+tr("Depends on: ","关联：")+c.syncIssueTitle(d.related):""));
+        row.descEl.createDiv({cls:"compressed-sync-issue-path",text:path});
+        const protectedKey=d?.reason==="collaboration"?path:d?.reason==="related-collaboration"?d.related:undefined;
+        const closePaths=[path,d?.related].filter((x):x is string=>!!x&&x.startsWith("vault/")&&x!==INDEX_KEY).map(x=>x.slice(6)).filter(x=>c.hasOpenSyncNote(x));
+        if(!protectedKey&&closePaths.length&&(d?.reason==="rename"||d?.reason==="open-or-changed")){
+          row.addButton(b=>b.setButtonText(tr("Close tabs and retry","关闭标签并重试")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Close affected tabs","关闭相关标签页"),tr("Save the current edits, close the affected Markdown tabs and retry synchronization.","保存当前编辑内容，关闭相关 Markdown 标签页后重新同步。"),async()=>{for(const file of new Set(closePaths))await c.closeSyncNote(file);await c.sync();})));
+        }
+        if(protectedKey?.startsWith("vault/")){
+          const owner=protectedKey.slice(6),state=c.protectedNoteState(owner);
+          if(state.active){
+            row.addButton(b=>b.setButtonText(tr("End collaboration and retry","结束协作并重试")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("End collaboration","结束协作"),tr("Wait for the room to confirm local edits, then leave it and retry normal file sync.","先确认协作修改已提交，再退出房间并重试普通同步。"),async()=>{await c.toggleCollaboration(owner);if(d?.structural)await c.closeSyncNote(owner);await c.sync();})));
+          }else if(state.protected){
+            row.addButton(b=>b.setButtonText(state.exists?tr("Release protection","解除文件保护"):tr("Recover missing file","恢复缺失文件")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Recover interrupted collaboration","恢复中断协作"),state.exists?tr("Create a local safety snapshot and retain the room cache before resuming normal sync.","创建本地保护快照并保留协作缓存，再恢复普通文件同步。"):tr("Recover the verified remote file without publishing a deletion. Retain the collaboration cache and create a safety snapshot.","接收经过校验的远端文件，不向远端提交删除；保留协作缓存并创建保护快照。"),async()=>{await c.releaseProtectedNote(owner);await c.sync();})));
+          }
+        }
+      }
+      if(r.deferred.length>100)this.reportEl.createEl("p",{text:tr("Showing the first 100 pending changes; retry to refresh the list.","仅显示前 100 项待处理变更；重试后刷新列表。")});
+    }
     for(const e of r.errors.slice(0,30))this.reportEl.createEl("p",{text:e});
+    if(r.conflicts.length)new Setting(this.reportEl).setName(tr("Conflicts","冲突")+" ("+r.conflicts.length+")").setHeading();
+    if(!r.deferred.length&&!r.conflicts.length&&!r.errors.length)this.reportEl.createEl("p",{text:tr("No unresolved synchronization issues.","没有待处理的同步问题。")});
     for(const conflict of r.conflicts.slice(0,100)){
-      const row=new Setting(this.reportEl).setName(conflict.path).setDesc(tr("Local: ","本地：")+(conflict.local?.hash.slice(0,12)??tr("deleted","已删除"))+tr(" • Remote: "," · 远端：")+(conflict.remote?.hash.slice(0,12)??tr("deleted","已删除"))+(conflict.reason?" · "+conflict.reason:""));
+      const row=new Setting(this.reportEl).setName(c.syncIssueTitle(conflict.path)).setDesc(tr("Local: ","本地：")+(conflict.local?.hash.slice(0,12)??tr("deleted","已删除"))+tr(" • Remote: "," · 远端：")+(conflict.remote?.hash.slice(0,12)??tr("deleted","已删除"))+(conflict.reason?" · "+conflict.reason:""));
+      row.descEl.createDiv({cls:"compressed-sync-issue-path",text:conflict.path});
       if(conflict.related){
-        row.setDesc(tr("Coupled rename conflict: ","关联重命名冲突：")+conflict.related+" · "+tr("Neither path is changed automatically. Resolve the original names on the two devices before syncing again.","不会自动改动任一路径。请在两台设备整理原始路径后重新同步。"));continue;
+        row.setDesc(tr("Coupled rename conflict: ","关联重命名冲突：")+conflict.related+" · "+tr("Neither path is changed automatically. Resolve the original names on the two devices before syncing again.","不会自动改动任一路径。请在两台设备将关联文件整理为同一个真实路径，再重新同步。"));row.descEl.createDiv({cls:"compressed-sync-issue-path",text:conflict.path});continue;
       }
       const key=conflict.path+"|"+(conflict.local?.hash??"")+"|"+(conflict.remote?.hash??"");
       row.addButton(b=>b.setButtonText(tr("View versions","查看版本")).setDisabled(c.busy||this.unsaved).onClick(()=>void this.run(()=>c.conflictVersions(conflict),versions=>{this.previews.set(key,versions);this.renderedReport=undefined;this.renderReport();})));

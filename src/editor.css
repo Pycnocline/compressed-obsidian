@@ -911,6 +911,8 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 
 .compressed-sync-settings .compressed-sync-status progress{display:block;width:100%;margin-block:var(--size-2-2);}
 .compressed-sync-settings p{overflow-wrap:anywhere;}
+.compressed-sync-issue-path{font-family:var(--font-monospace);font-size:var(--font-ui-smaller);color:var(--text-muted);overflow-wrap:anywhere;margin-top:var(--size-2-1);}
+.compressed-sync-issues .setting-item-description{white-space:normal;}
 
 .compressed-conflict-preview{padding:var(--size-4-2) 0;overflow-wrap:anywhere;}
 .compressed-conflict-preview details{margin-block:var(--size-4-2);}

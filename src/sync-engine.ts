@@ -1,6 +1,6 @@
 import {entriesByPath,INDEX_KEY,defaultLimits,limitBytes,zipInputLimit,type CapacityLimits,MAX_ENTRIES,planMoves,reconcile,sameEntry,sha256,validKey,allowedConfig,validateEntries,readSnapshot,textBytes,decodeText,isVaultNote,legacyIdentity,type Change,type Entry,type Snapshot,type Stamp} from "./sync-model.ts";
 import {emptyCheckpoint,SnapshotRepository,type Checkpoint,type Baseline} from "./sync-storage.ts";
-import {readIndex} from "./workspace-model.ts";
+import {readIndex,emptyIndex} from "./workspace-model.ts";
 import {mergeWorkspaceIndex} from "./sync-index.ts";
 import {pluginKey} from "./sync-plugin-model.ts";
 import {mergeNoteText} from "./sync-text.ts";
@@ -19,7 +19,15 @@ export interface Source {
   flush():Promise<void>;
 }
 export type Progress=(message:string,done?:number,total?:number)=>void;
-export type SyncReport={pushed:number;pulled:number;conflicts:Change[];deferred:string[];errors:string[];merged:number;followup:boolean};
+export type DeferredReason="collaboration"|"related-collaboration"|"rename"|"index"|"profile"|"open-or-changed";
+export type DeferredDetail={path:string;reason:DeferredReason;direction:"upload"|"download"|"conflict";related?:string;structural:boolean};
+export type SyncReport={pushed:number;pulled:number;conflicts:Change[];deferred:string[];deferredDetails?:DeferredDetail[];errors:string[];merged:number;followup:boolean};
+const structuralChange=(c:Change)=>!!c.local!==!!c.remote||!!c.local&&!!c.remote&&!!c.local.id&&!!c.remote.id&&c.local.id!==c.remote.id;
+const defer=(report:SyncReport,c:Change,reason:DeferredReason,related?:string)=>{
+  if(report.deferred.includes(c.path))return;
+  report.deferred.push(c.path);
+  (report.deferredDetails??=[]).push({path:c.path,reason,direction:c.action==="push"?"upload":c.action==="pull"?"download":"conflict",related,structural:structuralChange(c)});
+};
 export type ArchiveRow={id:string;created:number};
 const archivePath=/^vault\/snapshot-(\d{1,16})-([0-9a-f-]{36})\.json$/;
 function readArchive(entries:Entry[]){
@@ -263,12 +271,47 @@ export class SyncEngine {
     if(!baseline&&state.baselines.length>=16)throw Error("Too many remote repositories configured");
     const base=entriesByPath(baseline?.entries??[]),l=entriesByPath(local),target=entriesByPath(head.entries);
     const allActions=reconcile(local,head.entries,baseline?.entries??[],path=>included(path,scope));
-    const pausedIds=new Set(allActions.filter(c=>paused(c.path)).flatMap(c=>[c.local?.id,c.remote?.id,c.base?.id].filter(Boolean)));
-    const protectedAction=(c:Change)=>paused(c.path)||[c.local?.id,c.remote?.id,c.base?.id].some(id=>id&&pausedIds.has(id));
-    const pausedDeferred=allActions.filter(c=>protectedAction(c)&&c.action!=="equal").map(c=>c.path);
-    // Do not publish a coupled rename or its index until the session closes.
-    if(allActions.some(c=>protectedAction(c)&&!paused(c.path)))return {pushed:0,pulled:0,conflicts:[],deferred:pausedDeferred,errors:[],merged:0,followup:false};
-    const actions=allActions.filter(c=>!protectedAction(c));
+    const report:SyncReport={pushed:0,pulled:0,conflicts:[],deferred:[],errors:[],merged:0,followup:false};
+    // A protected room may be associated with another path of the same
+    // resource. Protect the whole identity, not every unrelated note.
+    const protectedById=new Map<string,string>();
+    const identities=(c:Change)=>[c.local?.id,c.remote?.id,c.base?.id].filter((x):x is string=>!!x);
+    for(const c of allActions)if(paused(c.path))for(const id of identities(c))protectedById.set(id,c.path);
+    const protectedPaths=new Map<string,string>();
+    for(const c of allActions){
+      const owner=paused(c.path)?c.path:identities(c).map(id=>protectedById.get(id)).find(Boolean);
+      if(owner)protectedPaths.set(c.path,owner);
+    }
+    // Also fence legacy hash-only moves and related rename conflicts.
+    if(protectedPaths.size){
+      const provisional=allActions.map(c=>({...c})),pairs=planMoves(provisional);
+      const edges=new Map<string,Set<string>>();
+      const connect=(a:string,b:string)=>{
+        const add=(x:string,y:string)=>{const neighbors=edges.get(x)??new Set<string>();neighbors.add(y);edges.set(x,neighbors);};
+        add(a,b);add(b,a);
+      };
+      for(const m of pairs)connect(m.old.path,m.next.path);
+      for(const c of provisional)if(c.related)connect(c.path,c.related);
+      const queue=[...protectedPaths.keys()];
+      for(let i=0;i<queue.length;i++){
+        const path=queue[i]!,owner=protectedPaths.get(path)!;
+        for(const other of edges.get(path)??[])if(!protectedPaths.has(other)){protectedPaths.set(other,owner);queue.push(other);}
+      }
+    }
+    for(const c of allActions){
+      const owner=protectedPaths.get(c.path);
+      if(owner&&c.action!=="equal")defer(report,c,owner===c.path?"collaboration":"related-collaboration",owner===c.path?undefined:owner);
+    }
+    const protectedStructure=report.deferredDetails?.find(d=>d.structural);
+    const protectedRename=report.deferredDetails?.find(d=>d.reason==="related-collaboration");
+    const actions=allActions.filter(c=>{
+      if(protectedPaths.has(c.path))return false;
+      if(c.path===INDEX_KEY&&c.action!=="equal"&&protectedStructure){defer(report,c,"index",protectedStructure.path);return false;}
+      if(protectedRename&&c.action==="push"&&c.remote&&isVaultNote(c.path)){
+        defer(report,c,"rename",protectedRename.related??protectedRename.path);return false;
+      }
+      return true;
+    });
     const incomingIndex=head.entries.find(e=>e.path===INDEX_KEY);
     const indexAction=actions.find(c=>c.path===INDEX_KEY);
     if(incomingIndex&&indexAction?.action!=="equal"){
@@ -325,7 +368,19 @@ export class SyncEngine {
         }catch(error){if(error instanceof RemoteThrottle)throw error;c.reason=String(error);}
       }
     }
-    const report:SyncReport={pushed:0,pulled:0,conflicts:[],deferred:pausedDeferred,errors:[],merged:0,followup:false};
+    // A true coupled rename conflict must not hide unrelated first-time
+    // downloads. Keep every conflicting path, its index and possible backlink
+    // writes intact; only receive independent new vault files.
+    const coupledConflict=actions.find(c=>c.action==="conflict"&&c.related);
+    if(coupledConflict){
+      const moving=new Set(moves.flatMap(m=>[m.old.path,m.next.path])),localIds=new Set(local.flatMap(e=>e.id?[e.id]:[]));
+      for(const c of actions){
+        if(c.action!=="push"&&c.action!=="pull")continue;
+        if(c.action==="pull"&&!c.local&&!c.base&&c.remote&&c.path!==INDEX_KEY&&c.path.startsWith("vault/")&&!moving.has(c.path)&&(!c.remote.id||!localIds.has(c.remote.id)))continue;
+        defer(report,c,c.path===INDEX_KEY?"index":"rename",coupledConflict.path);
+        c.action="equal";c.reason="postponed-for-rename";
+      }
+    }
     for(const c of actions){
       // Deletion of the virtual-workspace index cannot be propagated
       // automatically: it would invalidate the live organization model.
@@ -333,7 +388,6 @@ export class SyncEngine {
       if(c.action==="conflict")report.conflicts.push(c);
       else if(c.action==="push"){if(c.local)target.set(c.path,c.local);else target.delete(c.path);}
     }
-    if(report.conflicts.some(c=>c.related))return report;
     const hasRemoteMove=moves.some(m=>m.direction==="pull");
     if(hasRemoteMove){
       for(const c of actions.filter(c=>c.action==="push")){
@@ -383,14 +437,14 @@ export class SyncEngine {
     const handled=new Set<string>();
     for(const pair of moves.filter(m=>m.direction==="pull")){
       const {old,next}=pair;handled.add(old.path);handled.add(next.path);this.check();
-      if(report.deferred.length||report.errors.length){report.deferred.push(old.path,next.path);continue;}
+      if(report.deferred.length||report.errors.length){defer(report,old,"rename",report.deferred[0]);defer(report,next,"rename",old.path);continue;}
       try{
-        if(!this.source.move){report.deferred.push(old.path,next.path);continue;}
+        if(!this.source.move){defer(report,old,"rename",next.path);defer(report,next,"rename",old.path);continue;}
         const data=await remote.getBlob(next.remote!,head.salt);await this.storage.put(next.remote!.hash,data);
         this.check();
         if(await this.source.move(old.local!,next.remote!,data)){
           acknowledge(old.path);acknowledge(next.path,next.remote);this.mark(old.path);this.mark(next.path);report.pulled+=2;await persistBase();
-        }else report.deferred.push(old.path,next.path);
+        }else {defer(report,old,"rename",next.path);defer(report,next,"rename",old.path);}
       }catch(e){if(e instanceof RemoteThrottle){await persistBase();throw e;}report.errors.push(old.path+" → "+next.path+": "+String(e));}
       this.progress("Receiving changes",report.pulled+report.deferred.length+report.errors.length,pulls.length);
     }
@@ -399,10 +453,17 @@ export class SyncEngine {
       const profile=pluginKey(c.path);
       if(profile?.kind==="metadata"){
         const settings="profiles/"+profile.id+"/settings.json";
-        if(report.deferred.includes(settings)||report.errors.some(e=>e.startsWith(settings+":"))||report.conflicts.some(x=>x.path===settings)){report.deferred.push(c.path);continue;}
+        if(report.deferred.includes(settings)||report.errors.some(e=>e.startsWith(settings+":"))||report.conflicts.some(x=>x.path===settings)){defer(report,c,"profile",settings);continue;}
       }
-      if(moves.some(m=>m.direction==="pull")&&(report.deferred.length||report.errors.length)){report.deferred.push(c.path);continue;}
-      if(c.path===INDEX_KEY&&(report.deferred.some(x=>x.startsWith("vault/"))||report.errors.some(x=>x.startsWith("vault/"))||report.conflicts.some(x=>x.path!==INDEX_KEY&&x.path.startsWith("vault/")))){report.deferred.push(c.path);continue;}
+      // A failed rename can make updates to existing backlinks unsafe, but
+      // must not prevent downloading unrelated, genuinely new files.
+      if(c.path!==INDEX_KEY&&c.local&&moves.some(m=>m.direction==="pull")&&(report.deferred.length||report.errors.length)){defer(report,c,"rename",report.deferred[0]);continue;}
+      if(c.path===INDEX_KEY){
+        const blocker=report.deferredDetails?.find(d=>d.path.startsWith("vault/")&&d.structural)?.path
+          ??report.errors.find(x=>x.startsWith("vault/"))
+          ??report.conflicts.find(x=>x.path!==INDEX_KEY&&x.path.startsWith("vault/")&&structuralChange(x))?.path;
+        if(blocker){defer(report,c,"index",blocker);continue;}
+      }
       this.check();
       try{
         const merged=mergedNotes.get(c.path);
@@ -410,10 +471,12 @@ export class SyncEngine {
         if(c.remote&&data&&!merged)await this.storage.put(c.remote.hash,data);
         this.check();
         const mergeIndex=c.path===INDEX_KEY&&resolution?.path!==INDEX_KEY;
-        const indexBase=mergeIndex?(mergeIndexBase??(c.local?await this.storage.get(c.local):undefined)):undefined;
+        // A native rename can create the first local index during this pull.
+        // Merge that generated metadata against the empty captured index.
+        const indexBase=mergeIndex?(mergeIndexBase??(c.local?await this.storage.get(c.local):textBytes(JSON.stringify(emptyIndex())))):undefined;
         if(await this.source.apply({path:c.path,expected:c.local,target:merged?.entry??c.remote,data,mergeIndex,indexBase,collaborate:collaborative(c.path),refreshOpen:true})){
           acknowledge(c.path,c.remote);this.mark(c.path);report.pulled++;if(merged)report.merged++;if(mergeIndex||merged)report.followup=true;if(report.pulled%16===0)await persistBase();
-        }else report.deferred.push(c.path);
+        }else defer(report,c,"open-or-changed");
       }catch(e){if(e instanceof RemoteThrottle){await persistBase();throw e;}report.errors.push(c.path+": "+String(e));}
       this.progress("Receiving changes",report.pulled+report.deferred.length+report.errors.length,pulls.length);
     }

@@ -94,7 +94,15 @@ export class ObsidianSyncSource implements Source{
   }
   private open(path:string){
     let found=false;
-    this.app.workspace.iterateAllLeaves(leaf=>{const state=leaf.getViewState()?.state;if(state?.file===path&&!passiveViews.has(leaf.view.getViewType()))found=true;});
+    this.app.workspace.iterateAllLeaves(leaf=>{
+      // An unloaded tab or a missing-file placeholder cannot own editable
+      // bytes. In particular, restoring a mobile layout must not fence a
+      // file that has not been downloaded yet.
+      if(leaf.isDeferred||passiveViews.has(leaf.view.getViewType())||leaf.getViewState()?.state?.file!==path)return;
+      if(leaf.view instanceof MarkdownView&&leaf.view.file?.path!==path)return;
+      if(!this.app.vault.getFileByPath(path))return;
+      found=true;
+    });
     return found;
   }
   private async ensureFolder(path:string,config:boolean){

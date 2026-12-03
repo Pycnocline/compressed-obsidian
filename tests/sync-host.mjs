@@ -23,7 +23,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true){
   const vault=join(root,name,"vault"),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -151,6 +151,64 @@ try{
     assert(!await b.ev('!!app.vault.getFileByPath("Legacy.md")'));
     assert(await b.ev('app.metadataCache.getFirstLinkpathDest("Renamed","Reference.md")?.path==="Renamed.md"'));
     assertClean(await sync(b));assertClean(await sync(a));
+  });
+  await step("Synchronization issues remain actionable on mobile and unrelated managed notes download",async()=>{
+    const old="Issue-protected.md",next="Issue-renamed.md",fresh="Issue-independent.md";
+    for(const [host,username] of [[a,"desktop"],[b,"phone"]]){
+      await settings(host,{url,username,syncBackend:"selfhost",collaborationMode:"off",autoSync:false,liveSync:false,mergeNotes:false});
+      await host.ev(controller+".setCredentials("+JSON.stringify(username+"-fixture")+","+JSON.stringify(phrase)+")");
+    }
+    const create=(host,path,body)=>host.ev(expression("await app.vault.create("+JSON.stringify(path)+","+JSON.stringify(body)+")"));
+    await create(a,old,"protected original\n");
+    assertClean(await sync(a));assertClean(await sync(b));
+    // Model a persisted interrupted session, not a fabricated conflict.
+    await b.ev(expression("const c="+controller+";await c.loadPaused();await c.engine.protectNote("+JSON.stringify("vault/"+old)+");c.paused.set("+JSON.stringify(old)+","+JSON.stringify(old)+");await c.persistPaused()"));
+    await a.ev(expression("await app.fileManager.renameFile(app.vault.getFileByPath("+JSON.stringify(old)+"),"+JSON.stringify(next)+")"));
+    const managed=await a.ev(expression("const s="+store+";await s.ready;const f=await s.createNote('Issue-independent managed', 'all', 'independent body\\n');await s.flush();return f.path"));
+    assertClean(await sync(a));
+    const deferred=await sync(b);
+    assert(deferred.deferred.includes("vault/"+old)&&deferred.deferred.includes("vault/"+next),JSON.stringify(deferred));
+    assert.equal(deferred.deferredDetails.find(d=>d.path==="vault/"+old)?.reason,"collaboration");
+    assert.equal(deferred.deferredDetails.find(d=>d.path==="vault/"+next)?.related,"vault/"+old);
+    assert(await b.ev("!!app.vault.getFileByPath("+JSON.stringify(managed)+")"),"independent managed note is present even while a rename is protected");
+    assert((await disk(b,managed)).includes("independent body"));
+    const page="document.querySelector('.compressed-sync-settings[data-section=issues]')";
+    await b.ev("app.commands.executeCommandById('compressed-obsidian:sync-issues')");
+    await wait(()=>b.ev("!!"+page),"dedicated mobile issues settings page");
+    await wait(()=>b.ev(page+".textContent.includes('Pending changes')&&"+page+".textContent.includes('collaboration')&&"+page+".textContent.includes('Issue-protected.md')"),"specific protected reason and path");
+    const click=(title,root=page)=>b.ev("(()=>{const e=[...("+root+").querySelectorAll('button')].find(e=>e.textContent==="+JSON.stringify(title)+");if(!e||e.disabled)return false;e.click();return true})()");
+    assert(await click("Release protection"));
+    await wait(()=>b.ev("!![...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))"),"release confirmation");
+    assert(await click("Confirm","[...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))"));
+    await wait(()=>b.ev("!!app.vault.getFileByPath("+JSON.stringify(next)+")&&!app.vault.getFileByPath("+JSON.stringify(old)+")&&!"+controller+".busy"),"release and rename applied",30000);
+    const postRelease=await b.ev(controller+".report");console.log("Post release",JSON.stringify(postRelease));assert.equal(postRelease.deferred.length,0,JSON.stringify(postRelease));
+    await wait(()=>b.ev(page+".textContent.includes('No unresolved synchronization issues')"),"issues list cleared");
+    // Create a true overlapping ordinary-sync conflict and resolve it via
+    // the visible version-review and keep-remote controls.
+    await modify(a,next,"remote conflicting replacement\n");await modify(b,next,"local conflicting replacement\n");
+    assertClean(await sync(a));
+    const conflict=await sync(b);assert(conflict.conflicts.some(c=>c.path==="vault/"+next),JSON.stringify(conflict));
+    await wait(()=>b.ev(page+".textContent.includes('Conflicts (1)')"),"real conflict appears on the issues page");
+    assert(await click("View versions"));
+    await wait(()=>b.ev("!!document.querySelector('.compressed-conflict-preview')&&document.querySelector('.compressed-conflict-preview').textContent.includes('remote conflicting replacement')&&document.querySelector('.compressed-conflict-preview').textContent.includes('local conflicting replacement')"),"both real file versions shown");
+    assert(await click("Keep remote"));
+    await wait(()=>b.ev("!![...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))"),"resolution confirmation");
+    assert(await click("Confirm","[...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))"));
+    await wait(async()=> (await disk(b,next))==="remote conflicting replacement\n"&&await b.ev("!"+controller+".busy&&"+controller+".report.conflicts.length===0"),"keep remote action completes",30000);
+    assert(await b.ev(expression("return (await "+controller+".list()).some(s=>s.reason==='before-sync')")),"safety backup retained");
+    // Restore a missing protected file from remote without publishing a deletion.
+    await create(a,fresh,"recover missing file\n");assertClean(await sync(a));assertClean(await sync(b));
+    await b.ev(expression("const c="+controller+";await c.engine.protectNote("+JSON.stringify("vault/"+fresh)+");c.paused.set("+JSON.stringify(fresh)+","+JSON.stringify(fresh)+");await c.persistPaused();await app.vault.trash(app.vault.getFileByPath("+JSON.stringify(fresh)+"),false)"));
+    const missing=await sync(b);assert(missing.deferred.includes("vault/"+fresh));
+    await wait(()=>b.ev(page+".textContent.includes('Recover missing file')"),"missing file recovery button");
+    assert(await click("Recover missing file"));
+    await wait(()=>b.ev("!![...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))"),"missing file confirmation");
+    assert(await click("Confirm","[...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))"));
+    await wait(async()=>await b.ev("!!app.vault.getFileByPath("+JSON.stringify(fresh)+")&&!"+controller+".busy")&&(await disk(b,fresh))==="recover missing file\n","verified missing file recovered",30000);
+    assert.equal(await disk(a,fresh),await disk(b,fresh));
+    assert((await b.ev(expression("return (await (await "+controller+".remote()).head()).entries.some(e=>e.path==="+JSON.stringify("vault/"+fresh)+")"))),"remote file not deleted");
+    await b.ev("app.setting.close()");
+    for(const host of [a,b])await settings(host,{mergeNotes:true});
   });
   await step("Unapproved plugin profile is inert; approved installation and config reload use native host methods",async()=>{
     const createFixture=expression("const dir=app.vault.configDir+'/plugins/"+fixture+"',a=app.vault.adapter;await a.mkdir(dir);await a.write(dir+'/manifest.json',"+JSON.stringify(JSON.stringify(manifest))+");await a.write(dir+'/main.js',"+JSON.stringify(fixtureCode)+");await a.write(dir+'/data.json','{\"value\":1}');await app.plugins.loadManifest(dir);await app.plugins.enablePluginAndSave("+JSON.stringify(fixture)+");await app.plugins.saveConfig()");

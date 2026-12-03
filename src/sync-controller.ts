@@ -9,7 +9,7 @@ import {cloudTransport,cloudFolder,initializeCloud,recoverCloudGc,type CloudKind
 import {webdavMaintenance} from "./sync-webdav";
 import {s3Transport,s3Maintenance} from "./sync-s3";
 import {pluginKey} from "./sync-plugin-model";
-import {archiveUrl,normalizeRemoteUrl,limitBytes,sha256,textBytes,validKey,readSyncConfig,backendCapabilities,type SyncConfig,type Change} from "./sync-model";
+import {INDEX_KEY,archiveUrl,normalizeRemoteUrl,limitBytes,sha256,textBytes,validKey,readSyncConfig,backendCapabilities,type SyncConfig,type Change} from "./sync-model";
 import type {WorkspaceStore} from "./workspace-store";
 import {tr} from "./settings";
 import {CollaborationSession,realtimeUrl} from "./collaboration-session";
@@ -82,10 +82,10 @@ export class SyncController extends Component{
   error="";
   lastRemoteCheck=0;
   lastCompletedSync=0;
-  constructor(private app:App,initial:SyncConfig,workspace:()=>WorkspaceStore|undefined,private editor:(view:MarkdownView)=>NoteEditor|undefined,private collaborationChanged:()=>void=()=>{}){
+  constructor(private app:App,initial:SyncConfig,private workspaceStore:()=>WorkspaceStore|undefined,private editor:(view:MarkdownView)=>NoteEditor|undefined,private collaborationChanged:()=>void=()=>{}){
     super();this.config=readSyncConfig(initial);
     const check=()=>{if(this.disposed||this.cancelled)throw Error("Job cancelled");};
-    this.source=new ObsidianSyncSource(app,workspace,check,()=>({ids:this.config.profilePlugins,data:this.config.profileData}),
+    this.source=new ObsidianSyncSource(app,this.workspaceStore,check,()=>({ids:this.config.profilePlugins,data:this.config.profileData}),
       (view,previous,next)=>!this.isCollaborating(view.file?.path??"")&&!!this.editor(view)?.applySyncedEdit(previous,next),()=>limitBytes(this.config.maxFileMiB));
     // No file reads, hashing, directory creation, network or checkpoint load
     // in construction or onload. The feature is opt-in and lazy.
@@ -192,10 +192,39 @@ export class SyncController extends Component{
   }
   async releaseProtectedNote(path:string){
     await this.loadPaused();
-    if(this.collaboration.has(path))throw Error("Leave collaboration before releasing a protected note");
+    if(this.collaboration.has(path)||this.joining.has(path))throw Error(tr("Leave collaboration before releasing a protected note","请先退出该笔记的协作房间"));
     if(!this.paused.has(path))return;
-    await this.job(tr("Protecting note before release","释放保护前备份笔记"),()=>this.engine.protectNote("vault/"+path));
-    this.paused.delete(path);await this.persistPaused();this.engine.mark("vault/"+path);this.queueChange();
+    // Keep the CRDT cache. An interrupted marker must not make a missing
+    // file permanently inaccessible, nor accidentally publish its deletion.
+    this.suspended.add(path);
+    await this.job(tr("Protecting note before release","释放保护前备份笔记"),async()=>{
+      const key="vault/"+path;
+      if(this.app.vault.getFileByPath(path)){
+        await this.engine.protectNote(key);
+      }else{
+        const remote=await this.remote(),head=await remote.head(),entry=head.entries.find(e=>e.path===key);
+        if(!entry)throw Error(tr("The protected file is missing locally and remotely. Restore a backup or recover the room before releasing protection.","本地和远端均没有该受保护文件。请先恢复备份或协作房间，避免丢失尚未确认的修改。"));
+        const data=await remote.getBlob(entry,head.salt);
+        if(!await this.source.apply({path:key,target:entry,data}))throw Error(tr("The file appeared or changed during recovery. Retry after reviewing it.","恢复期间文件已出现或发生变化，请检查后重试。"));
+        await this.engine.protectNote(key);
+      }
+      this.paused.delete(path);await this.persistPaused();this.engine.mark(key);this.queueChange();
+    });
+  }
+  protectedNoteState(path:string){return {protected:this.paused.has(path),active:this.collaboration.has(path),exists:!!this.app.vault.getFileByPath(path)};}
+  hasOpenSyncNote(path:string){return this.app.workspace.getLeavesOfType("markdown").some(l=>l.getViewState()?.state?.file===path);}
+  async closeSyncNote(path:string){
+    if(this.collaboration.has(path))await this.toggleCollaboration(path);
+    for(const leaf of this.app.workspace.getLeavesOfType("markdown")){
+      if(leaf.getViewState()?.state?.file!==path)continue;
+      if(leaf.view instanceof MarkdownView&&leaf.view.getMode()==="source")await leaf.view.save();
+      leaf.detach();
+    }
+  }
+  syncIssueTitle(key:string){
+    if(key===INDEX_KEY)return tr("Workspace index","工作台索引");
+    const path=key.startsWith("vault/")?key.slice(6):key,store=this.workspaceStore?.();
+    return store?.resourceAt(path)?.title??path;
   }
   onload(){
     const vault=this.app.vault;
@@ -578,7 +607,7 @@ export class SyncController extends Component{
       if(report.followup&&!report.deferred.length&&!report.errors.length&&!report.conflicts.length){
         const next=await run(undefined,false,true);
         report.pushed+=next.pushed;report.pulled+=next.pulled;report.merged+=next.merged;
-        report.conflicts=next.conflicts;report.deferred=next.deferred;report.errors=next.errors;report.followup=next.followup;
+        report.conflicts=next.conflicts;report.deferred=next.deferred;report.deferredDetails=next.deferredDetails;report.errors=next.errors;report.followup=next.followup;
       }
       if((["selfhost","onedrive","gdrive","s3","webdav"].includes(config.syncBackend)||config.syncBackend==="p2p"&&config.p2pRole==="host")&&config.remoteHistoryKeep>0&&!report.conflicts.length&&!report.deferred.length&&!report.errors.length&&Date.now()-this.lastGcAttempt>=86400000){
         this.lastGcAttempt=Date.now();

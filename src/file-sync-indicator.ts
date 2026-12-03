@@ -7,7 +7,7 @@ type Drawer={containerEl?:HTMLElement;headerEl?:HTMLElement;addHeaderButton?:(ic
  * replace or disable native Sync, and never mix CRDT presence with file sync. */
 export class FileSyncIndicator extends Component{
   private button?:HTMLElement;private drawer?:Drawer;private unsubscribe?:()=>void;private queued=false;private disposed=false;private previous="";
-  constructor(private app:App,private sync:SyncController,private openSettings:()=>Promise<void>){super();}
+  constructor(private app:App,private sync:SyncController,private openSettings:()=>Promise<void>,private openIssues:()=>Promise<void>){super();}
   onload(){
     this.unsubscribe=this.sync.subscribe(this.schedule);
     this.registerEvent(this.app.workspace.on("layout-change",this.schedule));
@@ -54,8 +54,10 @@ export class FileSyncIndicator extends Component{
     if(detail)menu.addItem(i=>i.setTitle(detail).setIsLabel(true));
     const config=this.sync.settings;
     if(config.url)menu.addItem(i=>i.setTitle(tr("Synchronize now","立即同步")).setIcon("refresh-cw").setDisabled(this.sync.busy).onClick(async()=>{
-      try{const r=await this.sync.sync();new Notice(tr("Synchronization completed: ","同步完成：")+r.pushed+"/"+r.pulled+tr(" uploaded/received"," 上传/接收"));}catch(error){new Notice(String(error),8000);}
+      try{const r=await this.sync.sync();new Notice(tr("Synchronization completed: ","同步完成：")+r.pushed+"/"+r.pulled+tr(" uploaded/received"," 上传/接收"));if(r.conflicts.length||r.deferred.length||r.errors.length)await this.openIssues();}catch(error){new Notice(String(error),8000);}
     }));
+    const report=this.sync.report,count=(report?.deferred.length??0)+(report?.conflicts.length??0)+(report?.errors.length??0);
+    menu.addItem(i=>i.setTitle(tr("Synchronization issues","同步问题处理")+(count?" ("+count+")":"")).setIcon("list-checks").onClick(()=>this.openIssues()));
     menu.addItem(i=>i.setTitle(tr("Synchronization settings","同步设置")).setIcon("settings").onClick(()=>this.openSettings()));
     const rect=this.button.getBoundingClientRect();menu.showAtPosition({x:rect.left,y:rect.bottom},this.button.ownerDocument);
   };
