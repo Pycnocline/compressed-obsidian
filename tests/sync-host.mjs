@@ -635,14 +635,34 @@ try{
       for(const [name,bytes] of fixtures)await writeFile(join(host.vault,name),bytes);
       await wait(()=>host.ev("!!app.vault.getFileByPath('Workbook.xlsx')&&!!app.vault.getFileByPath('Long.json')"),"office files indexed");
       const select=(selector)=>"document.querySelector("+JSON.stringify(base+" "+selector)+")";
+      const toggle="document.querySelector('.workspace-leaf.mod-active .view-header .view-actions .cdv-toolbar-toggle')";
+      const toolbar=select(".cdv-toolbar");
+      const collapsed=()=>host.ev("!!"+toggle+"&&"+toggle+".getAttribute('aria-expanded')==='false'&&"+toolbar+".hidden&&"+toolbar+".getBoundingClientRect().height===0");
+      const expanded=()=>host.ev("!!"+toggle+"&&"+toggle+".getAttribute('aria-expanded')==='true'&&!"+toolbar+".hidden&&"+toolbar+".getBoundingClientRect().height>0");
+      const toggleByPointer=async()=>{
+        const measure=()=>host.ev("(()=>{const e="+toggle+",r=e.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2,target=document.elementFromPoint(x,y);return {x,y,hit:e.contains(target),width:r.width,height:r.height,target:target?.outerHTML.slice(0,400)};})()");
+        const position=await wait(async()=>{const p=await measure();return p.hit&&p.width>0&&p.height>0?p:false;},"visible right header toggle",12000).catch(async error=>{console.log("Header toggle hit diagnostic",await measure());throw error;});
+        const {x,y}=position;
+        if(mobile){
+          await host.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
+          await host.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+        }else{
+          await host.send("Input.dispatchMouseEvent",{type:"mousePressed",x,y,button:"left",clickCount:1});
+          await host.send("Input.dispatchMouseEvent",{type:"mouseReleased",x,y,button:"left",clickCount:1});
+        }
+      };
       const open=async name=>{
         // Exercise the actual extension dispatch, not setViewState with
         // a hard-coded custom view type.
         await host.ev(expression("const f=app.vault.getFileByPath("+JSON.stringify(name)+"),leaf=app.workspace.getLeaf(false);await leaf.openFile(f);app.workspace.setActiveLeaf(leaf,{focus:false})"));
         await wait(()=>host.ev("app.workspace.getActiveFile()?.path==="+JSON.stringify(name)+"&&!!"+select(".cdv-surface")+"&&!"+select("button[aria-label=Edit]")+"?.disabled"),"open "+name);
         assert(await host.ev("app.workspace.activeLeaf.getViewState().type==='compressed-document'"),"native registered extension");
+        await wait(collapsed,"new document toolbar collapsed without consuming vertical space");
       };
-      const press=label=>host.ev(select("button[aria-label="+JSON.stringify(label)+"]")+".click()");
+      const press=async label=>{
+        if(await collapsed()){await toggleByPointer();await wait(expanded,"document toolbar opened by native header action");}
+        await host.ev(select("button[aria-label="+JSON.stringify(label)+"]")+".click()");
+      };
       const save=async()=>{
         await press("Save");
         await wait(()=>host.ev(select("button[aria-label=Save]")+"?.disabled===true&&"+select("button[aria-label=Edit]")+"?.disabled===false&&!"+select(".cdv-status.cdv-error")),"document save completed");
@@ -654,6 +674,20 @@ try{
       };
       await open("Document.docx");
       await wait(()=>host.ev("!!"+select(".cdv-frame")),"Word layout preview");
+      assert(await host.ev(select(".cdv-surface")+".dataset.officeEngine==='basic'&&!"+select(".cdv-office-state")),"no permanent preview notice");
+      const height=await host.ev(select(".cdv-body")+".getBoundingClientRect().height");
+      await toggleByPointer();await wait(expanded,"Word toolbar expands");
+      assert(await host.ev(select(".cdv-body")+".getBoundingClientRect().height")<height,"expanded toolbar takes its own row");
+      await toggleByPointer();await wait(collapsed,"Word toolbar collapses");
+      assert.equal(await host.ev(select(".cdv-body")+".getBoundingClientRect().height"),height,"collapsed toolbar returns space");
+      assert(await host.ev(toggle+".getAttribute('aria-controls')==="+toolbar+".id"),"native toggle links to its own toolbar");
+      // Hiding the native header in a theme must not make editing inaccessible.
+      await host.ev("app.workspace.activeLeaf.view.containerEl.querySelector('.view-header').style.display='none'");
+      await wait(expanded,"hidden header leaves actions accessible");
+      await host.ev("app.workspace.activeLeaf.view.containerEl.querySelector('.view-header').style.removeProperty('display')");
+      await wait(collapsed,"restored header respects collapsed preference");
+      console.log("PASS compact document toolbar and header toggle",mobile?"phone":"desktop");
+
       await host.ev("(()=>{window.__externalCalls=[];window.__originalExternal=app.openWithDefaultApp;app.openWithDefaultApp=(path,force)=>{window.__externalCalls.push({path,force});};})()");
       await press("Open in external app");
       await wait(()=>host.ev("window.__externalCalls.length===1"),"native external open called");
@@ -663,8 +697,14 @@ try{
       await wait(()=>host.ev("!!"+select(".cdv-word-paragraph[contenteditable]")),"native Word editor");
       await enter(".cdv-word-paragraph[contenteditable]","Styled revised");
       await wait(()=>host.ev("!"+select("button[aria-label=Save]")+".disabled"),"Word modified");
+      await toggleByPointer();await wait(collapsed,"collapse while editing unsaved document");
+      assert(await host.ev(toggle+".classList.contains('cdv-toolbar-dirty')"),"unsaved changes visible on collapsed header");
+      assert(await host.ev("!!"+select(".cdv-word-paragraph[contenteditable]")),"collapsing preserves edit mode");
       await press("Open in external app");
       assert.equal(await host.ev("window.__externalCalls.length"),1,"unsaved edit cannot open stale original");
+      // The native warning overlaps the top-right action until dismissed.
+      await wait(()=>host.ev("[...document.querySelectorAll('.notice')].some(e=>e.textContent.includes('Save or discard document changes'))"),"unsaved warning");
+      await host.ev("[...document.querySelectorAll('.notice')].find(e=>e.textContent.includes('Save or discard document changes'))?.click()");
       await host.ev("app.openWithDefaultApp=window.__originalExternal;delete window.__originalExternal;delete window.__externalCalls");
 
       await enter(".cdv-word-table .cdv-word-paragraph[contenteditable]","New table value");
@@ -1310,10 +1350,13 @@ try{
       const open=async(name,scope=ids.scope)=>{
         await host.ev(expression("const l=app.workspace.getLeaf(false);await l.setViewState({type:'compressed-document',state:{file:"+JSON.stringify(dir+"/"+name)+",virtualScope:"+JSON.stringify(scope)+"},active:true});app.workspace.setActiveLeaf(l,{focus:false})"));
       };
-      const geometry=()=>host.ev(`(()=>{const h=${q(".view-header")},t=${q(".cdv-toolbar")},c=${q(".cdv-pdf-controls")},s=${q(".cdv-pdf-scroll")};if(!h||!t||!c||!s)return null;const r=e=>e.getBoundingClientRect();return {header:r(h).bottom,toolbarTop:r(t).top,toolbarBottom:r(t).bottom,controlTop:r(c).top,controlBottom:r(c).bottom,scrollTop:r(s).top,scrollHeight:r(s).height,scrollWidth:s.scrollWidth,clientWidth:s.clientWidth};})()`);
-      const verifyGeometry=async()=>{const m=await geometry();assert(m&&m.toolbarTop>=m.header-1&&m.controlTop>=m.toolbarBottom-1&&m.scrollTop>=m.controlBottom-1&&m.scrollHeight>50,JSON.stringify(m));};
+      const geometry=()=>host.ev(`(()=>{const h=${q(".view-header")},t=${q(".cdv-toolbar")},c=${q(".cdv-pdf-controls")},s=${q(".cdv-pdf-scroll")};if(!h||!t||!c||!s)return null;const r=e=>e.getBoundingClientRect();return {header:r(h).bottom,collapsed:t.hidden,toolbarHeight:r(t).height,toolbarTop:r(t).top,toolbarBottom:r(t).bottom,controlTop:r(c).top,controlBottom:r(c).bottom,scrollTop:r(s).top,scrollHeight:r(s).height,scrollWidth:s.scrollWidth,clientWidth:s.clientWidth};})()`);
+      const verifyGeometry=async()=>{const m=await geometry();assert(m&&(m.collapsed?m.toolbarHeight===0&&m.controlTop>=m.header-1:m.toolbarTop>=m.header-1&&m.controlTop>=m.toolbarBottom-1)&&m.scrollTop>=m.controlBottom-1&&m.scrollHeight>50,JSON.stringify(m));};
       const waitPage=async(n,text)=>wait(()=>host.ev("(()=>{const p="+q(".cdv-pdf-page[data-page='"+n+"']")+";return p&&!!p.querySelector('canvas')&&p.querySelector('.cdv-pdf-text-layer')?.textContent.includes("+JSON.stringify(text)+")})()"),"rendered page "+n,45000);
-      const press=label=>host.ev(q("button[aria-label="+JSON.stringify(label)+"]")+".click()");
+      const press=async label=>{
+        const target=q("button[aria-label="+JSON.stringify(label)+"]");
+        await host.ev("(()=>{const b="+target+";if(b.closest('.cdv-toolbar')?.hidden)"+q(".cdv-toolbar-toggle")+".click();b.click()})()");
+      };
       const jump=async(n)=>host.ev(expression("const e="+q(".cdv-pdf-controls input")+";e.value="+JSON.stringify(String(n))+";e.dispatchEvent(new Event('change',{bubbles:true}))"));
       await open("Continuous.pdf");
       await waitPage(1,"Continuous PDF page 1");
@@ -1346,7 +1389,7 @@ try{
         }
         await open("Layout.docx");
         await waitPage(1,"Portrait preview marker");
-        await wait(()=>host.ev(q(".cdv-office-state")+"?.textContent.includes("+JSON.stringify(mode==="auto"?"Local rendering":"Configured service")+")"),"actual office engine");
+        await wait(()=>host.ev(q(".cdv-surface")+".dataset.officeEngine==="+JSON.stringify(mode==="auto"?"local":"server")+"&&!"+q(".cdv-office-state")),"actual office engine without permanent status row");
         assert.equal(await host.ev(active+".reader?.document?.numPages"),2,"word section pagination");
         await verifyGeometry();
         assert(await host.ev(q(".cdv-pdf-page[data-page='1'] .cdv-pdf-text-layer")+".textContent.includes('Merged table marker')"));
@@ -1373,7 +1416,7 @@ try{
           await writeFile(join(host.vault,dir,name),officeFiles.get(name));
           await wait(()=>host.ev("!!app.vault.getFileByPath("+JSON.stringify(path)+")"),name+" indexed");
           await open(name);
-          try{await waitPage(1,first);}catch(e){console.log("Office page diagnostic",name,await host.ev("({state:"+q(".cdv-office-state")+"?.textContent,body:"+q(".cdv-body")+"?.textContent.slice(0,1000),pages:"+active+".reader?.document?.numPages})"));throw e;}
+          try{await waitPage(1,first);}catch(e){console.log("Office page diagnostic",name,await host.ev("({state:"+q(".cdv-surface")+"?.dataset.officeEngine,body:"+q(".cdv-body")+"?.textContent.slice(0,1000),pages:"+active+".reader?.document?.numPages})"));throw e;}
           await verifyGeometry();
           assert.equal(await host.ev(active+".reader?.document?.numPages"),2);
           await jump(2);await waitPage(2,second);

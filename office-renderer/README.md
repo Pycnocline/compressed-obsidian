@@ -21,5 +21,5 @@
 
 - DOCX、XLSX、PPTX、RTF，以及 DOC、XLS、PPT、ODT、ODS、ODP 使用 LibreOffice 实际排版，生成的 PDF 在插件的连续阅读器中预览。电子表格按打印区域及页面设置预览。
 - DOCX、XLSX、PPTX 另有现有的快捷编辑器，保存后在原格式中更新受支持的内容；旧版 Office 和 ODF 只读预览。完整排版修改请打开外部 Office 应用。
-- 未安装/未配置排版引擎时，受支持的 Office 格式仍提供明确标记的轻量近似预览。LibreOffice 与 Microsoft Office 并非完全相同，缺失字体、特殊对象及复杂格式会影响还原。
+- 未安装/未配置排版引擎时，受支持的 Office 格式仍提供轻量近似预览（设置中说明其局限，阅读界面不显示常驻提示）。LibreOffice 与 Microsoft Office 并非完全相同，缺失字体、特殊对象及复杂格式会影响还原。
 - PDF 无需该服务；优先利用 Obsidian 自带 PDF.js 和可用的本地字节范围读取。较旧宿主不能分段读取时，可能采用普通 URL 读取或原生 PDF 查看器。插件的编辑限制为 100 MiB；可流式读取的 PDF 预览不受此编辑限制。

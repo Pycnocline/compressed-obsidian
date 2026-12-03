@@ -1829,8 +1829,9 @@ try {
       const path="Document tests/Example."+fmt;
       await ev(`(async()=>{const leaf=app.workspace.getLeaf(false);await leaf.setViewState({type:"compressed-document",active:true,state:{file:${JSON.stringify(path)}}});app.workspace.setActiveLeaf(leaf,{focus:false});})()`);
       await waitFor(()=>ev('!!document.querySelector(".workspace-leaf.mod-active .cdv-surface")&&!document.querySelector(".workspace-leaf.mod-active .cdv-toolbar button[aria-label=Edit]")?.disabled'),"document view "+fmt);
+      await waitFor(()=>ev('document.querySelector(".workspace-leaf.mod-active .cdv-toolbar")?.hidden&&document.querySelector(".workspace-leaf.mod-active .cdv-toolbar-toggle")?.getAttribute("aria-expanded")==="false"'),"collapsed document toolbar "+fmt);
     };
-    const press=label=>ev(`[...document.querySelectorAll(".workspace-leaf.mod-active .cdv-host button")].find(b=>b.getAttribute("aria-label")===${JSON.stringify(label)}).click()`);
+    const press=label=>ev(`(()=>{const b=[...document.querySelectorAll(".workspace-leaf.mod-active .cdv-host button")].find(b=>b.getAttribute("aria-label")===${JSON.stringify(label)});if(b.closest(".cdv-toolbar")?.hidden)document.querySelector(".workspace-leaf.mod-active .cdv-toolbar-toggle").click();b.click()})()`);
     const edit=async(fmt,selector,replacement)=>{
       await openDoc(fmt);
       if(["docx","html","rtf","epub"].includes(fmt))await waitFor(()=>ev('!!document.querySelector(".workspace-leaf.mod-active .cdv-frame")'),"rendered preview "+fmt);
@@ -1868,7 +1869,7 @@ try {
     await waitFor(()=>ev('document.querySelector(".workspace-leaf.mod-active .cdv-toolbar button[aria-label=Save]")?.disabled===true&&document.querySelector(".workspace-leaf.mod-active .cdv-toolbar button[aria-label=Edit]")?.disabled===false'),"PDF saved");
     const {PDFDocument}=await import("pdf-lib");const doc=await PDFDocument.load(await readFile(join(fixturesDir,"Example.pdf")));assert.equal(doc.getPages()[0].getRotation().angle,90);
     await updateSettings({documentViewsEnabled:false});
-    await waitFor(()=>ev('!app.workspace.getLeavesOfType("compressed-document").length'),"native handling restored");
+    await waitFor(()=>ev('!app.workspace.getLeavesOfType("compressed-document").length&&!document.querySelector(".cdv-toolbar-toggle")'),"native handling restored without orphaned header actions");
     await updateSettings({documentViewsEnabled:true});
   });
   await step("Native sync settings, file restore, and exact workspace index recovery",async()=>{

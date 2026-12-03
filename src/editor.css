@@ -764,6 +764,9 @@
 /* Integrated attachment document view: one work surface, responsive toolbar. */
 .cdv-host{display:flex!important;flex-direction:column;flex:1 1 0;min-width:0;min-height:0;overflow:hidden!important;padding:var(--cdv-header-inset,0px) 0 0!important;box-sizing:border-box;background:var(--background-primary)}
 .cdv-toolbar{position:relative;display:flex;align-items:center;gap:3px;flex:0 0 auto;min-width:0;padding:6px 10px;border-bottom:1px solid var(--background-modifier-border);overflow-x:auto;scrollbar-width:none}
+.cdv-host>.cdv-toolbar[hidden]{display:none!important}
+.cdv-toolbar-toggle{flex-shrink:0;position:relative}
+.cdv-toolbar-toggle.cdv-toolbar-dirty::after{content:"";position:absolute;inset-block-start:3px;inset-inline-end:3px;width:6px;height:6px;border-radius:50%;background:var(--interactive-accent)}
 .cdv-spacer{flex:1;min-width:0}
 .cdv-host button.cdv-button{appearance:none;flex:0 0 auto;box-sizing:border-box;margin:0;transform:none;box-shadow:none;border:0;border-radius:var(--clickable-icon-radius,var(--radius-s));min-width:0;min-height:32px;height:auto;display:inline-flex;align-items:center;gap:5px;padding:7px 9px;background:transparent;color:var(--text-muted);white-space:nowrap;font-size:var(--font-ui-small)}
 .cdv-host button.cdv-button:hover,.cdv-host button.cdv-button.is-active{background:var(--background-modifier-hover);color:var(--text-normal)}

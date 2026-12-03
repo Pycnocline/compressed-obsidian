@@ -143,6 +143,9 @@ export class DocumentViews extends Component {
 }
 class DocumentView extends FileView {
   private body!:HTMLElement;private toolbar!:HTMLElement;private status!:HTMLElement;
+  private readonly toolbarToggle:HTMLElement;
+  private readonly toolbarId="cdv-toolbar-"+crypto.randomUUID();
+  private toolbarExpanded=false;
   private bytes?:ArrayBuffer;private originalHash="";private mode:"preview"|"edit"="preview";private generation=0;
   private dirty=false;private busy=false;private editing?:()=>Promise<ArrayBuffer>;private reader?:ContinuousPdfReader;private layoutObserver?:ResizeObserver;
   private urls:string[]=[];private entry="";private sourceChanges=new Map<string,string>();
@@ -150,7 +153,32 @@ class DocumentView extends FileView {
   getState(){return {...super.getState(),virtualScope:this.virtualScope};}
   async setState(state:Record<string,unknown>,result:import("obsidian").ViewStateResult){this.virtualScope=typeof state.virtualScope==="string"?state.virtualScope:workspaceStore(this.app)?.scope;await super.setState(state,result);workspaceStore(this.app)?.notifyResourceOpen();}
   private gridState={sheet:0,row:0,column:0};private slideState={slide:0};
-  constructor(leaf:WorkspaceLeaf,private manager:DocumentViews){super(leaf);this.allowNoFile=false;}
+  constructor(leaf:WorkspaceLeaf,private manager:DocumentViews){
+    super(leaf);this.allowNoFile=false;
+    // Use the native view action slot rather than taking over the title bar.
+    this.toolbarToggle=this.addAction("chevron-down",tr("Expand document toolbar","展开文档工具栏"),()=>{
+      if(!this.toolbar?.isConnected)return;
+      this.toolbarExpanded=!this.toolbarExpanded;this.syncToolbarVisibility();
+    });
+    this.toolbarToggle.addClass("cdv-toolbar-toggle");
+    this.toolbarToggle.setAttribute("aria-controls",this.toolbarId);
+    this.toolbarToggle.setAttribute("aria-expanded","false");
+  }
+  private syncToolbarVisibility(){
+    if(!this.toolbar?.isConnected)return;
+    // If the native header is hidden (appearance setting or theme), keep
+    // actions accessible instead of hiding the only way to enter edit mode.
+    const rect=this.toolbarToggle.getBoundingClientRect();
+    const toggleVisible=rect.width>0&&rect.height>0&&getComputedStyle(this.toolbarToggle).visibility!=="hidden";
+    const expanded=this.toolbarExpanded||!toggleVisible;
+    this.toolbar.hidden=!expanded;
+    this.toolbarToggle.setAttribute("aria-expanded",String(expanded));
+    this.toolbarToggle.setAttribute("aria-label",expanded?tr("Collapse document toolbar","收起文档工具栏"):tr("Expand document toolbar","展开文档工具栏"));
+    this.toolbarToggle.toggleClass("is-active",expanded);
+    this.toolbarToggle.toggleClass("cdv-toolbar-dirty",this.dirty);
+    const icon=expanded?"chevron-up":"chevron-down";
+    if(this.toolbarToggle.dataset.icon!==icon){setIcon(this.toolbarToggle,icon);this.toolbarToggle.dataset.icon=icon;}
+  }
   getViewType(){return DOCUMENT_VIEW;}
   getDisplayText(){return this.file?workspaceStore(this.app)?.titleFor(this.file)||this.file.name:tr("Document","文档");}
   getIcon(){return "file-text";}
@@ -158,10 +186,15 @@ class DocumentView extends FileView {
   async onLoadFile(file:TFile){
     this.clearPreview();this.layoutObserver?.disconnect();
     this.contentEl.empty();this.contentEl.addClass("cdv-host");this.mode="preview";this.dirty=false;this.editing=undefined;this.bytes=undefined;this.originalHash="";this.entry="";this.gridState={sheet:0,row:0,column:0};this.slideState={slide:0};this.sourceChanges.clear();
+    this.toolbarExpanded=false;
+    this.toolbar=this.contentEl.createDiv({cls:"cdv-toolbar",attr:{id:this.toolbarId,role:"toolbar","aria-label":tr("Document actions","文档操作")}});
+    this.status=this.contentEl.createDiv({cls:"cdv-status"});this.body=this.contentEl.createDiv({cls:"cdv-body"});
     const header=this.containerEl.querySelector<HTMLElement>(".view-header");
-    const layout=()=>{if(!header)return;const a=this.contentEl.getBoundingClientRect(),b=header.getBoundingClientRect();this.contentEl.style.setProperty("--cdv-header-inset",Math.max(0,b.height>0?b.bottom-a.top:0)+"px");};
-    this.layoutObserver=new ResizeObserver(layout);this.layoutObserver.observe(this.contentEl);if(header)this.layoutObserver.observe(header);layout();
-    this.toolbar=this.contentEl.createDiv({cls:"cdv-toolbar"});this.status=this.contentEl.createDiv({cls:"cdv-status"});this.body=this.contentEl.createDiv({cls:"cdv-body"});
+    const layout=()=>{
+      if(header){const a=this.contentEl.getBoundingClientRect(),b=header.getBoundingClientRect();this.contentEl.style.setProperty("--cdv-header-inset",Math.max(0,b.height>0?b.bottom-a.top:0)+"px");}
+      this.syncToolbarVisibility();
+    };
+    this.layoutObserver=new ResizeObserver(layout);this.layoutObserver.observe(this.contentEl);if(header)this.layoutObserver.observe(header);this.layoutObserver.observe(this.toolbarToggle);layout();
     const generation=++this.generation;
     try{
       // A PDF preview opens directly through Obsidian's resource URL, without
@@ -204,6 +237,7 @@ class DocumentView extends FileView {
     const reset=button(this.toolbar,tr("Discard","放弃修改"),()=>void this.discard(),"undo-2");reset.disabled=this.busy||!this.dirty;
     const external=button(this.toolbar,externalOpenLabel(),()=>void this.openExternal(),"arrow-up-right");external.disabled=this.busy||!this.file;
     if(pdf)button(this.toolbar,tr("Native PDF","原生 PDF"),()=>void this.returnToNative(),"external-link");
+    this.syncToolbarVisibility();
   }
   private async openExternal(){
     if(!this.file||this.busy)return;
@@ -268,11 +302,11 @@ class DocumentView extends FileView {
     const loading=host.createDiv({cls:"cdv-office-state",text:tr("Preparing Office preview…","正在准备 Office 预览…")});
     const pdf=await this.manager.office.render(bytes,ext,this.dirty?await contentHash(bytes):this.originalHash);
     if(generation!==this.generation)return true;
-    if(!pdf){
-      loading.textContent=tr("Basic preview: pagination and formatting may differ. Configure LibreOffice rendering in Editor settings for accurate page layout.","轻量预览：分页与格式可能不同。可在编辑器设置中配置 LibreOffice 排版引擎以获得高保真预览。");
-      return false;
-    }
-    loading.textContent=pdf.engine==="local"?tr("LibreOffice · Local rendering","LibreOffice · 本机排版"):tr("LibreOffice · Configured service","LibreOffice · 已配置服务");
+    // Engine selection is explained in settings. Only transient loading and
+    // actionable errors belong in the document, not permanent status rows.
+    loading.remove();
+    host.dataset.officeEngine=pdf?.engine??"basic";
+    if(!pdf)return false;
     const reader=this.reader=new ContinuousPdfReader(host);
     // PDF.js transfers the byte array to its worker. Never transfer the
     // cached conversion buffer or the original editable Office document.
