@@ -753,8 +753,10 @@ try{
   await step("Early local edits merge into a delayed room while the phone keeps typing",async()=>{
     const file="Delayed room.md",name=JSON.stringify(file),base="## Shared heading\n\nAlpha phone paragraph.\n\nBeta desktop paragraph.\n\n| One | Two |\n| --- | --- |\n| three | four |\n";
     const rich='document.querySelector(".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content")',session=controller+".collaborationFor("+name+")";
-    for(const [host,display] of [[a,"Desktop draft test"],[b,"Phone draft test"]]){
-      await settings(host,{collaborationMode:"off",autoSync:false,liveSync:false,collaborationName:display,showCollaborationStatus:true});
+    for(const [host,display,username] of [[a,"Desktop draft test","desktop"],[b,"Phone draft test","phone"]]){
+      // Earlier replica failover cases deliberately clear the service URL.
+      await settings(host,{syncBackend:"selfhost",url,username,allowHttp:true,collaborationMode:"off",autoSync:false,liveSync:false,collaborationName:display,showCollaborationStatus:true});
+      await host.ev(controller+".setCredentials("+JSON.stringify(username+"-fixture")+","+JSON.stringify(phrase)+")");
       await host.ev(expression("await app.vault.create("+name+","+JSON.stringify(base)+")"));
     }
     const open=host=>host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+name+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});document.activeElement?.blur()"));
