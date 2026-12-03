@@ -23,7 +23,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true,vaultName="vault"){
   const vault=join(root,name,vaultName),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -629,6 +629,7 @@ try{
     await settings(c,{remoteHistoryKeep:1});assert.equal((await c.ev(controller+".garbageCollect()")).retained,1);
   });
   await step("Local Office preview, editing and original-format saving on desktop and phone",async()=>{
+    for(const host of [a,b])await host.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,officePreviewMode:'basic'})"));
     const fixtures=await officeFixtures(),base=".workspace-leaf.mod-active .cdv-host";
     for(const [host,mobile] of [[a,false],[b,true]]){
       for(const [name,bytes] of fixtures)await writeFile(join(host.vault,name),bytes);
@@ -1257,6 +1258,130 @@ try{
         await host.ev("document.getElementById('cw-theme-fixture')?.remove();document.body.classList.toggle('theme-dark',"+(initial.theme==="dark")+");document.body.classList.toggle('theme-light',"+(initial.theme==="light")+");");
       }
       await close(host,note);
+    }
+  });
+  await step("Continuous document reader and virtual document paths on desktop and phone",async()=>{
+    const {PDFDocument,StandardFonts,PDFName}=await import("pdf-lib");
+    const {Document:Word,Paragraph,TextRun,Table,TableRow,TableCell,Header,Footer,PageOrientation,SectionType,Packer}=await import("docx");
+    const doc=await PDFDocument.create(),font=await doc.embedFont(StandardFonts.Helvetica);
+    const large=process.env.CW_LARGE_PDF==="1",pages=120,padding=large?1024*1024:256*1024;
+    for(let i=1;i<=pages;i++){
+      const page=doc.addPage(i%10===0?[842,595]:[595,842]);
+      page.drawText("Continuous PDF page "+i,{x:50,y:page.getHeight()-75,size:22,font});
+      // Valid opaque streams exercise byte-range loading without using
+      // hundreds of megabytes of decoded image memory in the test generator.
+      const stream=doc.context.register(doc.context.stream(new Uint8Array(padding)));
+      page.node.set(PDFName.of("CWFixtureData"),stream);
+    }
+    const pdf=Buffer.from(await doc.save({useObjectStreams:false}));
+    assert(pdf.length>(large?100:5)*1024*1024);
+    const word=await Packer.toBuffer(new Word({sections:[
+      {properties:{page:{size:{width:11906,height:16838},margin:{top:1000,bottom:1000,left:1000,right:1000}}},headers:{default:new Header({children:[new Paragraph("Header fidelity marker")]})},footers:{default:new Footer({children:[new Paragraph("Footer fidelity marker")]})},children:[new Paragraph({children:[new TextRun({text:"Portrait preview marker",bold:true,size:32})]}),new Table({rows:[new TableRow({children:[new TableCell({columnSpan:2,children:[new Paragraph("Merged table marker")]})]})]}),new Paragraph("Original edit marker")]},
+      {properties:{type:SectionType.NEXT_PAGE,page:{size:{width:11906,height:16838,orientation:PageOrientation.LANDSCAPE}}},children:[new Paragraph("Landscape preview marker")]}
+    ]}));
+    const serverUrl=process.env.CW_OFFICE_SERVER;
+    const serverAuth=process.env.CW_OFFICE_AUTH;
+    const officeFiles=await officeFixtures();
+    // Give the spreadsheet explicit print-friendly column widths: an Office
+    // layout engine correctly clips overflowing text next to a populated cell.
+    const printWorkbook=await JSZip.loadAsync(officeFiles.get("Workbook.xlsx"));
+    for(const sheet of ["xl/worksheets/sheet7.xml","xl/worksheets/sheet2.xml"]){
+      const xml=await printWorkbook.file(sheet).async("string");
+      printWorkbook.file(sheet,xml.replace("<sheetData>",'<cols><col min="1" max="3" width="20" customWidth="1"/></cols><sheetData>'));
+    }
+    officeFiles.set("Workbook.xlsx",await printWorkbook.generateAsync({type:"nodebuffer"}));
+    const localOffice=process.env.CW_LOCAL_OFFICE==="1";
+    for(const [host,mobile] of [[a,false],[b,true]]){
+      await settings(host,{collaborationMode:"off"});
+      const base=".workspace-leaf.mod-active",q=s=>"document.querySelector("+JSON.stringify(base+" "+s)+")";
+      const active="app.workspace.activeLeaf.view";
+      const update=patch=>host.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,..."+JSON.stringify(patch)+"})"));
+      await update({documentViewsEnabled:true,officePreviewMode:"basic"});
+      await host.ev(expression("const l=app.workspace.getLeaf(false);await l.setViewState({type:'empty',state:{},active:true});app.workspace.setActiveLeaf(l,{focus:false})"));
+      await wait(()=>host.ev("!!"+q(".cwd-dashboard")),"new tab dashboard");
+      await wait(()=>host.ev("(()=>{const h="+q(".view-header")+",d="+q(".cwd-dashboard")+",t="+q(".cwd-header h2")+";return h&&d&&t&&t.getBoundingClientRect().height>0&&d.getBoundingClientRect().top>=h.getBoundingClientRect().bottom-1&&t.getBoundingClientRect().top>=h.getBoundingClientRect().bottom;})()"),"dashboard title below native header");
+      const dir="Private physical storage";
+      await mkdir(join(host.vault,dir),{recursive:true});
+      await writeFile(join(host.vault,dir,"Continuous.pdf"),pdf);
+      await writeFile(join(host.vault,dir,"Layout.docx"),word);
+      const paths=[dir+"/Continuous.pdf",dir+"/Layout.docx"];
+      await wait(()=>host.ev(paths.map(p=>"!!app.vault.getFileByPath("+JSON.stringify(p)+")").join("&&")),"document fixtures indexed");
+      const ids=await host.ev(expression("const s="+store+";await s.ready;const c=s.createCollection('Project for documents','folder'),d=s.createCollection('Virtual subfolder','folder',c.id),other=s.createCollection('Other virtual location','folder');const ids="+JSON.stringify(paths)+".map(p=>s.resourceFor(app.vault.getFileByPath(p)).id);s.addMembers(d.id,ids);s.addMembers(other.id,ids);await s.flush();return {scope:'collection:'+d.id,other:'collection:'+other.id};"));
+      const open=async(name,scope=ids.scope)=>{
+        await host.ev(expression("const l=app.workspace.getLeaf(false);await l.setViewState({type:'compressed-document',state:{file:"+JSON.stringify(dir+"/"+name)+",virtualScope:"+JSON.stringify(scope)+"},active:true});app.workspace.setActiveLeaf(l,{focus:false})"));
+      };
+      const geometry=()=>host.ev(`(()=>{const h=${q(".view-header")},t=${q(".cdv-toolbar")},c=${q(".cdv-pdf-controls")},s=${q(".cdv-pdf-scroll")};if(!h||!t||!c||!s)return null;const r=e=>e.getBoundingClientRect();return {header:r(h).bottom,toolbarTop:r(t).top,toolbarBottom:r(t).bottom,controlTop:r(c).top,controlBottom:r(c).bottom,scrollTop:r(s).top,scrollHeight:r(s).height,scrollWidth:s.scrollWidth,clientWidth:s.clientWidth};})()`);
+      const verifyGeometry=async()=>{const m=await geometry();assert(m&&m.toolbarTop>=m.header-1&&m.controlTop>=m.toolbarBottom-1&&m.scrollTop>=m.controlBottom-1&&m.scrollHeight>50,JSON.stringify(m));};
+      const waitPage=async(n,text)=>wait(()=>host.ev("(()=>{const p="+q(".cdv-pdf-page[data-page='"+n+"']")+";return p&&!!p.querySelector('canvas')&&p.querySelector('.cdv-pdf-text-layer')?.textContent.includes("+JSON.stringify(text)+")})()"),"rendered page "+n,45000);
+      const press=label=>host.ev(q("button[aria-label="+JSON.stringify(label)+"]")+".click()");
+      const jump=async(n)=>host.ev(expression("const e="+q(".cdv-pdf-controls input")+";e.value="+JSON.stringify(String(n))+";e.dispatchEvent(new Event('change',{bubbles:true}))"));
+      await open("Continuous.pdf");
+      await waitPage(1,"Continuous PDF page 1");
+      await wait(()=>host.ev(q(".cw-virtual-path")+"?.textContent==='Project for documents / Virtual subfolder /'"),"virtual breadcrumb");
+      assert.equal(await host.ev("getComputedStyle("+q(".view-header-title-parent")+").display"),"none");
+      const initial=await host.ev("({pages:"+active+".reader?.document?.numPages,bytes:"+active+".bytes?.byteLength||0,range:"+active+".reader?.rangeRead||0,requests:"+active+".reader?.rangeRequests||0,canvases:"+q(".cdv-pdf-pages")+".querySelectorAll('canvas').length})");
+      console.log("PDF initial range metrics",mobile?"phone":"desktop",{size:pdf.length,...initial});
+      assert.equal(initial.pages,pages);assert.equal(initial.bytes,0,"preview must not read/hash entire file");
+      assert(initial.range>0&&initial.range<pdf.length/2&&initial.requests>=2,"uses verified native byte ranges");
+      assert(initial.canvases<=5);
+      if(large)assert(await host.ev(q("button[aria-label=Edit]")+".disabled"),"large PDF is previewable but not editable");
+      await verifyGeometry();
+      const rect=await host.ev("(()=>{const r="+q(".cdv-pdf-scroll")+".getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()");
+      await host.send("Input.dispatchMouseEvent",{type:"mouseWheel",...rect,deltaX:0,deltaY:950});
+      await wait(()=>host.ev(q(".cdv-pdf-scroll")+".scrollTop>200"),"wheel scroll across document");
+      await jump(90);await waitPage(90,"Continuous PDF page 90");
+      const later=await host.ev("({range:"+active+".reader?.rangeRead,canvases:"+q(".cdv-pdf-pages")+".querySelectorAll('canvas').length,old:!!"+q(".cdv-pdf-page[data-page='1'] canvas")+"})");
+      console.log("PDF distant range metrics",mobile?"phone":"desktop",later);
+      assert(later.canvases<=5&&!later.old&&later.range<pdf.length/2);
+      await press("Zoom in");await waitPage(90,"Continuous PDF page 90");await press("Fit width");await waitPage(90,"Continuous PDF page 90");
+      await open("Continuous.pdf",ids.other);await wait(()=>host.ev(q(".cw-virtual-path")+"?.textContent==='Other virtual location /'"),"same resource opened in other virtual folder");
+      await close(host,dir+"/Continuous.pdf");
+      if(serverUrl||localOffice&&!mobile){
+        const mode=localOffice&&!mobile?"auto":"server";
+        await update({officePreviewMode:mode,officePreviewServer:serverUrl||""});
+        if(mode==="server"&&serverAuth){
+          const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(serverUrl.replace(/\/+$/,"")+"/"));
+          const key="cw-office-auth-"+Buffer.from(digest).toString("hex").slice(0,32);
+          await host.ev(expression("app.secretStorage.setSecret("+JSON.stringify(key)+","+JSON.stringify(serverAuth)+")"));
+        }
+        await open("Layout.docx");
+        await waitPage(1,"Portrait preview marker");
+        await wait(()=>host.ev(q(".cdv-office-state")+"?.textContent.includes("+JSON.stringify(mode==="auto"?"Local rendering":"Configured service")+")"),"actual office engine");
+        assert.equal(await host.ev(active+".reader?.document?.numPages"),2,"word section pagination");
+        await verifyGeometry();
+        assert(await host.ev(q(".cdv-pdf-page[data-page='1'] .cdv-pdf-text-layer")+".textContent.includes('Merged table marker')"));
+        const p1=await host.ev(q(".cdv-pdf-page[data-page='1']")+".getBoundingClientRect().height/"+q(".cdv-pdf-page[data-page='1']")+".getBoundingClientRect().width");
+        await jump(2);await waitPage(2,"Landscape preview marker");
+        const p2=await host.ev(q(".cdv-pdf-page[data-page='2']")+".getBoundingClientRect().height/"+q(".cdv-pdf-page[data-page='2']")+".getBoundingClientRect().width");
+        assert(p1>1.3&&p2<.8,"preserve mixed page orientation: "+p1+" / "+p2);
+        await press("Edit");
+        const field=q(".cdv-word-paragraph[contenteditable]");
+        await wait(()=>host.ev("!!"+field),"word quick editor");
+        await host.ev(expression("const e=[...("+active+".contentEl).querySelectorAll('.cdv-word-paragraph[contenteditable]')].find(x=>x.textContent.includes('Original edit marker'));if(!e)throw Error('missing edit marker');e.scrollIntoView({block:'center'});e.focus();const r=document.createRange();r.selectNodeContents(e);getSelection().removeAllRanges();getSelection().addRange(r);"));
+        await host.send("Input.insertText",{text:"Revised layout marker"});
+        await wait(()=>host.ev("!"+q("button[aria-label=Save]")+".disabled"),"word modified");
+        await press("Save");
+        await wait(()=>host.ev(q("button[aria-label=Save]")+"?.disabled&&!"+q("button[aria-label=Preview]")+"?.disabled"),"word saved");
+        const result=await JSZip.loadAsync(await readFile(join(host.vault,dir,"Layout.docx"))),original=await JSZip.loadAsync(word);
+        assert((await result.file("word/document.xml").async("string")).includes("Revised layout marker"));
+        for(const name of Object.keys(original.files).filter(n=>!original.files[n].dir&&n!=="word/document.xml"))assert.deepEqual(await result.file(name).async("nodebuffer"),await original.file(name).async("nodebuffer"),"untouched part "+name);
+        await press("Preview");await waitPage(1,"Revised layout marker");await jump(2);await waitPage(2,"Landscape preview marker");
+        assert.equal(await host.ev(active+".reader?.document?.numPages"),2);
+        console.log("PASS actual LibreOffice pagination, orientation, table, original-format edit and re-render",mobile?"phone":mode);
+        for(const [name,first,second] of [["Workbook.xlsx","Original string","Second worksheet"],["Slides.pptx","First slide","Second slide"]]){
+          const path=dir+"/"+name;
+          await writeFile(join(host.vault,dir,name),officeFiles.get(name));
+          await wait(()=>host.ev("!!app.vault.getFileByPath("+JSON.stringify(path)+")"),name+" indexed");
+          await open(name);
+          try{await waitPage(1,first);}catch(e){console.log("Office page diagnostic",name,await host.ev("({state:"+q(".cdv-office-state")+"?.textContent,body:"+q(".cdv-body")+"?.textContent.slice(0,1000),pages:"+active+".reader?.document?.numPages})"));throw e;}
+          await verifyGeometry();
+          assert.equal(await host.ev(active+".reader?.document?.numPages"),2);
+          await jump(2);await waitPage(2,second);
+          await close(host,path);
+        }
+        console.log("PASS actual LibreOffice spreadsheet and presentation pages",mobile?"phone":mode);
+      }
+      await close(host,dir+"/Layout.docx");await update({officePreviewMode:"basic",officePreviewServer:""});
     }
   });
   console.log("PASS "+count+" real-host synchronization checks (desktop and emulated phone).");

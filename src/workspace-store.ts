@@ -1,4 +1,4 @@
-import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView } from "obsidian";
+import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView, type WorkspaceLeaf } from "obsidian";
 import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultProject, readProject, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type QueryRule, type ProjectDetails, type ProjectTask, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
 import {dayKey} from "./dashboard-model";
 import { parseShortcut } from "./link/shortcut";
@@ -6,6 +6,10 @@ import { defaults, tr, type EditorSettings } from "./settings";
 
 const stores = new WeakMap<App, WorkspaceStore>();
 export const workspaceStore = (app:App) => stores.get(app);
+const openingScopes=new WeakMap<WorkspaceLeaf,{file:TFile;scope:string}>();
+export function rememberResourceOpen(leaf:WorkspaceLeaf,file:TFile,scope:string){openingScopes.set(leaf,{file,scope});}
+export function resourceOpenScope(leaf:WorkspaceLeaf,file:TFile){const entry=openingScopes.get(leaf);return entry?.file===file?entry.scope:undefined;}
+
 const unique = (ids:string[]) => [...new Set(ids)];
 export const RESOURCE_DRAG_TYPE="application/x-compressed-resource";
 export const TAG_DRAG_TYPE="application/x-compressed-tag";
@@ -82,6 +86,7 @@ export class WorkspaceStore extends Component {
   get storageBlocked(){return this.blocked;}
   get scope(){return this.activeScope;}
   setScope(scope:string){this.activeScope=scope;this.changed();}
+  notifyResourceOpen(){this.changed();}
   subscribe=(fn:()=>void)=>{this.listeners.add(fn);return()=>this.listeners.delete(fn);};
   getSnapshot=()=>this.generation;
   private changed(){

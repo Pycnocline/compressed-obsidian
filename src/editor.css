@@ -762,10 +762,10 @@
 
 
 /* Integrated attachment document view: one work surface, responsive toolbar. */
-.cdv-host{display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:0!important;background:var(--background-primary)}
-.cdv-toolbar{display:flex;align-items:center;gap:3px;flex:none;padding:6px 10px;border-bottom:1px solid var(--background-modifier-border);overflow-x:auto;scrollbar-width:none}
+.cdv-host{display:flex!important;flex-direction:column;flex:1 1 0;min-width:0;min-height:0;overflow:hidden!important;padding:var(--cdv-header-inset,0px) 0 0!important;box-sizing:border-box;background:var(--background-primary)}
+.cdv-toolbar{position:relative;display:flex;align-items:center;gap:3px;flex:0 0 auto;min-width:0;padding:6px 10px;border-bottom:1px solid var(--background-modifier-border);overflow-x:auto;scrollbar-width:none}
 .cdv-spacer{flex:1;min-width:0}
-.cdv-host button.cdv-button{appearance:none;box-shadow:none;border:0;border-radius:var(--clickable-icon-radius,var(--radius-s));min-width:0;min-height:32px;height:auto;display:inline-flex;align-items:center;gap:5px;padding:7px 9px;background:transparent;color:var(--text-muted);white-space:nowrap;font-size:var(--font-ui-small)}
+.cdv-host button.cdv-button{appearance:none;flex:0 0 auto;box-sizing:border-box;margin:0;transform:none;box-shadow:none;border:0;border-radius:var(--clickable-icon-radius,var(--radius-s));min-width:0;min-height:32px;height:auto;display:inline-flex;align-items:center;gap:5px;padding:7px 9px;background:transparent;color:var(--text-muted);white-space:nowrap;font-size:var(--font-ui-small)}
 .cdv-host button.cdv-button:hover,.cdv-host button.cdv-button.is-active{background:var(--background-modifier-hover);color:var(--text-normal)}
 .cdv-host button.cdv-button:disabled{opacity:.45}
 .cdv-host button.cdv-button svg{width:16px;height:16px;display:block}
@@ -779,7 +779,7 @@
  * shrunken flex item; otherwise the bottom safe-area padding is bypassed. */
 .cdv-surface:has(> .cdv-text,> .cdv-word-page,> .cdv-entry > .cdv-text),
 .cdv-entry:has(> .cdv-text){flex:1 0 auto;min-height:min-content}
-.cdv-frame{width:100%;flex:1;min-height:420px;border:1px solid var(--background-modifier-border);border-radius:7px;background:white}
+.cdv-frame{width:100%;flex:1 1 0;min-height:0;border:1px solid var(--background-modifier-border);border-radius:7px;background:white}
 .cdv-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;font-size:var(--font-text-size);margin:0}
 .cdv-source{flex:1;width:100%;min-height:260px;resize:vertical;line-height:1.6;font-size:var(--font-text-size);font-family:var(--font-monospace);padding:10px;border-radius:7px;box-shadow:none}
 .cdv-help{color:var(--text-muted);font-size:var(--font-ui-small);line-height:1.5;margin:0 0 8px}
@@ -792,13 +792,13 @@
 .cdv-page-row>span{flex:1;min-width:50px}
 .cdv-form-field{display:flex;align-items:center;gap:10px;padding:8px 0}
 .cdv-form-field input[type=text]{flex:1;min-width:0}
-.cdv-surface .pdf-embed{min-height:500px;height:calc(100vh - 155px)}
+
 .cdv-confirm{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .is-phone .cdv-body{padding:10px}
 .is-phone .cdv-toolbar{padding:5px 7px}
 .is-phone .cdv-host button.cdv-button{min-height:36px;padding:7px;font-size:var(--font-ui-smaller)}
 .is-phone .cdv-page-row button.cdv-button>span:last-child{display:none}
-.is-phone .cdv-frame{min-height:420px}
+.is-phone .cdv-frame{min-height:0}
 
 /* Logical title editing uses an ordinary input in the original title slot,
    not the host's physical-path rename handler. */
@@ -1046,3 +1046,34 @@ body .compressed-toolbar-slot .compressed-toolbar button {
   max-width: 100%;
   min-width: 0;
 }
+
+/* A document has exactly one vertical scroll surface. The application
+ * header and toolbars are outside it, including on floating-header phones. */
+.cdv-body:has(.cdv-pdf-reader),.cdv-body:has(>.cdv-surface>.cdv-frame){overflow:hidden;padding-inline:0;padding-top:0}
+.cdv-surface:has(>.cdv-pdf-reader){gap:0;min-width:0;overflow:hidden;}
+.cdv-pdf-reader{flex:1 1 0;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden;}
+.cdv-pdf-controls{flex:none;display:flex;align-items:center;gap:5px;overflow-x:auto;scrollbar-width:none;padding:4px 8px;border-bottom:1px solid var(--background-modifier-border);background:var(--background-primary);}
+.cdv-pdf-controls input{flex:0 0 58px;width:58px;min-width:0;text-align:center;}
+.cdv-pdf-total{flex:none;color:var(--text-muted);white-space:nowrap;}
+.cdv-pdf-scroll{flex:1 1 0;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;background:var(--background-secondary);outline:0;position:relative;}
+.cdv-pdf-pages{position:relative;display:flex;flex-direction:column;align-items:center;width:max-content;min-width:100%;gap:12px;padding:12px;box-sizing:border-box;}
+.cdv-pdf-page{flex:none;position:relative;overflow:hidden;background:#fff;box-shadow:0 1px 5px #0003;isolation:isolate;min-width:0;}
+.cdv-pdf-page canvas{display:block;position:absolute;inset:0;}
+.cdv-pdf-text-layer{position:absolute;inset:0;overflow:hidden;line-height:1;opacity:1;text-size-adjust:none;transform-origin:0 0;z-index:1;}
+.cdv-pdf-text-layer :is(span,br){color:transparent;position:absolute;white-space:pre;cursor:text;transform-origin:0 0;}
+.cdv-pdf-text-layer ::selection{background:#5796e87a;}
+.cdv-pdf-loading,.cdv-page-error{padding:12px;color:var(--text-muted);}
+.cdv-office-state{flex:none;font-size:var(--font-ui-smaller);color:var(--text-muted);padding:5px 10px;}
+.cdv-host .cdv-page-error{color:#a22;}
+
+.cdv-body:has(>.cdv-surface>:is(.cdv-word-scroll,.cdv-grid-scroll,.cdv-slide-scroll)){overflow:hidden;}
+.cdv-surface:has(>.cdv-word-scroll){min-height:0;min-width:0;overflow:hidden;}
+.cdv-word-toolbar{position:static;z-index:auto;overflow-x:auto;flex-wrap:nowrap;}
+.cdv-word-scroll{flex:1 1 0;min-height:0;min-width:0;overflow:auto;padding:6px;background:var(--background-secondary);}
+.cdv-grid-scroll,.cdv-slide-scroll{flex:1 1 0;min-height:0;min-width:0;max-height:none;}
+.cdv-word-toolbar>*{flex:0 0 auto;}
+.cdv-pdf-controls button.cdv-button{min-width:32px;padding:7px;justify-content:center;}
+.cdv-pdf-controls input{flex-basis:48px;width:48px;}
+.cdv-page-error{position:relative;z-index:2;background:#fff;}
+.is-phone .cdv-toolbar .cdv-button:has(>span:first-child svg)>span:last-child{display:none;}
+.is-phone .cdv-toolbar .cdv-button{min-width:36px;justify-content:center;}

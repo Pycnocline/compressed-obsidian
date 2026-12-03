@@ -1,0 +1,25 @@
+# Optional private Office rendering service. Never publish port 3000 directly.
+services:
+  office:
+    image: gotenberg/gotenberg:8@sha256:53073e798c8ef39ea2187e44cb67bab77894ea2509100b94c4fe3b461f7b2996
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:31987:3000"
+    environment:
+      GOTENBERG_API_BASIC_AUTH_USERNAME: ${OFFICE_USERNAME:?set OFFICE_USERNAME}
+      GOTENBERG_API_BASIC_AUTH_PASSWORD: ${OFFICE_PASSWORD:?set OFFICE_PASSWORD}
+    command:
+      - gotenberg
+      - --api-enable-basic-auth
+      - --api-timeout=120s
+      - --api-body-limit=105MB
+      - --libreoffice-auto-start
+      - --libreoffice-max-queue-size=4
+      - --libreoffice-deny-private-ips
+      - --libreoffice-deny-public-ips
+      - --chromium-disable-routes
+      - --api-disable-download-from
+      - --webhook-disable
+      - --pdfengines-disable-routes
+    security_opt:
+      - no-new-privileges:true

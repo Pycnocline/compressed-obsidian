@@ -521,7 +521,7 @@ body .cw-action-page.cw-swiping{transform:translateX(var(--cw-swipe-x,0px));tran
 /* The native EmptyView continues to own navigation and file drop. */
 .empty-state>.cwd-native-hidden{display:none!important;}
 .empty-state:has(>.cwd-dashboard){display:flex;flex-direction:column;justify-content:stretch;align-items:stretch;text-align:start;overflow:hidden;}
-.cwd-dashboard{width:100%;height:100%;min-height:0;overflow:auto;padding:var(--size-4-6,24px);box-sizing:border-box;scrollbar-width:thin;}
+.cwd-dashboard{width:100%;height:auto;flex:1 1 0;min-height:0;min-width:0;margin-top:var(--cwd-header-inset,0px);overflow:auto;padding:var(--size-4-6,24px);box-sizing:border-box;scrollbar-width:thin;}
 .cwd-dashboard .cwd-header,.cwd-dashboard .cwd-grid,.cwd-dashboard>.cwd-reset{max-width:900px;margin-inline:auto;}
 .cwd-header{display:flex;align-items:center;flex-wrap:wrap;gap:var(--size-4-3,12px);margin-bottom:var(--size-4-5,20px);}
 .cwd-header h2{flex:1;min-width:0;margin:0;font-size:var(--h2-size);font-weight:var(--h2-weight);}
@@ -547,3 +547,8 @@ body .cw-action-page.cw-swiping{transform:translateX(var(--cw-swipe-x,0px));tran
 .cwd-dashboard{container-type:inline-size;}
 @container (max-width:300px){.cwd-grid{grid-template-columns:minmax(0,1fr);}}
 .compressed-file-sync-indicator{flex-shrink:0;}
+
+/* Virtual breadcrumbs never change native file identity or link resolution. */
+body .cw-virtual-path-active > .view-header-title-parent{display:none!important;}
+.cw-virtual-path{flex:0 1 auto;min-width:0;max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted);font-size:var(--font-ui-small);}
+.cw-virtual-path:not(:empty){padding-inline-end:4px;}

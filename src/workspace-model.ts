@@ -242,6 +242,23 @@ export function collectionResources(c:CollectionRecord,resources:Resource[]):Res
   const ids=new Set(c.members);
   return resources.filter(r=>ids.has(r.id)||((c.kind==="query"||hasQuery(c.query))&&matchesRule(r,c.query)));
 }
+/** Resolve a virtual location without making a physical directory part of it.
+ * Prefer the opening collection; multiple memberships have no unique parent. */
+export function virtualCollectionPath(resource:Resource,collections:CollectionRecord[],preferred?:string,parents:Resource[]=[]):string[]{
+  const live=collections.filter(c=>!c.deleted&&!c.archived),byId=new Map(live.map(c=>[c.id,c]));
+  const chain=(id:string)=>{
+    const result:CollectionRecord[]=[],seen=new Set<string>();let c=byId.get(id);
+    while(c&&!seen.has(c.id)){seen.add(c.id);result.unshift(c);c=c.parent?byId.get(c.parent):undefined;}
+    return result;
+  };
+  const eligible=(r:Resource)=>live.filter(c=>collectionResources(c,[r]).length).map(c=>chain(c.id));
+  const direct=eligible(resource);
+  const candidates=[...direct.map(path=>({path,extra:[] as string[]})),...parents.filter(r=>r.kind==="note"&&!r.archived).flatMap(r=>eligible(r).map(path=>({path,extra:[r.title||r.path.split("/").pop()||""]})))];
+  const selected=preferred?candidates.filter(c=>c.path.some(x=>x.id===preferred)):[];
+  const options=selected.length?selected:candidates;
+  options.sort((a,b)=>a.extra.length-b.extra.length||a.path.length-b.path.length||a.path.map(c=>c.id).join("/").localeCompare(b.path.map(c=>c.id).join("/")));
+  const best=options[0];return best?[...best.path.map(c=>c.title),...best.extra]:[];
+}
 export function visibleResources(resources:Resource[],view:ViewConfig):Resource[] {
   const pinned=new Set(view.pinned),order=new Map(view.order.map((id,i)=>[id,i]));
   const direction=view.descending?-1:1;

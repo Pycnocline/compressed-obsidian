@@ -1,8 +1,8 @@
 import { Component, FileView, Notice, type App, type Plugin, type View, type WorkspaceLeaf, type ViewState } from "obsidian";
-import { WorkspaceStore } from "./workspace-store";
+import { WorkspaceStore,collectionId,resourceOpenScope } from "./workspace-store";
 import { ResourceWorkspaceView, WORKSPACE_VIEW } from "./workspace-view";
 import { runWorkspace, reportWorkspaceError } from "./workspace-dialogs";
-import { isManagedNote, managedAssetHash, isMetadata, validTitle } from "./workspace-model";
+import { isManagedNote, managedAssetHash, isMetadata, validTitle, virtualCollectionPath } from "./workspace-model";
 import { tr } from "./settings";
 
 type TitleBinding={element:HTMLElement;view:FileView;file:import("obsidian").TFile|null;originalEditable:string|null;originalRole:string|null;originalTab:string|null;observer:MutationObserver;apply:()=>void;dispose:()=>void};
@@ -16,6 +16,7 @@ export class WorkspaceController extends Component {
   private titles=new Map<HTMLElement,TitleBinding>();
   private displayMethods=new Map<FileView,()=>string>();
   private tabTitles=new Map<HTMLElement,FileView>();
+  private breadcrumbs=new Map<HTMLElement,{element:HTMLElement;file:import("obsidian").TFile;scope?:string}>();
   private observer:MutationObserver|undefined;
   private unsubscribe:()=>void=()=>{};
   private queued=false;
@@ -47,7 +48,7 @@ export class WorkspaceController extends Component {
       const root=document.querySelector(".workspace");
       if(root){
         this.observer=new MutationObserver(changes=>{
-          if(changes.some(change=>[...change.addedNodes].some(node=>node instanceof HTMLElement&&(node.matches(".inline-title,.view-header-title,.workspace-tab-header-inner-title,.view-content")||node.querySelector(".inline-title,.view-header-title,.workspace-tab-header-inner-title")))))this.schedule();
+          if(changes.some(change=>[...change.addedNodes].some(node=>node instanceof HTMLElement&&(node.matches(".inline-title,.view-header-title,.view-header-title-container,.view-header-title-parent,.workspace-tab-header-inner-title,.view-content")||node.querySelector(".inline-title,.view-header-title,.view-header-title-container,.workspace-tab-header-inner-title")))))this.schedule();
         });
         this.observer.observe(root,{subtree:true,childList:true});
       }
@@ -128,10 +129,30 @@ export class WorkspaceController extends Component {
     if(isManagedNote(view.file.path)||managedAssetHash(view.file.path)||title!==view.file.basename&&title!==view.file.name)return title;
   }
   private syncTitles(){
-    const seen=new Set<HTMLElement>(),views=new Set<FileView>(),tabs=new Set<HTMLElement>();
+    const seen=new Set<HTMLElement>(),views=new Set<FileView>(),tabs=new Set<HTMLElement>(),paths=new Set<HTMLElement>();
     this.app.workspace.iterateAllLeaves(leaf=>{
       const view=leaf.view;
       if(!(view instanceof FileView))return;
+      const file=view.file,container=view.containerEl.querySelector<HTMLElement>(".view-header-title-container");
+      if(file&&file.extension!=="md"&&!isMetadata(file.path)&&container){
+        paths.add(container);
+        const state=view.getState(),opening=resourceOpenScope(leaf,file);
+        const selected=typeof state.virtualScope==="string"?state.virtualScope:opening;
+        let entry=this.breadcrumbs.get(container);
+        if(entry&&entry.file!==file){entry.element.remove();this.breadcrumbs.delete(container);entry=undefined;}
+        if(!entry){
+          const scope=collectionId(selected??this.store.scope);
+          const element=container.ownerDocument.createElement("span");element.className="cw-virtual-path";
+          entry={element,file,scope};this.breadcrumbs.set(container,entry);
+        }
+        if(selected!==undefined)entry.scope=collectionId(selected);
+        const resource=this.store.resourceFor(file);
+        const parts=virtualCollectionPath(resource,this.store.listCollections(),entry.scope,this.store.references(resource.id));
+        const label=(parts.length?parts.join(" / "):tr("All resources","全部资源"))+" /";
+        if(entry.element.textContent!==label){entry.element.textContent=label;entry.element.title=label;}
+        if(entry.element.parentElement!==container)container.insertBefore(entry.element,container.querySelector(".view-header-title"));
+        container.classList.add("cw-virtual-path-active");
+      }
       const title=this.desired(view);
       if(!title)return;
       views.add(view);
@@ -150,6 +171,7 @@ export class WorkspaceController extends Component {
       const tab=(leaf as HostLeaf).tabHeaderEl?.querySelector<HTMLElement>(".workspace-tab-header-inner-title");
       if(tab){tabs.add(tab);this.tabTitles.set(tab,view);if(tab.textContent!==title)tab.textContent=title;}
     });
+    for(const [container,entry] of this.breadcrumbs)if(!paths.has(container)){entry.element.remove();container.classList.remove("cw-virtual-path-active");this.breadcrumbs.delete(container);}
     for(const [element,binding] of this.titles)if(!seen.has(element)){binding.dispose();this.titles.delete(element);}
     for(const [view,method] of this.displayMethods)if(!views.has(view)){view.getDisplayText=method;this.displayMethods.delete(view);}
     for(const [el,view] of this.tabTitles)if(!tabs.has(el)){if(el.isConnected)el.textContent=view.file?.basename||view.getDisplayText();this.tabTitles.delete(el);}
@@ -222,6 +244,7 @@ export class WorkspaceController extends Component {
   }
 
   private restoreTitles(){
+    for(const [container,entry] of this.breadcrumbs){entry.element.remove();container.classList.remove("cw-virtual-path-active");}this.breadcrumbs.clear();
     for(const b of this.titles.values())b.dispose();this.titles.clear();
     for(const [view,method] of this.displayMethods)view.getDisplayText=method;this.displayMethods.clear();
     for(const [element,view] of this.tabTitles)if(element.isConnected)element.textContent=view.file?.basename||view.getDisplayText();this.tabTitles.clear();

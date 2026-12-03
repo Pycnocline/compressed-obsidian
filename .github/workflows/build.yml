@@ -66,6 +66,29 @@ jobs:
           curl -fL --connect-timeout 15 --max-time 180 --retry 2 "https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/obsidian-${OBSIDIAN_VERSION}.tar.gz" -o "$RUNNER_TEMP/obsidian.tar.gz"
           tar -xzf "$RUNNER_TEMP/obsidian.tar.gz" -C "$RUNNER_TEMP"
           echo "OBSIDIAN_TEST_EXECUTABLE=$RUNNER_TEMP/obsidian-${OBSIDIAN_VERSION}/obsidian" >> "$GITHUB_ENV"
+      - name: Start isolated Office conversion engine
+        if: matrix.suite == 'test:sync-host'
+        timeout-minutes: 4
+        run: |
+          fixture_password="$(openssl rand -hex 24)"
+          export GOTENBERG_API_BASIC_AUTH_USERNAME=office-test
+          export GOTENBERG_API_BASIC_AUTH_PASSWORD="$fixture_password"
+          docker run -d --name cw-office-ci -p 127.0.0.1:31987:3000 \
+            -e GOTENBERG_API_BASIC_AUTH_USERNAME -e GOTENBERG_API_BASIC_AUTH_PASSWORD \
+            gotenberg/gotenberg:8@sha256:53073e798c8ef39ea2187e44cb67bab77894ea2509100b94c4fe3b461f7b2996 \
+            gotenberg --api-enable-basic-auth --api-timeout=120s --api-body-limit=105MB --libreoffice-auto-start \
+            --chromium-disable-routes --api-disable-download-from --webhook-disable \
+            --libreoffice-deny-private-ips --libreoffice-deny-public-ips
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://127.0.0.1:31987/health; then
+              echo "CW_OFFICE_SERVER=http://127.0.0.1:31987/" >> "$GITHUB_ENV"
+              printf "CW_OFFICE_AUTH=Basic %s\n" "$(printf 'office-test:%s' "$fixture_password" | base64 -w0)" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs cw-office-ci
+          exit 1
       - name: Run selected Obsidian suite
         env:
           TEST_SUITE: ${{ matrix.suite }}
@@ -84,6 +107,10 @@ jobs:
           sleep 1
           kill -0 "$turn_pid"
           PEER_ONLY=1 npm run test:sync-host
+
+      - name: Stop isolated Office conversion engine
+        if: always() && matrix.suite == 'test:sync-host'
+        run: docker rm -f cw-office-ci || true
 
   release:
     if: github.event_name == 'push' && (github.ref_type == 'tag' || startsWith(github.ref, 'refs/heads/release/'))

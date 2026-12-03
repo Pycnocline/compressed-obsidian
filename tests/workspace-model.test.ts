@@ -3,7 +3,7 @@ import { resourceRowHeight } from "../src/workspace-row-height.ts";
 import { orderedIds,replaceOrderSubset,treeOrder } from "../src/manual-order.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ASSET_ROOT, NOTE_ROOT, INDEX_PATH, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, groupKey, legacyId, managedAssetHash, managedId, matchesRule, matchesSearch, hiddenMatch, readAppearance, readProject, survivingCollection, mergeIndex, readIndex, readView, resourceKind, safeName, validPath, visibleResources, wouldCycle, type CollectionRecord, type Resource } from "../src/workspace-model.ts";
+import { ASSET_ROOT, NOTE_ROOT, INDEX_PATH, collectionResources, contentHash, defaultQuery, defaultView, emptyIndex, groupKey, legacyId, managedAssetHash, managedId, matchesRule, matchesSearch, hiddenMatch, readAppearance, readProject, survivingCollection, mergeIndex, readIndex, readView, resourceKind, safeName, validPath, visibleResources, virtualCollectionPath, wouldCycle, type CollectionRecord, type Resource } from "../src/workspace-model.ts";
 
 function resource(id:string,title:string,properties:Record<string,unknown>={},tags:string[]=[]):Resource {
   return {id,title,path:title+".md",kind:"note",extension:"md",created:1,modified:2,size:10,tags,properties,available:true,updated:1};
@@ -201,4 +201,14 @@ test("toolbar partition is exhaustive, never repeats a command and reserves over
       }
     }
   }
+});
+
+test("virtual document location follows opening membership without exposing storage paths",()=>{
+  const file={...resource("doc","Document"),path:"Private/physical/hash.pdf",kind:"pdf" as const,extension:"pdf"};
+  const parent=resource("note","Flight notes");
+  const root=folder("project",{title:"Project"}),sub=folder("sub",{title:"Subfolder",parent:root.id,members:[file.id,parent.id]}),other=folder("other",{title:"Other",members:[file.id]});
+  assert.deepEqual(virtualCollectionPath(file,[root,sub,other],sub.id),["Project","Subfolder"]);
+  assert.deepEqual(virtualCollectionPath(file,[root,sub,other],other.id),["Other"]);
+  assert.deepEqual(virtualCollectionPath(file,[root,{...sub,members:[parent.id]}],sub.id,[parent]),["Project","Subfolder","Flight notes"]);
+  assert.deepEqual(virtualCollectionPath(file,[root,{...sub,deleted:true}],sub.id),[]);
 });

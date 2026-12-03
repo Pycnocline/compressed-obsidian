@@ -32,7 +32,7 @@ export default class CompressedObsidian extends Plugin {
   async onload(): Promise<void> {
     this.editorSettings = this.savedSettings = loadSettings(await this.loadData());
     registerInlinePanels(this);
-    this.documentViews=this.addChild(new DocumentViews(this,this.app,this.editorSettings.documentViewsEnabled));
+    this.documentViews=this.addChild(new DocumentViews(this,this.app,()=>this.editorSettings));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.workspaceController.store.setLayoutSettings(this.editorSettings);
     const noteCreation=this.noteCreation=this.addChild(new NoteCreation(this.app,this.workspaceController.store));

@@ -74,8 +74,8 @@ export class WordDocument{
   }
   async render(host:HTMLElement,onDirty:()=>void,alive:()=>boolean){
     const editable=!this.restricted;
-    host.createDiv({cls:"cdv-help",text:editable?tr("Edit document paragraphs and table cells in place. The original Word package is retained; preview uses the original page layout. Complex fields and embedded objects are preserved.","在文档中直接编辑段落和表格单元格，保存时保留 Word 原文件部件；预览模式使用原文档排版。复杂域及嵌入对象保留原样。"):tr("This Word document has editing protection. It can be viewed but not modified.","此 Word 文档已启用编辑保护，仅允许查看。")});
-    const toolbar=host.createDiv({cls:"cdv-word-toolbar"}),page=host.createDiv({cls:"cdv-word-page"});
+    host.createDiv({cls:"cdv-help",text:editable?tr("Quick edit: modify existing paragraphs and table cells, preserving untouched Word package parts. Use Preview to check the actual pagination with the selected engine. Complex fields and embedded objects are not edited.","快捷编辑：直接修改段落和表格单元格，保留未修改的 Word 原文件部件；使用预览模式检查排版引擎生成的分页。不编辑复杂域及嵌入对象。"):tr("This Word document has editing protection. It can be viewed but not modified.","此 Word 文档已启用编辑保护，仅允许查看。")});
+    const toolbar=host.createDiv({cls:"cdv-word-toolbar"}),scroll=host.createDiv({cls:"cdv-word-scroll"}),page=scroll.createDiv({cls:"cdv-word-page"});
     const section=children(this.body,"sectPr").slice(-1)[0],margin=child(section,"pgMar"),size=child(section,"pgSz");
     const maxWidth=number(nsAttr(size,"w"),12240)/15;
     page.style.maxWidth=Math.max(320,Math.min(1200,maxWidth))+"px";

@@ -1,13 +1,15 @@
-import { App, Component, FileView, MarkdownRenderer, Notice, Plugin, TFile, WorkspaceLeaf, setIcon } from "obsidian";
+import { App, Component, FileView, Notice, Plugin, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import JSZip, { type JSZipObject } from "jszip";
-import { workspaceStore } from "./workspace-store";
-import { tr } from "./settings";
+import { workspaceStore,rememberResourceOpen } from "./workspace-store";
+import { tr,type EditorSettings } from "./settings";
+import { ContinuousPdfReader } from "./pdf-reader";
+import { OFFICE_PREVIEW_FORMATS,OFFICE_PREVIEW_ONLY,OfficePreview } from "./office-preview";
 import { contentHash } from "./workspace-model";
 import { mimeFor } from "./file-delivery";
 import {externalOpenLabel,openExternalFile} from "./external-file";
 
 export const DOCUMENT_VIEW="compressed-document";
-const extensions=["docx","xlsx","pptx","tsv","log","ini","toml","pdf","html","htm","txt","rtf","epub","zip","csv","json","xml","svg","css","js","ts","yaml","yml"];
+const extensions=["docx","xlsx","pptx",...OFFICE_PREVIEW_ONLY,"tsv","log","ini","toml","pdf","html","htm","txt","rtf","epub","zip","csv","json","xml","svg","css","js","ts","yaml","yml"];
 const textExt=/\.(?:txt|md|html?|xhtml|css|js|ts|json|xml|svg|csv|tsv|ya?ml|rtf|log|ini|toml|opf|ncx)$/i;
 const MAX_FILE=100*1024*1024,MAX_ENTRY=24*1024*1024,MAX_ARCHIVE=180*1024*1024;
 const UTF8=new TextEncoder();
@@ -17,11 +19,12 @@ const managers=new WeakMap<App,DocumentViews>();
 export const isDocumentFormat=(file:TFile)=>extensions.includes(file.extension.toLowerCase());
 export function documentViewsEnabled(app:App){return managers.get(app)?.enabled===true;}
 export async function openDocumentResource(app:App,file:TFile,leaf=app.workspace.getLeaf(false)){
+  const scope=workspaceStore(app)?.scope;if(scope)rememberResourceOpen(leaf,file,scope);
   if(documentViewsEnabled(app)&&isDocumentFormat(file)){
-    await leaf.setViewState({type:DOCUMENT_VIEW,active:true,state:{file:file.path}});
+    await leaf.setViewState({type:DOCUMENT_VIEW,active:true,state:{file:file.path,virtualScope:scope}});
     app.workspace.setActiveLeaf(leaf,{focus:false});return;
   }
-  await leaf.openFile(file);
+  await leaf.openFile(file);workspaceStore(app)?.notifyResourceOpen();
 }
 function xml(source:string){
   const doc=new DOMParser().parseFromString(source,"application/xml");
@@ -65,11 +68,11 @@ function textBytes(value:string){return UTF8.encode(value).buffer;}
 const signedZip=(zip:JSZip)=>Object.keys(zip.files).some(name=>/(?:^|\/)(?:_xmlsignatures|signatures\.xml)(?:\/|$)/i.test(name));
 /** Preview untrusted markup in an opaque, scriptless origin, with network
  * access denied. Sanitization happens on detached markup before insertion. */
-async function safeMarkup(markup:string,styles=""){
+async function safeMarkup(markup:string,styles="",office=false){
   const {default:purify}=await import("dompurify");
   const clean=purify.sanitize(markup,{FORBID_TAGS:["script","iframe","object","embed","form","base","link","meta","style"],FORBID_ATTR:["srcset","ping","action","formaction","target"],ALLOW_DATA_ATTR:false,ADD_DATA_URI_TAGS:["img"]});
   const css=styles.replace(/<\/style/gi,"").replace(/@import[^;]*;/gi,"");
-  return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; style-src \'unsafe-inline\'; font-src data: blob:; media-src data: blob:; base-uri \'none\'; form-action \'none\'"><style>html{color:#222;background:#fff}body{font-family:system-ui,sans-serif;line-height:1.65;margin:0;padding:18px;overflow-wrap:anywhere}img,svg{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}td,th{border:1px solid #ddd;padding:5px}pre{white-space:pre-wrap}'+css+'</style></head><body>'+clean+'</body></html>';
+  return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; style-src \'unsafe-inline\'; font-src data: blob:; media-src data: blob:; base-uri \'none\'; form-action \'none\'"><style>'+ (office?'html{background:#e5e7eb;color:#000}body{margin:0;padding:0}':'html{color:#222;background:#fff}body{font-family:system-ui,sans-serif;line-height:1.65;margin:0;padding:18px;overflow-wrap:anywhere}img,svg{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}td,th{border:1px solid #ddd;padding:5px}pre{white-space:pre-wrap}')+css+'</style></head><body>'+clean+'</body></html>';
 }
 async function epubChapters(zip:JSZip){
   const root=xml(await entryText(zip,"META-INF/container.xml")).getElementsByTagNameNS("*","rootfile")[0]?.getAttribute("full-path");
@@ -93,7 +96,7 @@ async function epubMarkup(zip:JSZip,path:string,source:string){
   return safeMarkup(doc.body.innerHTML,css);
 }
 function button(parent:HTMLElement,label:string,action:()=>void,icon?:string){
-  const el=parent.createEl("button",{cls:"cdv-button",attr:{type:"button","aria-label":label}});
+  const el=parent.createEl("button",{cls:"cdv-button",attr:{type:"button","aria-label":label,title:label}});
   if(icon){const span=el.createSpan();setIcon(span,icon);}
   el.createSpan({text:label});el.onclick=action;return el;
 }
@@ -101,10 +104,11 @@ function button(parent:HTMLElement,label:string,action:()=>void,icon?:string){
 export class DocumentViews extends Component {
   enabled:boolean;
   readonly drafts=new Map<string,Draft>();
+  readonly office:OfficePreview;
   private registered:string[]=[];
   private registry?:Registry;
-  constructor(private plugin:Plugin,private app:App,enabled:boolean){
-    super();this.enabled=enabled;
+  constructor(private plugin:Plugin,private app:App,settings:()=>EditorSettings){
+    super();this.enabled=settings().documentViewsEnabled;this.office=new OfficePreview(app,settings);
     managers.set(app,this);
     plugin.registerView(DOCUMENT_VIEW,leaf=>new DocumentView(leaf,this));
     this.registry=(app as App&{viewRegistry?:Registry}).viewRegistry;
@@ -135,13 +139,16 @@ export class DocumentViews extends Component {
     this.removeExtensions();
     for(const leaf of this.app.workspace.getLeavesOfType(DOCUMENT_VIEW)){const view=leaf.view;if(view instanceof DocumentView&&view.file)void view.returnToNative();}
   }
-  onunload(){this.removeExtensions();managers.delete(this.app);}
+  onunload(){this.removeExtensions();this.office.dispose();managers.delete(this.app);}
 }
 class DocumentView extends FileView {
   private body!:HTMLElement;private toolbar!:HTMLElement;private status!:HTMLElement;
   private bytes?:ArrayBuffer;private originalHash="";private mode:"preview"|"edit"="preview";private generation=0;
-  private dirty=false;private busy=false;private editing?:()=>Promise<ArrayBuffer>;private child?:Component;
+  private dirty=false;private busy=false;private editing?:()=>Promise<ArrayBuffer>;private reader?:ContinuousPdfReader;private layoutObserver?:ResizeObserver;
   private urls:string[]=[];private entry="";private sourceChanges=new Map<string,string>();
+  private virtualScope?:string;
+  getState(){return {...super.getState(),virtualScope:this.virtualScope};}
+  async setState(state:Record<string,unknown>,result:import("obsidian").ViewStateResult){this.virtualScope=typeof state.virtualScope==="string"?state.virtualScope:workspaceStore(this.app)?.scope;await super.setState(state,result);workspaceStore(this.app)?.notifyResourceOpen();}
   private gridState={sheet:0,row:0,column:0};private slideState={slide:0};
   constructor(leaf:WorkspaceLeaf,private manager:DocumentViews){super(leaf);this.allowNoFile=false;}
   getViewType(){return DOCUMENT_VIEW;}
@@ -149,41 +156,54 @@ class DocumentView extends FileView {
   getIcon(){return "file-text";}
   canAcceptExtension(extension:string){return extensions.includes(extension.toLowerCase());}
   async onLoadFile(file:TFile){
-    this.contentEl.empty();this.contentEl.addClass("cdv-host");this.mode="preview";this.dirty=false;this.editing=undefined;this.entry="";this.gridState={sheet:0,row:0,column:0};this.slideState={slide:0};this.sourceChanges.clear();
+    this.clearPreview();this.layoutObserver?.disconnect();
+    this.contentEl.empty();this.contentEl.addClass("cdv-host");this.mode="preview";this.dirty=false;this.editing=undefined;this.bytes=undefined;this.originalHash="";this.entry="";this.gridState={sheet:0,row:0,column:0};this.slideState={slide:0};this.sourceChanges.clear();
+    const header=this.containerEl.querySelector<HTMLElement>(".view-header");
+    const layout=()=>{if(!header)return;const a=this.contentEl.getBoundingClientRect(),b=header.getBoundingClientRect();this.contentEl.style.setProperty("--cdv-header-inset",Math.max(0,b.height>0?b.bottom-a.top:0)+"px");};
+    this.layoutObserver=new ResizeObserver(layout);this.layoutObserver.observe(this.contentEl);if(header)this.layoutObserver.observe(header);layout();
     this.toolbar=this.contentEl.createDiv({cls:"cdv-toolbar"});this.status=this.contentEl.createDiv({cls:"cdv-status"});this.body=this.contentEl.createDiv({cls:"cdv-body"});
     const generation=++this.generation;
     try{
-      if(file.stat.size>MAX_FILE)throw Error(tr("Files larger than 100 MB are not loaded in this viewer.","此查看器不加载超过 100 MB 的文件。"));
-      const bytes=await this.app.vault.readBinary(file),hash=await contentHash(bytes);
+      // A PDF preview opens directly through Obsidian's resource URL, without
+      // a whole-file read, hash, edit-size limit or nested single-page embed.
+      if(file.extension.toLowerCase()!=="pdf"||this.manager.drafts.has(file.path))await this.loadEditable(file,generation);
       if(generation!==this.generation)return;
-      const draft=this.manager.drafts.get(file.path);this.bytes=draft?.hash===hash?draft.bytes:bytes;this.originalHash=hash;this.dirty=!!draft&&draft.hash===hash;
-      if(draft&&draft.hash!==hash)new Notice(tr("An unsaved draft exists, but the file changed externally. It has not been overwritten.","存在未保存草稿，但实际文件已被修改，未覆盖原文件。"));
       await this.render();
-    }catch(error){this.showError(error);}
+    }catch(error){if(generation===this.generation)this.showError(error);}
+  }
+  private async loadEditable(file:TFile,generation=this.generation){
+    if(file.stat.size>MAX_FILE)throw Error(tr("Editing is limited to files up to 100 MB. Use the native viewer or external app for this file.","编辑限于 100 MB 以内文件；请使用原生查看器或外部应用。"));
+    const bytes=await this.app.vault.readBinary(file),hash=await contentHash(bytes);
+    if(generation!==this.generation)return;
+    const draft=this.manager.drafts.get(file.path);this.bytes=draft?.hash===hash?draft.bytes:bytes;this.originalHash=hash;this.dirty=!!draft&&draft.hash===hash;
+    if(draft&&draft.hash!==hash)new Notice(tr("An unsaved draft exists, but the file changed externally. It has not been overwritten.","存在未保存草稿，但实际文件已被修改，未覆盖原文件。"));
   }
   async onUnloadFile(file:TFile){
     ++this.generation;
     if(this.dirty&&this.editing){try{this.bytes=await this.editing();}catch(error){new Notice(tr("Could not preserve document draft: ","无法保留文档草稿：")+(error as Error).message);}}
     if(this.dirty&&this.bytes){this.manager.drafts.set(file.path,{hash:this.originalHash,bytes:this.bytes});new Notice(tr("Unsaved changes kept in this session. Save before closing Obsidian.","未保存修改已在当前会话暂存，请在关闭 Obsidian 前保存。"));}
-    this.clearPreview();this.contentEl.empty();
+    this.layoutObserver?.disconnect();this.layoutObserver=undefined;this.clearPreview();this.contentEl.empty();
   }
   async returnToNative(){
     if(!this.file)return;
     const file=this.file;await this.leaf.setViewState({type:"empty",active:true,state:{}});
     await this.leaf.openFile(file);
   }
-  private clearPreview(){this.child?.unload();this.child=undefined;for(const url of this.urls)URL.revokeObjectURL(url);this.urls=[];}
+  private clearPreview(){this.reader?.dispose();this.reader=undefined;for(const url of this.urls)URL.revokeObjectURL(url);this.urls=[];}
   private showError(error:unknown){this.status.textContent=(error as Error).message||String(error);this.status.classList.add("cdv-error");this.busy=false;this.refreshToolbar();}
   private refreshToolbar(){
     this.toolbar.empty();
     const preview=button(this.toolbar,tr("Preview","预览"),()=>void this.switchMode("preview"),"eye");
     const edit=button(this.toolbar,tr("Edit","编辑"),()=>void this.switchMode("edit"),"pencil");
-    preview.toggleClass("is-active",this.mode==="preview");edit.toggleClass("is-active",this.mode==="edit");preview.disabled=edit.disabled=this.busy||!this.bytes;
+    const pdf=this.file?.extension.toLowerCase()==="pdf";
+    preview.toggleClass("is-active",this.mode==="preview");edit.toggleClass("is-active",this.mode==="edit");
+    preview.disabled=this.busy||!this.file||!this.bytes&&!pdf;
+    edit.disabled=preview.disabled||OFFICE_PREVIEW_ONLY.has(this.file?.extension.toLowerCase()||"")||!!pdf&&!this.bytes&&(this.file?.stat.size||0)>MAX_FILE;
     const spacer=this.toolbar.createDiv({cls:"cdv-spacer"});spacer.setAttribute("aria-hidden","true");
     const save=button(this.toolbar,tr("Save","保存"),()=>void this.save(),"save");save.disabled=this.busy||!this.dirty;
     const reset=button(this.toolbar,tr("Discard","放弃修改"),()=>void this.discard(),"undo-2");reset.disabled=this.busy||!this.dirty;
     const external=button(this.toolbar,externalOpenLabel(),()=>void this.openExternal(),"arrow-up-right");external.disabled=this.busy||!this.file;
-    if(this.file?.extension==="pdf")button(this.toolbar,tr("Native PDF","原生 PDF"),()=>void this.returnToNative(),"external-link");
+    if(pdf)button(this.toolbar,tr("Native PDF","原生 PDF"),()=>void this.returnToNative(),"external-link");
   }
   private async openExternal(){
     if(!this.file||this.busy)return;
@@ -193,8 +213,8 @@ class DocumentView extends FileView {
   private markDirty(){const first=!this.dirty;this.dirty=true;this.status.classList.remove("cdv-error");this.status.textContent=tr("Unsaved changes","尚未保存");if(first)this.refreshToolbar();}
   private async commitDraft(){if(this.editing&&this.dirty){this.bytes=await this.editing();this.editing=undefined;}}
   private async switchMode(mode:"preview"|"edit"){
-    if(this.busy||!this.bytes||mode===this.mode)return;this.busy=true;
-    try{await this.commitDraft();this.mode=mode;await this.render();}catch(error){this.showError(error);}
+    if(this.busy||!this.file||mode===this.mode)return;this.busy=true;this.refreshToolbar();
+    try{if(mode==="edit"&&!this.bytes){const generation=this.generation;await this.loadEditable(this.file,generation);if(generation!==this.generation)return;}await this.commitDraft();this.mode=mode;await this.render();}catch(error){this.showError(error);}
   }
   private async save(){
     if(!this.file||!this.dirty||this.busy)return;this.busy=true;this.refreshToolbar();
@@ -220,26 +240,43 @@ class DocumentView extends FileView {
     field.value=value;field.oninput=()=>{onChange(field.value);this.markDirty();};return field;
   }
   private async render(){
-    if(!this.bytes||!this.file)return;
+    if(!this.file||!this.bytes&&!(this.file.extension.toLowerCase()==="pdf"&&this.mode==="preview"))return;
     this.busy=true;this.refreshToolbar();this.status.classList.remove("cdv-error","cdv-confirm");this.status.textContent=this.dirty?tr("Unsaved changes","尚未保存"):"";
     this.clearPreview();this.body.empty();this.editing=undefined;const generation=++this.generation;
     const bytes=this.bytes,ext=this.file.extension.toLowerCase();
     const host=this.body.createDiv({cls:"cdv-surface"});
     try{
-      if(ext==="docx")await this.word(bytes,host,generation);
-      else if(ext==="xlsx"||ext==="csv"||ext==="tsv")await this.spreadsheet(bytes,host,ext,generation);
-      else if(ext==="pptx")await this.presentation(bytes,host,generation);
-      else if(ext==="epub"||ext==="zip")await this.archive(bytes,host,ext,generation);
-      else if(ext==="pdf")await this.pdf(bytes,host,generation);
-      else if(ext==="rtf")await this.richText(bytes,host,generation);
+      if(ext==="pdf")await this.pdf(bytes,host,generation);
+      else if(bytes&&this.mode==="preview"&&OFFICE_PREVIEW_FORMATS.has(ext)&&await this.renderOffice(bytes,ext,host,generation)){/* actual paginated rendering */}
+      else if(generation!==this.generation)return;
+      else if(ext==="docx")await this.word(bytes!,host,generation);
+      else if(ext==="xlsx"||ext==="csv"||ext==="tsv")await this.spreadsheet(bytes!,host,ext,generation);
+      else if(ext==="pptx")await this.presentation(bytes!,host,generation);
+      else if(ext==="epub"||ext==="zip")await this.archive(bytes!,host,ext,generation);
+      else if(ext==="rtf")await this.richText(bytes!,host,generation);
+      else if(OFFICE_PREVIEW_ONLY.has(ext))host.createDiv({cls:"cdv-help",text:tr("This format requires LibreOffice rendering. Use a configured conversion engine or open it in an external application.","此格式需要 LibreOffice 排版引擎，请配置转换服务或使用外部应用打开。")});
       else {
         const text=new TextDecoder("utf-8",{fatal:true}).decode(bytes);let value=text;
         if(this.mode==="edit"){this.textEditor(text,v=>value=v,host);this.editing=async()=>textBytes(value);}
         else if(["html","htm","svg"].includes(ext)){const markup=await safeMarkup(text);if(generation===this.generation)this.frame(markup,host);}
         else host.createEl("pre",{cls:"cdv-text",text});
       }
-    }catch(error){if(generation===this.generation){host.empty();host.createEl("p",{cls:"cdv-error",text:(error as Error).message});}}
+    }catch(error){if(generation===this.generation){this.clearPreview();host.empty();host.createEl("p",{cls:"cdv-error",text:(error as Error).message});}}
     if(generation===this.generation){this.busy=false;this.refreshToolbar();}
+  }
+  private async renderOffice(bytes:ArrayBuffer,ext:string,host:HTMLElement,generation:number){
+    const loading=host.createDiv({cls:"cdv-office-state",text:tr("Preparing Office preview…","正在准备 Office 预览…")});
+    const pdf=await this.manager.office.render(bytes,ext,this.dirty?await contentHash(bytes):this.originalHash);
+    if(generation!==this.generation)return true;
+    if(!pdf){
+      loading.textContent=tr("Basic preview: pagination and formatting may differ. Configure LibreOffice rendering in Editor settings for accurate page layout.","轻量预览：分页与格式可能不同。可在编辑器设置中配置 LibreOffice 排版引擎以获得高保真预览。");
+      return false;
+    }
+    loading.textContent=pdf.engine==="local"?tr("LibreOffice · Local rendering","LibreOffice · 本机排版"):tr("LibreOffice · Configured service","LibreOffice · 已配置服务");
+    const reader=this.reader=new ContinuousPdfReader(host);
+    // PDF.js transfers the byte array to its worker. Never transfer the
+    // cached conversion buffer or the original editable Office document.
+    await reader.open({data:new Uint8Array(pdf.bytes.slice(0))});return true;
   }
   private async word(bytes:ArrayBuffer,host:HTMLElement,generation:number){
     const zip=await openZip(bytes);if(generation!==this.generation)return;
@@ -252,8 +289,8 @@ class DocumentView extends FileView {
       }
       const {renderAsync}=await import("docx-preview");
       const surface=document.createElement("div"),styles=document.createElement("div");
-      await renderAsync(await zip.generateAsync({type:"arraybuffer"}),surface,styles,{useBase64URL:true,ignoreWidth:true,ignoreHeight:true,breakPages:true,renderAltChunks:false});
-      const html=await safeMarkup(surface.innerHTML,Array.from(styles.querySelectorAll("style")).map(s=>s.textContent||"").join("\n"));
+      await renderAsync(await zip.generateAsync({type:"arraybuffer"}),surface,styles,{useBase64URL:true,ignoreWidth:false,ignoreHeight:false,breakPages:true,ignoreLastRenderedPageBreak:false,renderAltChunks:false});
+      const html=await safeMarkup(surface.innerHTML,Array.from(styles.querySelectorAll("style")).map(s=>s.textContent||"").join("\n"),true);
       if(generation===this.generation)this.frame(html,host);return;
     }
     if(signedZip(zip))throw Error(tr("Signed documents cannot be edited without invalidating their signature.","已签名的文档不能在不破坏签名的情况下编辑。"));
@@ -329,14 +366,24 @@ class DocumentView extends FileView {
       const data=await zip.generateAsync({type:"arraybuffer",compression:"DEFLATE"});this.sourceChanges.clear();return data;
     };
   }
-  private async pdf(bytes:ArrayBuffer,host:HTMLElement,generation:number){
+  private async pdf(bytes:ArrayBuffer|undefined,host:HTMLElement,generation:number){
     if(this.mode==="preview"){
       const file=this.file;if(!file)return;
-      if(this.dirty){host.createEl("p",{cls:"cdv-help",text:tr("Save page/form changes before opening the updated native PDF preview.","请先保存页面或表单修改，再查看更新后的原生 PDF 预览。")});return;}
-      const child=new Component();child.load();this.child=child;
-      const path=file.path.replace(/\|/g,"%7C").replace(/\]/g,"%5D");
-      await MarkdownRenderer.render(this.app,"![["+path+"]]",host,file.path,child);return;
+      const reader=this.reader=new ContinuousPdfReader(host);
+      if(this.dirty&&bytes){await reader.open({data:new Uint8Array(bytes.slice(0))});return;}
+      try{await reader.open({url:this.app.vault.getResourcePath(file),length:file.stat.size});}
+      catch(error){
+        if(generation!==this.generation)return;
+        reader.dispose();this.reader=undefined;
+        // Older mobile resource protocols may not support PDF.js URL reads.
+        // Fall back only for bounded files; larger files can open natively.
+        if(file.stat.size>MAX_FILE)throw Error(tr("This host could not stream the PDF. Use Native PDF to open it.","当前宿主无法流式读取此 PDF，请使用原生 PDF 打开。"));
+        const data=await this.app.vault.readBinary(file);if(generation!==this.generation)return;
+        const fallback=this.reader=new ContinuousPdfReader(host);await fallback.open({data:new Uint8Array(data)});
+      }
+      return;
     }
+    if(!bytes)throw Error("Missing PDF data");
     const {PDFDocument,degrees,PDFTextField,PDFCheckBox,PDFSignature}=await import("pdf-lib");
     const doc=await PDFDocument.load(bytes);if(generation!==this.generation)return;
     const fields=doc.getForm().getFields();

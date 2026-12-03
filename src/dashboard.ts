@@ -46,7 +46,7 @@ export class Dashboard extends Component{
   private layout(entry:Mounted){
     const host=entry.root.parentElement,header=entry.leaf.view.containerEl.querySelector<HTMLElement>(".view-header");
     if(!host||!header)return;
-    // Floating phone headers overlap EmptyView; bound the scrolling region
+    // Native EmptyView is absolutely positioned on desktop too; bound the scrolling region
     // below the measured header instead of merely padding its contents.
     const a=host.getBoundingClientRect(),b=header.getBoundingClientRect();
     if(a.height>0)entry.root.style.setProperty("--cwd-header-inset",Math.max(0,b.height>0?b.bottom-a.top:0)+"px");

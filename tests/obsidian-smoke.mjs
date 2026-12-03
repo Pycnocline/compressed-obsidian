@@ -1814,7 +1814,7 @@ try {
     assert.equal(await readFile(join(folder,"A.md"),"utf8"),a);assert.equal(await readFile(join(folder,"Nested","B.md"),"utf8"),b);assert.equal(await readFile(join(folder,"Graph.canvas"),"utf8"),graph);assert.equal(await readFile(join(folder,"Launch.link"),"utf8"),shortcut);assert((await readFile(join(folder,"pic-copy.png"))).equals(image));
   });
   await step("Integrated document previews and format-preserving edits",async()=>{
-    await updateSettings({documentViewsEnabled:true});
+    await updateSettings({documentViewsEnabled:true,officePreviewMode:"basic"});
     console.log("Viewer registry",await ev('({registered:app.plugins.plugins["compressed-obsidian"].documentViews.registered,methods:Object.getOwnPropertyNames(Object.getPrototypeOf(app.viewRegistry))})'));
     const fixturesDir=join(vault,"Document tests");await mkdir(fixturesDir,{recursive:true});
     for(const [fmt,data] of exported)await writeFile(join(fixturesDir,"Example."+fmt),data);

@@ -1,3 +1,4 @@
+import {officeServerUrl,officeAuthKey,type OfficePreviewMode} from "./office-config";
 import {readCards,defaultCards,type DashboardCard} from "./dashboard-model";
 import {workspaceStore,COLLECTION_SCOPE,ROOT_SCOPE} from "./workspace-store";
 import {readSyncConfig,syncDefaults,type SyncConfig} from "./sync-model";
@@ -19,6 +20,8 @@ export interface EditorSettings {
   autoImageNameFromRemark: boolean;
   hideLinkExtension:boolean;
   documentViewsEnabled: boolean;
+  officePreviewMode:OfficePreviewMode;
+  officePreviewServer:string;
   replaceSourceMode: boolean;
   toolbar: boolean;
   mobileToolbarPosition: "header" | "keyboard";
@@ -44,6 +47,8 @@ export const defaults: EditorSettings = {
   autoImageNameFromRemark: true,
   hideLinkExtension:true,
   documentViewsEnabled: true,
+  officePreviewMode:"auto",
+  officePreviewServer:"",
   replaceSourceMode: false,
   toolbar: true,
   mobileToolbarPosition: "keyboard",
@@ -65,6 +70,8 @@ export function loadSettings(data: unknown): EditorSettings {
   if (typeof data === "object" && data !== null) {
     const values = data as Record<string, unknown>;
     settings.sync=readSyncConfig(values.sync);
+    if(values.officePreviewMode==="server"||values.officePreviewMode==="basic")settings.officePreviewMode=values.officePreviewMode;
+    if(typeof values.officePreviewServer==="string"){try{settings.officePreviewServer=officeServerUrl(values.officePreviewServer);}catch{/* Invalid legacy setting is never used for uploads. */}}
     for (const key of options.map(([key]) => key)) {
       const value = values[key];
       if (typeof value === "boolean") settings[key] = value;
@@ -340,6 +347,25 @@ export class EditorSettingsTab extends PluginSettingTab {
     return [
       group(["Editing", "编辑行为"], ["enabled", "replaceSourceMode", "spellcheck", "showFallbackNotice", "documentViewsEnabled","autoImageNameFromRemark"]
         .map(key => editorOptions.get(key as BooleanOption)!)),
+      group(["Office document rendering","Office 文档排版"],[
+        row(["Preview engine","预览引擎"],["Automatic uses installed LibreOffice locally on desktop. Basic preview is approximate. The configured conversion service receives the document only when explicitly selected.","自动模式在桌面使用已安装的 LibreOffice，本地轻量预览仅供参考；仅明确选择转换服务时才发送文档。"],setting=>{
+          setting.addDropdown(d=>d.addOption("auto",tr("Automatic (local preferred)","自动（优先本机排版）")).addOption("server",tr("Self-hosted LibreOffice / Gotenberg","自托管 LibreOffice / Gotenberg")).addOption("basic",tr("Basic offline preview","轻量离线预览")).setValue(this.readSettings().officePreviewMode).onChange(value=>this.persist({...this.readSettings(),officePreviewMode:value as OfficePreviewMode})));
+        }),
+        row(["Conversion server","转换服务地址"],["Base URL of your trusted Gotenberg service. Remote addresses must use HTTPS. Reopen the document after changing settings.","可信 Gotenberg 服务的基础地址。远端须使用 HTTPS；更改后重新打开文档生效。"],setting=>{
+          setting.addText(t=>{t.setPlaceholder("https://office.example.org/").setValue(this.readSettings().officePreviewServer);t.inputEl.addEventListener("change",()=>{try{const value=officeServerUrl(t.getValue());t.setValue(value);void this.persist({...this.readSettings(),officePreviewServer:value});}catch(error){new Notice(String(error));t.setValue(this.readSettings().officePreviewServer);}});});
+        }),
+        row(["Conversion service authorization","转换服务认证"],["Optional Basic or Bearer authorization header; stored in Obsidian Secret Storage for the configured endpoint, not plugin settings. Leave blank to retain it.","可选 Basic 或 Bearer 认证头，仅保存在对应地址的 Obsidian 密钥存储中，不写入插件设置；留空保留原值。"],setting=>{
+          let secret:HTMLInputElement;
+          setting.addText(t=>{secret=t.inputEl;secret.type="password";secret.autocomplete="new-password";t.setPlaceholder("Bearer …");});
+          setting.addButton(b=>b.setButtonText(tr("Save","保存")).onClick(async()=>{try{
+            const endpoint=this.readSettings().officePreviewServer,value=secret.value.trim();
+            if(!endpoint||!value||!/^(?:Bearer|Basic) [^\r\n]+$/.test(value))throw Error(tr("Enter a server address and Basic or Bearer authorization.","请输入服务地址及 Basic 或 Bearer 认证头。"));
+            if(!this.app.secretStorage?.setSecret)throw Error(tr("Secret Storage is not available on this version.","当前版本不支持密钥存储。"));
+            this.app.secretStorage.setSecret(await officeAuthKey(endpoint),value);secret.value="";new Notice(tr("Authorization saved","认证已保存"));
+          }catch(error){new Notice(String(error));}}));
+          setting.addButton(b=>b.setButtonText(tr("Clear","清除")).onClick(async()=>{const endpoint=this.readSettings().officePreviewServer;if(endpoint&&this.app.secretStorage?.setSecret){this.app.secretStorage.setSecret(await officeAuthKey(endpoint),"");secret.value="";new Notice(tr("Authorization cleared","认证已清除"));}}));
+        })
+      ]),
       group(["Appearance", "界面与手机"], [
         editorOptions.get("toolbar")!,
         row(["Mobile toolbar position", "手机工具栏位置"], ["Choose between the note header and the area above the keyboard. Desktop always uses the note header.", "选择笔记顶栏或键盘上方；桌面端始终使用笔记顶栏。"], setting => {
