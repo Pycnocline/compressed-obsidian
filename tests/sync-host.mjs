@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {mkdtemp,mkdir,writeFile,copyFile,readFile,rm} from "node:fs/promises";
 import {createServer} from "node:net";
+import {WebSocketServer} from "ws";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import JSZip from "jszip";
@@ -22,7 +23,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true){
   const vault=join(root,name,"vault"),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -245,14 +246,14 @@ try{
     if(process.env.COLLAB_ONLY==="1"){assertClean(await sync(a));assertClean(await sync(b));}
     await wait(async()=>await disk(b,file)===base,"coediting base propagation");
     const native="app.workspace.activeLeaf.view";
-    const rich='document.querySelector(".workspace-leaf.mod-active .compressed-note-content")';
+    const rich='document.querySelector(".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content")';
     const session=controller+".collaborationFor('Start.md')";
     const edit=(host,code)=>host.ev(expression("const el="+rich+",editor=el.__lexicalEditor;if(!editor)throw Error('Lexical root missing');editor.update(()=>{const root=editor.getEditorState()._nodeMap.get('root'),node=root.getFirstChild().getFirstChild();"+code+"},{discrete:true})"));
     for(const [host,name] of [[a,"Desktop author"],[b,"Phone author"]]){
       await settings(host,{syncBackend:"selfhost",collaborationMode:"sync",collaborationName:name});
       await host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath('Start.md'),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:true});"));
       await wait(()=>host.ev(native+"?.file?.path==='Start.md'&&!!("+rich+")"),"rich editors mounted");
-      await wait(()=>host.ev(session+"?.status==='online'&&("+rich+")?.isContentEditable"),"rich collaboration online",12000).catch(async e=>{console.log("Collaboration startup diagnostic",await host.ev("JSON.stringify({session:"+session+"?{status:"+session+".status,error:"+session+".error,initialized:"+session+".initialized,started:"+session+".started}:null,rich:!!("+rich+"),editable:("+rich+")?.isContentEditable,notice:[...document.querySelectorAll('.notice')].map(x=>x.textContent),state:document.querySelector('.compressed-collab-status')?.textContent})"));throw e;});
+      await wait(()=>host.ev(session+"?.adopted&&"+session+"?.status==='online'&&("+rich+")?.isContentEditable"),"rich collaboration online",12000).catch(async e=>{console.log("Collaboration startup diagnostic",await host.ev("JSON.stringify({session:"+session+"?{status:"+session+".status,error:"+session+".error,initialized:"+session+".initialized,started:"+session+".started}:null,rich:!!("+rich+"),editable:("+rich+")?.isContentEditable,notice:[...document.querySelectorAll('.notice')].map(x=>x.textContent),state:document.querySelector('.compressed-collab-status')?.textContent})"));throw e;});
       if(host===a){
         assert.equal(await a.ev(session+".members.length"),1);
         assert(await a.ev("!document.querySelector('.compressed-collab-status')&&!document.querySelector('.compressed-collab-indicator:not([hidden])')"),"solo collaboration does not display a status");
@@ -309,7 +310,7 @@ try{
     // projection, rather than creating a second room or resetting the note.
     await settings(a,{syncBackend:"selfhost",collaborationMode:"sync",collaborationName:"Desktop author"});
     await a.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath('Start.md'),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:true})"));
-    await wait(()=>a.ev(session+"?.status==='online'"),"automatic reopening of a known collaboration revision");
+    await wait(()=>a.ev(session+"?.adopted&&"+session+"?.status==='online'"),"automatic reopening of a known collaboration revision");
     assert.equal(await disk(a,file),before);
     // Close immediately after an edit: the detach path must drain the
     // solo batch and record the last Markdown projection.
@@ -333,13 +334,13 @@ try{
     const file="Decorators.md",base="Decorator document\\n\\n| alpha center omega | second |\\n| --- | --- |\\n| third | fourth |\\n\\n\`\`\`js\\nalpha center omega\\n\`\`\`\\n".replaceAll("\\n","\n");
     await a.ev(expression("await app.vault.create("+JSON.stringify(file)+","+JSON.stringify(base)+")"));
     assertClean(await sync(a));assertClean(await sync(b));
-    const rich='document.querySelector(".workspace-leaf.mod-active .compressed-note-content")';
+    const rich='document.querySelector(".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content")';
     const session=controller+".collaborationFor("+JSON.stringify(file)+")";
     for(const [host,name] of [[a,"Desktop decorator"],[b,"Phone decorator"]]){
       await settings(host,{syncBackend:"selfhost",collaborationMode:"sync",collaborationName:name});
       await host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+JSON.stringify(file)+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:true});"));
       await wait(()=>host.ev("!!("+rich+")"),"decorator editor mounted");
-      await wait(()=>host.ev(session+"?.status==='online'&&("+rich+")?.isContentEditable&&!!document.querySelector('.compressed-code-body')&&!!document.querySelector('table')"),"decorator collaboration online",20000).catch(async e=>{console.log("decorator startup",await host.ev("JSON.stringify({status:"+session+"?.status,error:"+session+"?.error,notice:[...document.querySelectorAll('.notice')].map(n=>n.textContent)})"));throw e;});
+      await wait(()=>host.ev(session+"?.adopted&&"+session+"?.status==='online'&&("+rich+")?.isContentEditable&&!!document.querySelector('.compressed-code-body')&&!!document.querySelector('table')"),"decorator collaboration online",20000).catch(async e=>{console.log("decorator startup",await host.ev("JSON.stringify({status:"+session+"?.status,error:"+session+"?.error,notice:[...document.querySelectorAll('.notice')].map(n=>n.textContent)})"));throw e;});
     }
     const cellSelector=".compressed-note-content table tbody tr:first-child > :not([data-tool-cell]) [contenteditable=true]";
     await wait(()=>a.ev("!!document.querySelector("+JSON.stringify(cellSelector)+")?.__lexicalEditor"),"nested table editor ready");
@@ -749,6 +750,102 @@ try{
       console.log("PASS physical directory operations on "+(mobile?"phone":"desktop"));
     }
   });
+  await step("Mobile editor recovery preserves the body, focus and toolbar through delayed and failed collaboration",async()=>{
+    const host=b,file="Editor recovery fixture.md",original="Keep this original body visible.\n\nSecond paragraph.\n";
+    const activeSurface=".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging)";
+    const rich="document.querySelector("+JSON.stringify(activeSurface+" .compressed-note-content")+")";
+    const activeToolbar="document.querySelector('.workspace-leaf.mod-active .compressed-toolbar-slot')";
+    const session=controller+".collaborationFor("+JSON.stringify(file)+")";
+    const staged="!!document.querySelector('.workspace-leaf.mod-active .compressed-editor-staging')";
+    const state=()=>host.ev("(()=>{const r="+rich+",t="+activeToolbar+";return {text:r?.textContent,editable:r?.isContentEditable,visible:!!r&&r.getBoundingClientRect().height>0&&getComputedStyle(r).visibility==='visible',focused:document.activeElement===r,toolbar:!!t&&!t.hidden&&t.getBoundingClientRect().height>0,staged:"+staged+",session:"+session+"?.status}})()");
+    const open=()=>host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+JSON.stringify(file)+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});document.activeElement?.blur()"));
+    const mode=async value=>{
+      await host.ev(expression("const leaf=app.workspace.activeLeaf,s=leaf.getViewState();await leaf.setViewState({...s,state:{...s.state,mode:"+JSON.stringify(value)+",source:false}})"));
+      if(value==="source")await wait(async()=>{const x=await state();return x.visible&&x.editable&&x.text.includes("Second paragraph.")&&x.text.includes("RECOVERY-INPUT");},"editable body after mode switch");
+      else await wait(()=>host.ev("!!document.querySelector('.workspace-leaf.mod-active .markdown-reading-view')"),"native reading mode");
+    };
+    const tapBody=async()=>{
+      const point=await wait(()=>host.ev("(()=>{const e="+rich+",p=e?.querySelector('p'),r=p?.getBoundingClientRect();if(!r)return false;const x=r.left+Math.min(20,r.width/2),y=r.top+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:false})()"),"visible paragraph");
+      await host.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[point]});
+      await sleep(70);await host.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+      await wait(async()=>{const x=await state();return x.focused&&x.editable&&x.toolbar&&x.visible;},"actual touch focuses the visible editor without a keyboard inset");
+    };
+    const fixture=new WebSocketServer({host:"127.0.0.1",port:0});
+    await new Promise((resolve,reject)=>{fixture.once("listening",resolve);fixture.once("error",reject);});
+    let behavior="stall",connections=0;
+    fixture.on("connection",ws=>{
+      connections++;
+      ws.on("message",()=>{if(behavior==="reject"&&ws.readyState===1)ws.send(JSON.stringify({type:"error",message:"Fixture rejects collaboration"}));});
+    });
+    try{
+      await settings(host,{collaborationMode:"off",autoSync:false,liveSync:false});
+      await host.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:'keyboard'});await app.vault.create("+JSON.stringify(file)+","+JSON.stringify(original)+")"));
+      await open();
+      await wait(async()=>{const x=await state();return x.visible&&x.editable&&x.text.includes("Keep this original body");},"initial visible local body");
+      const endpoint="http://127.0.0.1:"+fixture.address().port+"/vault/editor-recovery/";
+      await settings(host,{syncBackend:"selfhost",collaborationMode:"server",collaborationUrl:endpoint,collaborationUsername:"phone",collaborationName:"Recovery fixture",allowHttp:true});
+      await host.ev(controller+".setCredentials('phone-fixture','synthetic shared sync passphrase','collaboration')");
+      // A real stalled socket formerly replaced the entire note with a
+      // permanently blank, read-only editor. Observe every sample, not just
+      // eventual recovery. The native CM buffer and file remain untouched.
+      await wait(()=>host.ev(staged),"stalled collaboration candidate");
+      await wait(()=>connections>0,"fixture receives socket connection");
+      const deadline=Date.now()+14000;
+      while(Date.now()<deadline){
+        const x=await state();
+        assert(x.visible&&x.editable&&x.text.includes("Keep this original body"),JSON.stringify(x));
+        await sleep(150);
+      }
+      assert.equal(await disk(host,file),original);
+      await wait(()=>host.ev(controller+".autoJoinFailures.has("+JSON.stringify(file)+")"),"stalled room timeout and retry backoff");
+      await wait(()=>host.ev(staged),"a new candidate retries without removing the local editor");
+      await tapBody();
+      await host.ev("document.documentElement.style.setProperty('--keyboard-height','280px')");
+      await sleep(100);
+      await host.ev("document.documentElement.style.setProperty('--keyboard-height','0px')");
+      await sleep(550);
+      const afterInset=await state();assert(afterInset.focused&&afterInset.toolbar&&afterInset.editable,JSON.stringify(afterInset));
+      await host.send("Input.insertText",{text:" RECOVERY-INPUT "});
+      await wait(async()=> (await disk(host,file)).includes("RECOVERY-INPUT"),"typing saved after transient zero keyboard inset");
+      assert((await disk(host,file)).includes("Second paragraph."));
+      await wait(()=>host.ev("!"+staged+"&&!"+controller+".isCollaborating("+JSON.stringify(file)+")&&"+controller+".suspended.has("+JSON.stringify(file)+")&&!"+controller+".paused.has("+JSON.stringify(file)+")"),"local edit safely cancels an unadopted room");
+      await host.ev("document.documentElement.style.removeProperty('--keyboard-height');document.activeElement?.blur()");
+      // Repeat the user's double mode switch while the service rejects
+      // authentication. Old React cleanup must not erase a new editor.
+      behavior="reject";
+      await settings(host,{collaborationMode:"off"});
+      await settings(host,{collaborationMode:"server",collaborationUrl:endpoint});
+      for(let i=0;i<3;i++){await mode("preview");await mode("source");}
+      await wait(()=>host.ev(controller+".autoJoinFailures.has("+JSON.stringify(file)+")||"+controller+".suspended.has("+JSON.stringify(file)+")"),"failed join is tracked");
+      for(let i=0;i<15;i++){const x=await state();assert(x.visible&&x.editable&&x.text.includes("Second paragraph."),JSON.stringify(x));await sleep(150);}
+      await tapBody();
+      await host.send("Input.insertText",{text:" RETRY-INPUT "});
+      await wait(async()=> (await disk(host,file)).includes("RETRY-INPUT"),"editing remains available after rejected connection");
+      // Enable the real service again. Its verified candidate may become
+      // ready while the local editor is focused, but it cannot replace it.
+      await settings(host,{collaborationMode:"off"});
+      await host.ev("document.activeElement?.blur()");
+      await close(host,file);await open();
+      await wait(()=>host.ev("!!"+rich+"&&("+rich+").isContentEditable"),"local editor reopened");
+      await tapBody();
+      const localIdentity=rich;
+      await host.ev("(window.__recoveryLocal="+localIdentity+",true)");
+      await settings(host,{syncBackend:"selfhost",url,collaborationMode:"sync",collaborationName:"Recovery fixture"});
+      await wait(()=>host.ev(session+"?.editable&&"+staged),"real session verified while local input is focused");
+      assert(await host.ev("window.__recoveryLocal===("+rich+")&&document.activeElement===window.__recoveryLocal&&!"+session+".adopted"),"verified connection does not replace a focused editor");
+      await host.ev("document.activeElement?.blur()");
+      await wait(()=>host.ev(session+"?.adopted&&("+rich+").isContentEditable&&!"+staged),"ready room adopted only after focus leaves");
+      const final=await state();assert(final.visible&&final.editable&&final.text.includes("RECOVERY-INPUT")&&final.text.includes("RETRY-INPUT"),JSON.stringify(final));
+      await tapBody();await host.send("Input.insertText",{text:" ROOM-INPUT "});
+      await wait(async()=> (await disk(host,file)).includes("ROOM-INPUT")&&await host.ev(session+".confirmed"),"typing in the recovered collaborative editor");
+      await close(host,file);
+      await wait(()=>host.ev("!"+controller+".isCollaborating("+JSON.stringify(file)+")"),"recovered room closes cleanly");
+    }finally{
+      await settings(host,{collaborationMode:"off"});
+      for(const client of fixture.clients)client.terminate();
+      await new Promise(resolve=>fixture.close(resolve));
+    }
+  });
   await step("Custom new tab, native note creation, daily placement, mobile focus and file sync status",async()=>{
     for(const [host,mobile] of [[a,false],[b,true]]){
       console.log("Feature fixture "+(mobile?"phone":"desktop"));
@@ -773,7 +870,7 @@ try{
         const target=await wait(()=>host.ev("(()=>{const el=document.querySelector('.workspace-leaf.mod-active .compressed-note-content');const p=[...el?.querySelectorAll('p')??[]].find(p=>!p.closest('[contenteditable=false]'));const r=(p??el)?.getBoundingClientRect();if(!r)return false;const x=r.left+Math.min(12,r.width/2),y=r.top+Math.min(10,r.height/2),hit=document.elementFromPoint(x,y);return el.contains(hit)&&!hit.closest('[contenteditable=false]')?{x,y}:false})()"),"visible body tap");
         // Record whether focus happens inside the trusted touchend, before
         // synthetic clicks or asynchronous framework updates.
-        await host.ev("(()=>{const el=document.querySelector('.workspace-leaf.mod-active .compressed-note-content');window.__tapSynchronous=false;window.__tapPhase=false;const on=e=>{window.__tapPhase=e.isTrusted;if(document.activeElement===el)el.blur();};document.addEventListener('touchend',on,true);const f=el.focus;el.focus=function(...args){if(window.__tapPhase)window.__tapSynchronous=true;return f.apply(this,args)};window.__tapClean=()=>{el.focus=f;document.removeEventListener('touchend',on,true)}})()");
+        await host.ev("(()=>{const el=document.querySelector('.workspace-leaf.mod-active .compressed-note-content');window.__tapSynchronous=false;window.__tapPhase=false;const on=e=>{window.__tapPhase=e.isTrusted;if(document.activeElement===el)el.blur();};window.addEventListener('touchend',on,true);const f=el.focus;el.focus=function(...args){if(window.__tapPhase)window.__tapSynchronous=true;return f.apply(this,args)};window.__tapClean=()=>{el.focus=f;window.removeEventListener('touchend',on,true)}})()");
         await host.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[target]});await sleep(60);await host.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
         await waitUI("window.__tapSynchronous&&document.activeElement===document.querySelector('.workspace-leaf.mod-active .compressed-note-content')","trusted touchend focuses editable synchronously");
         await host.ev("window.__tapClean();document.documentElement.style.setProperty('--keyboard-height','280px')");

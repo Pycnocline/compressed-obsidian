@@ -69,12 +69,12 @@ const translateEditor: Translation = (key, fallback, interpolations) => {
   return result;
 };
 
-const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string }>({
+const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:()=>void }>({
   init(realm, options) {
     if (!options) return;
     realm.pubIn({
       [createRootEditorSubscription$]: (editor: LexicalEditor) => editor.registerRootListener(element => {
-        if (element) element.setAttribute("aria-labelledby", options.labelId);
+        if (element) { element.setAttribute("aria-labelledby", options.labelId); queueMicrotask(options.onReady); }
       }),
       [addTopAreaChild$]: () => createPortal(
         <ToolbarRoot className="mdxeditor-toolbar compressed-toolbar" aria-labelledby={options.toolbarLabelId}>
@@ -382,10 +382,11 @@ interface RichEditorProps {
   toolbarLabelId: string;
   onChange: (markdown: string, initial: boolean) => void;
   onError: (error: unknown) => void;
+  onReady:()=>void;
   collaboration?:CollaborationSession;
 }
 
-export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, toolbarLabelId, onChange, onError, collaboration }: RichEditorProps) {
+export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, toolbarLabelId, onChange, onError, onReady, collaboration }: RichEditorProps) {
   useEffect(()=>{
     const doc=toolbarHost.ownerDocument,win=doc.defaultView;
     if(!win)return;
@@ -463,7 +464,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
       portableImagePlugin(),
       codeBlockPlugin({codeBlockEditorDescriptors:[{match:()=>true,priority:0,Editor:NativeCodeBlock}]}),
       markdownShortcutPlugin(),
-      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId }),
+      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId,onReady }),
       ...(collaboration?[collaborativeRichPlugin({session:collaboration,source,overlay,onError,onProjection:markdown=>onChange(markdown,false)})]:[]),
     ];
   }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, toolbarLabelId, view,collaboration,source]);

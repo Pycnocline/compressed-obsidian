@@ -29,7 +29,7 @@ export class CollaborationIndicator {
   }
   private render(){
     const remote=this.session?.members.filter(m=>!m.local)??[];
-    const visible=this.settings().sync.showCollaborationStatus&&remote.length>0;
+    const visible=!!this.session?.adopted&&this.settings().sync.showCollaborationStatus&&remote.length>0;
     const doc=this.desktop.ownerDocument,mobile=Platform.isMobile||doc.body.classList.contains("is-mobile");
     const phone=mobile&&(Platform.isPhone||doc.body.classList.contains("is-phone"));
     const atHeader=visible&&phone&&this.settings().mobileToolbarPosition==="keyboard"&&!!this.header;

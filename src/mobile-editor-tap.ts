@@ -5,9 +5,10 @@ const excluded="button,a,input,textarea,select,[role=button],[contenteditable=fa
 export function installMobileEditorTap(host:HTMLElement,mount:HTMLElement,isMobile:()=>boolean,keyboardVisible:()=>boolean,realMobile:()=>boolean,onTap:()=>void){
   const doc=host.ownerDocument,win=doc.defaultView!;
   let touch:{id:number;x:number;y:number;since:number;editable:HTMLElement}|undefined;
+  let recoveredAt=-Infinity;
   const editableAt=(target:EventTarget|null)=>{
-    if(!(target instanceof win.Element)||!mount.contains(target)||target.closest(excluded))return;
-    const edit=target.closest<HTMLElement>("[contenteditable=true],[contenteditable=plaintext-only]")??mount.querySelector<HTMLElement>(".compressed-note-content[contenteditable=true]");
+    if(!(target instanceof win.Element)||(!mount.contains(target)&&!target.closest(".compressed-note-page"))||!host.contains(target)||target.closest(".compressed-title-slot")||target.closest(excluded)||target.closest(".compressed-editor-staging"))return;
+    const edit=target.closest<HTMLElement>("[contenteditable=true],[contenteditable=plaintext-only]")??mount.querySelector<HTMLElement>(".compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content[contenteditable=true]");
     if(edit&&edit.isContentEditable&&!edit.closest("[contenteditable=false]"))return edit;
     // A table/code cell may live in a non-editable Lexical decorator; let
     // its own editor handle the gesture rather than focusing the root.
@@ -15,7 +16,7 @@ export function installMobileEditorTap(host:HTMLElement,mount:HTMLElement,isMobi
   const start=(e:TouchEvent)=>{
     touch=undefined;if(!isMobile()||e.touches.length!==1)return;
     const editable=editableAt(e.target),t=e.changedTouches[0];if(!editable||!t)return;
-    touch={id:t.identifier,x:t.clientX,y:t.clientY,since:performance.now(),editable};
+    touch={id:t.identifier,x:t.clientX,y:t.clientY,since:performance.now(),editable};onTap();
   };
   const move=(e:TouchEvent)=>{
     if(!touch)return;
@@ -24,10 +25,10 @@ export function installMobileEditorTap(host:HTMLElement,mount:HTMLElement,isMobi
   };
   const reset=()=>{touch=undefined;};
   const focus=(edit:HTMLElement,x:number,y:number)=>{
-    if(!edit.isConnected||!edit.isContentEditable)return;
+    if(!edit.isConnected||!edit.isContentEditable)return false;
     onTap();
     const active=doc.activeElement===edit;
-    if(active&&(!realMobile()||keyboardVisible()))return;
+    if(active&&(!realMobile()||keyboardVisible()))return false;
     const selection=doc.getSelection();
     // Compute the user's actual caret before any focus-induced layout shift.
     const legacy=doc as Document&{caretRangeFromPoint?:(x:number,y:number)=>Range|null;caretPositionFromPoint?:(x:number,y:number)=>{offsetNode:Node;offset:number}|null};
@@ -41,27 +42,37 @@ export function installMobileEditorTap(host:HTMLElement,mount:HTMLElement,isMobi
     // On iOS a dismissed keyboard can leave the DOM focused. Re-arm the
     // keyboard on the next actual tap, synchronously within touchend.
     if(active)edit.blur();
-    edit.focus({preventScroll:true});
+    // Plain focus is intentional: WKWebView must process this during the
+    // trusted touch event, not a later Lexical transaction or animation.
+    edit.focus();
     if(caret&&edit.contains(caret.startContainer)&&selection){selection.removeAllRanges();selection.addRange(caret);}
     else if(!selection?.anchorNode||!edit.contains(selection.anchorNode)){const end=doc.createRange();end.selectNodeContents(edit);end.collapse(false);selection?.removeAllRanges();selection?.addRange(end);}
+    return doc.activeElement===edit;
   };
   const end=(e:TouchEvent)=>{
     const gesture=touch;reset();
     if(!gesture||performance.now()-gesture.since>450)return;
     const t=Array.from(e.changedTouches).find(t=>t.identifier===gesture.id);
     if(!t||Math.hypot(t.clientX-gesture.x,t.clientY-gesture.y)>12)return;
-    focus(gesture.editable,t.clientX,t.clientY);
-    // Leave the browser's native caret/touch selection behavior intact.
+    // If explicit recovery succeeded, suppress the synthetic click and
+    // subsequent host touch handlers that could focus the hidden CM view.
+    // Normal taps, selection, scroll, widgets and long presses stay native.
+    if(focus(gesture.editable,t.clientX,t.clientY)){recoveredAt=performance.now();if(e.cancelable)e.preventDefault();e.stopPropagation();}
   };
   const click=(e:MouseEvent)=>{
-    // Accessibility activation (e.g. VoiceOver) may not generate touch.
-    if(!isMobile()||e.detail!==0||!e.isTrusted)return;
-    const edit=editableAt(e.target);if(edit)focus(edit,e.clientX,e.clientY);
+    // Some mobile shells deliver only a trusted click (including VoiceOver
+    // activation). Recover there too, without double-focusing the same tap
+    // or interrupting multi-click text selection.
+    if(!isMobile()||!e.isTrusted||e.detail>1||performance.now()-recoveredAt<400)return;
+    const edit=editableAt(e.target);
+    const selection=doc.getSelection();
+    if(!edit||selection&&!selection.isCollapsed&&edit.contains(selection.anchorNode))return;
+    if(focus(edit,e.clientX,e.clientY)){recoveredAt=performance.now();if(e.cancelable)e.preventDefault();e.stopPropagation();}
   };
   host.addEventListener("touchstart",start,{capture:true,passive:true});
   host.addEventListener("touchmove",move,{capture:true,passive:true});
-  host.addEventListener("touchend",end,{capture:true,passive:true});
+  doc.addEventListener("touchend",end,{capture:true,passive:false});
   host.addEventListener("touchcancel",reset,true);
   host.addEventListener("click",click,true);
-  return()=>{reset();host.removeEventListener("touchstart",start,true);host.removeEventListener("touchmove",move,true);host.removeEventListener("touchend",end,true);host.removeEventListener("touchcancel",reset,true);host.removeEventListener("click",click,true);};
+  return()=>{reset();host.removeEventListener("touchstart",start,true);host.removeEventListener("touchmove",move,true);doc.removeEventListener("touchend",end,true);host.removeEventListener("touchcancel",reset,true);host.removeEventListener("click",click,true);};
 }

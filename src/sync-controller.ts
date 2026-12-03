@@ -1,4 +1,4 @@
-import {Platform,Component,MarkdownView,TFile,TFolder,Notice,requestUrl,type App} from "obsidian";
+import {Component,MarkdownView,TFile,TFolder,Notice,requestUrl,type App} from "obsidian";
 import {SyncEngine,type SyncReport,type Resolution} from "./sync-engine";
 import {ObsidianSyncSource} from "./sync-source";
 import {SnapshotRepository} from "./sync-storage";
@@ -124,8 +124,8 @@ export class SyncController extends Component{
     if(!path||!view||view.getMode()!=="source"||!this.editor(view)?.richActive||this.suspended.has(path)||this.collaboration.has(path)||!this.canCollaborate(path)||this.editingViews(path).length!==1)return;
     const failure=this.autoJoinFailures.get(path);
     if(failure&&Date.now()<failure.until){this.scheduleAutoCollaboration(failure.until-Date.now());return;}
-    if(this.busy||this.scheduling||Platform.isMobile&&this.editor(view)?.inputEngaged){this.scheduleAutoCollaboration(500);return;}
-    try{const joined=await this.joinCollaboration(path,true);this.autoJoinFailures.delete(path);if(!joined)this.scheduleAutoCollaboration(500);}
+    if(this.busy||this.scheduling){this.scheduleAutoCollaboration(500);return;}
+    try{const joined=await this.joinCollaboration(path,true);if(!joined)this.scheduleAutoCollaboration(500);}
     catch(error){
       if(this.disposed||!this.canCollaborate(path))return;
       const attempt=(failure?.attempt??0)+1,delay=Math.min(60000,2000*2**Math.min(5,attempt-1));
@@ -158,7 +158,7 @@ export class SyncController extends Component{
       realtimeUrl(url,config.allowHttp);
       const credentials=await this.credentials(config,purpose);
       const document=this.paused.get(path)||path;
-      const valid=()=>!this.disposed&&generation===this.collaborationGeneration&&this.editingViews(path).length===1&&this.editingViews(path)[0]===view&&!!this.editor(view)?.richActive&&(!automatic||this.app.workspace.getActiveViewOfType(MarkdownView)===view&&(!Platform.isMobile||!this.editor(view)?.inputEngaged));
+      const valid=()=>!this.disposed&&generation===this.collaborationGeneration&&this.editingViews(path).length===1&&this.editingViews(path)[0]===view&&!!this.editor(view)?.richActive&&(!automatic||this.app.workspace.getActiveViewOfType(MarkdownView)===view);
       if(!valid())return false;
       await this.job(tr("Protecting note before collaboration","加入协作前创建保护快照"),()=>this.engine.protectNote("vault/"+path));
       if(!valid())return false;
@@ -175,11 +175,15 @@ export class SyncController extends Component{
       session.onDispose=confirmed=>{
         if(this.collaboration.get(path)!==session)return;
         this.collaboration.delete(path);
-        if(session.sourceMismatch){
+        if(session.sourceMismatch||session.suspendOnFailure){
           this.suspended.add(path);
-          this.reportCollaborationError(tr("Local Markdown differs from the recorded collaboration revisions. The local note was retained; automatic collaboration is paused for this note.","本地 Markdown 与协作房间的已记录版本不一致。已保留本地笔记，并暂停该笔记的自动协作。"));
-        }
-        if(confirmed||session.sourceMismatch&&!hadProtection){this.paused.delete(path);void this.persistPaused().catch(e=>this.reportCollaborationError(e));}
+          this.reportCollaborationError(session.sourceMismatch?tr("Local Markdown differs from the recorded collaboration revisions. The local note was retained; automatic collaboration is paused for this note.","本地 Markdown 与协作房间的已记录版本不一致。已保留本地笔记，并暂停该笔记的自动协作。"):tr("The local editor remains available. Collaboration paused: ","本地编辑器仍可使用，协作已暂停：")+session.failure);
+        }else if(session.failure){
+          const attempt=(this.autoJoinFailures.get(path)?.attempt??0)+1,delay=Math.min(60000,2000*2**Math.min(5,attempt-1));
+          this.autoJoinFailures.set(path,{until:Date.now()+delay,attempt});
+          if(attempt===1)this.reportCollaborationError(tr("The local editor remains available. Collaboration connection failed: ","本地编辑器仍可使用，协作连接失败：")+session.failure);
+        }else this.autoJoinFailures.delete(path);
+        if(confirmed||!session.adopted&&!hadProtection){this.paused.delete(path);void this.persistPaused().catch(e=>this.reportCollaborationError(e));}
         this.engine.mark("vault/"+path);this.queueChange();this.collaborationChanged();this.emit();this.scheduleAutoCollaboration();
       };
       this.collaboration.set(path,session);this.collaborationChanged();this.emit();return true;

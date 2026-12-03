@@ -51,6 +51,9 @@ export class CollaborationSession {
   status:Status="connecting";
   error="";
   initialized=false;
+  adopted=false;
+  failure="";
+  suspendOnFailure=false;
   private closed=false;
   closing=false;
   private batch:Uint8Array[]=[];
@@ -96,6 +99,7 @@ export class CollaborationSession {
   subscribe(fn:()=>void){this.listeners.add(fn);return()=>this.listeners.delete(fn);}
   private emit(){for(const fn of this.listeners)fn();this.statusChanged?.();}
   get members(){return [...this.awareness.getStates()].map(([id,state])=>({id,name:typeof state.name==="string"?state.name.slice(0,80):"",color:typeof state.color==="string"&&/^#[a-f0-9]{6}$/i.test(state.color)?state.color:"#888888",local:id===this.doc.clientID})).filter(s=>s.name);}
+  adopt(){if(this.editable&&!this.adopted){this.adopted=true;this.emit();}}
   get confirmed(){return this.initialized&&!this.dirty&&!this.pending.size&&this.ready&&!this.localError;}
   get editable(){return this.initialized&&this.acceptedSource&&this.status!=="error"&&this.status!=="closed";}
   private setStatus(status:Status,error=""){this.status=status;this.error=error;this.emit();}
@@ -104,9 +108,12 @@ export class CollaborationSession {
     this.started=true;this.bootstrap=bootstrap;this.statusChanged=statusChanged;this.initialSource=source;this.currentMarkdown=currentMarkdown;
     try{
       this.initialHash=await projectionHash(source);
+      if(this.closed)return;
       this.cipher=await RoomCrypto.create(this.config);
+      if(this.closed)return;
       this.cache=this.cacheFactory?.(this.cipher.room);
       const saved=await this.cache?.read();
+      if(this.closed)return;
       if(saved)this.cached=await this.cipher.open(saved,"cache");
       if(!this.closed)this.connect();
     }catch(e){this.fail(e);}
@@ -147,12 +154,16 @@ export class CollaborationSession {
     });
   }
   private fail(error:unknown){
+    this.abort(error instanceof Error?error.message:String(error),this.sourceMismatch||this.adopted);
+  }
+  /** Failed preparation has never accepted user input or written Markdown.
+   * Active rooms retain their local projection/cache on terminal failure. */
+  abort(message:string,suspend:boolean){
     if(this.closed)return;
-    this.setStatus("error",error instanceof Error?error.message:String(error));this.ready=false;
+    this.failure=message;this.suspendOnFailure=suspend;
+    this.ready=false;this.closing=true;this.setStatus("error",message);
     this.socket?.close(4008,"Client error");
-    // Do not leave an automatically opened file in a blank/read-only room
-    // or upload unrecognized cached state after a source mismatch.
-    if(this.sourceMismatch)queueMicrotask(()=>this.dispose());
+    queueMicrotask(()=>this.dispose());
   }
   private connect(){
     if(this.closed)return;
@@ -177,7 +188,7 @@ export class CollaborationSession {
       if(this.pending.size||this.batch.length)this.dirty=true;this.pending.clear();this.ready=false;this.clearBatch();
       for(const client of this.remoteClients.values())removeAwarenessStates(this.awareness,[client],REMOTE);
       this.remoteClients.clear();
-      if(this.status==="error"||event.code===1008){this.setStatus("error",this.error||"Collaboration authentication or protocol rejected");return;}
+      if(this.status==="error"||event.code===1008){this.fail(Error(this.error||"Collaboration authentication or protocol rejected"));return;}
       this.setStatus("offline","Reconnecting");
       this.retryTimer=setTimeout(()=>this.connect(),this.retry);this.retry=Math.min(15000,this.retry*2);
     };
@@ -203,13 +214,15 @@ export class CollaborationSession {
     }
     if(message.type==="update"){
       if(!Number.isSafeInteger(message.seq)||message.seq<=this.sequence||(this.sequence&&message.seq!==this.sequence+1))throw Error("Collaboration sequence mismatch");
-      Y.applyUpdate(this.doc,await this.cipher!.open(message.data,"update"),REMOTE);
+      const update=await this.cipher!.open(message.data,"update");if(this.closed)return;
+      Y.applyUpdate(this.doc,update,REMOTE);
       this.sequence=message.seq;this.sinceCompact++;return;
     }
     if(message.type==="ready"){
       if(message.seq!==this.sequence)throw Error("Collaboration replay incomplete");
       this.retry=1000;
       if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;this.dirty=true;}
+      if(!this.doc.get("root",Y.XmlText).length)throw Error("Collaboration replay contains no document root");
       await this.verifySource();
       this.ready=true;this.initialized=true;
       if(this.dirty&&!this.pending.size)this.queueUpdate(Y.encodeStateAsUpdate(this.doc));
