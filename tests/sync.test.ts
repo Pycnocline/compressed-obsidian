@@ -145,6 +145,29 @@ test("workspace index deletion is a conflict, never automatically published or a
   assert.equal(r.conflicts.length,1);assert.equal((await repo.head()).entries.length,1);
 });
 
+test("new notes in interrupted collaboration publish their initial files and index without releasing protection",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"compressed-sync-first-collab-"));
+  const server=createSyncServer({root:join(dir,"remote"),username:"sync",password:"test-secret"});
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await rm(dir,{recursive:true,force:true});});
+  const url="http://127.0.0.1:"+(server.address() as {port:number}).port+"/vault/test/",creds={password:"test-secret",passphrase:"test encryption phrase 12345"};
+  const remote=()=>new WebDavRepository(url,true,"sync",creds,transport),ra=remote(),rb=remote();
+  const a=new MemorySource(),b=new MemorySource(),A=new SyncEngine(a,new SnapshotRepository(new FileAdapter(dir),"a")),B=new SyncEngine(b,new SnapshotRepository(new FileAdapter(dir),"b"));
+  const note="vault/Compressed Workspace/notes/new.md",id="new-room";
+  a.set(INDEX_KEY,JSON.stringify(emptyIndex()));await A.sync(ra,scope);await B.sync(rb,scope);
+  a.set(note,"new collaborative note");a.files.get(note)!.id=id;
+  a.set(INDEX_KEY,JSON.stringify({...emptyIndex(),resources:[{id,path:note.slice(6),title:"New",updated:1}]}));
+  const protectedPath=(key:string)=>key===note;
+  const first=await A.sync(ra,scope,undefined,false,false,true,()=>false,protectedPath);
+  assert.equal(first.pushed,2);assert.deepEqual(first.deferred,[]);assert.deepEqual(first.conflicts,[]);
+  assert.equal((await B.sync(rb,scope)).pulled,2);assert.equal(b.text(note),"new collaborative note");
+  assert.equal(JSON.parse(b.text(INDEX_KEY)!).resources[0].id,id);
+  // Subsequent ordinary snapshots must still respect the room protection.
+  a.set(note,"local draft still in room");
+  const later=await A.sync(ra,scope,undefined,false,false,true,()=>false,protectedPath);
+  assert.equal(later.pushed,0);assert.deepEqual(later.deferred,[note]);
+  assert.equal((await B.sync(rb,scope)).pulled,0);assert.equal(b.text(note),"new collaborative note");
+});
 test("protected resource renames defer only their paths and index; independent incoming notes still arrive",async t=>{
   const dir=await mkdtemp(join(tmpdir(),"compressed-sync-protected-"));
   const server=createSyncServer({root:join(dir,"remote"),username:"sync",password:"test-secret"});

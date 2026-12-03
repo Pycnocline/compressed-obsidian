@@ -298,6 +298,19 @@ export class SyncEngine {
         for(const other of edges.get(path)??[])if(!protectedPaths.has(other)){protectedPaths.set(other,owner);queue.push(other);}
       }
     }
+    // A room may be created immediately after a local managed note. Its
+    // first ordinary file publication is necessary for other clients to
+    // discover and open the room. Permit creation only: never overwrite a
+    // remote version, resurrect a known deletion, or split a renamed identity.
+    const knownIds=new Set([...head.entries,...(baseline?.entries??[])].flatMap(e=>e.id?[e.id]:[]));
+    const knownHashes=new Set([...(baseline?.entries??[])].filter(e=>!e.id&&!l.has(e.path)).map(e=>e.hash));
+    const relatedOwners=new Set([...protectedPaths].filter(([path,owner])=>path!==owner).map(([,owner])=>owner));
+    for(const c of allActions){
+      if(protectedPaths.get(c.path)===c.path&&c.action==="push"&&isVaultNote(c.path)&&c.local&&!c.remote&&!c.base&&
+        !!c.local.id&&!knownIds.has(c.local.id)&&!knownHashes.has(c.local.hash)&&!relatedOwners.has(c.path)){
+        protectedPaths.delete(c.path);
+      }
+    }
     for(const c of allActions){
       const owner=protectedPaths.get(c.path);
       if(owner&&c.action!=="equal")defer(report,c,owner===c.path?"collaboration":"related-collaboration",owner===c.path?undefined:owner);

@@ -252,8 +252,8 @@ export class SyncSettingsView {
     text(collabConnection,tr("Password","密码"),"",v=>collabPassword=v,"",true,tr("Leave blank to keep saved credentials.","留空保留已保存的凭证。"));
     text(collabConnection,tr("Encryption passphrase","加密口令"),"",v=>collabPhrase=v,"",true);
     text(collabOptions,tr("Display name","协作显示名称"),this.draft.collaborationName,v=>this.draft.collaborationName=v,"",false,tr("Defaults to your service username.","未指定时使用服务账号名称。"));
-    toggle(collabOptions,tr("Show collaboration status","显示协作状态"),"showCollaborationStatus",tr("Show a compact status in the native desktop status bar or phone header only when another collaborator is present. Does not affect collaboration.","仅在有其他协作者时于桌面原生状态栏或手机顶部栏显示简略状态；不影响协作功能。"));
-    guide(collabOptions,tr("A safety snapshot is retained before joining. Active collaborative documents use the CRDT channel; ordinary file synchronization resumes after confirmed exit. Interrupted sessions are recovered on reopening.","加入协作前保留保护快照。协作期间使用 CRDT 通道；确认退出后恢复普通文件同步。意外中断后重新打开笔记可恢复协作。"));
+    toggle(collabOptions,tr("Show collaboration status","显示协作状态"),"showCollaborationStatus",tr("Show connection state and online members in the desktop status bar or mobile header, even when you are alone. Does not affect collaboration.","在桌面状态栏或移动端顶部栏显示连接状态和在线人数，即使只有自己在线；不影响协作功能。"));
+    guide(collabOptions,tr("New notes are published by file sync so other devices can discover them. During collaboration, edits use the real-time channel. Interrupted edits can be recovered by reopening the note or backed up before resuming file sync.","新笔记通过文件同步发布，其他设备可以找到并加入。协作期间正文通过实时通道传输；协作中断后可重新打开笔记恢复，或备份后恢复普通同步。"));
     updateCollab=()=>{
       const canReuse=syncBackend!=="off"&&backendCapabilities(syncBackend).realtime;
       if(collabMode==="sync"&&!canReuse)collabMode="off";
@@ -438,19 +438,23 @@ export class SyncSettingsView {
     if(r.deferred.length){
       new Setting(this.reportEl).setName(tr("Pending changes","待处理变更")+" ("+r.deferred.length+")").setHeading();
       const explanations:Record<DeferredReason,string>={
-        collaboration:tr("Protected by an active or interrupted collaboration session.","此文件处于实时协作或中断协作保护状态。"),
+        collaboration:tr("This note has an active or interrupted collaboration session.","此笔记存在进行中或中断的实时协作。"),
         "related-collaboration":tr("Another path of this resource is protected by collaboration.","此资源的关联路径处于协作保护状态。"),
         rename:tr("A related rename or backlink update must be completed safely first.","须先安全处理关联重命名或回链更新。"),
-        index:tr("The workspace index depends on an unresolved structural file change.","工作台索引依赖尚未完成的文件新增、删除或重命名。"),
+        index:tr("Automatically follows the related note. Resolve that note first; the workspace index needs no separate resolution.","处理关联笔记后会自动同步工作台索引，无需单独处理。"),
         profile:tr("The associated plugin configuration is pending.","关联插件配置尚未同步。"),
         "open-or-changed":tr("An open editor or a changed local version prevented a safe write. Close the affected tab, then retry.","打开的编辑器或本地版本变化阻止了安全写入。请关闭对应标签页后重试。"),
       };
       const details=new Map(r.deferredDetails?.map(d=>[d.path,d]));
       for(const path of r.deferred.slice(0,100)){
-        const d=details.get(path),direction=d?.direction==="upload"?tr("Upload","上传"):d?.direction==="download"?tr("Receive","接收"):d?.direction==="conflict"?tr("Reconcile","核对"):tr("Pending","待处理");
+        const d=details.get(path),direction=d?.direction==="upload"?tr("Upload","上传"):d?.direction==="download"?tr("Receive","接收"):d?.direction==="conflict"?tr("Synchronize","同步"):tr("Pending","待处理");
         const row=new Setting(this.reportEl).setName(c.syncIssueTitle(path)).setDesc(direction+" · "+(d?explanations[d.reason]:explanations["open-or-changed"])+(d?.related?" · "+tr("Depends on: ","关联：")+c.syncIssueTitle(d.related):""));
         row.descEl.createDiv({cls:"compressed-sync-issue-path",text:path});
-        const protectedKey=d?.reason==="collaboration"?path:d?.reason==="related-collaboration"?d.related:undefined;
+        // An index dependency is an effect of the underlying issue, not an
+        // independent conflict. Offer the same safe recovery on its card.
+        const dependency=d?.reason==="index"&&d.related?details.get(d.related):undefined;
+        const protection=d?.reason==="index"?dependency:d;
+        const protectedKey=protection?.reason==="collaboration"?protection.path:protection?.reason==="related-collaboration"?protection.related:undefined;
         const closePaths=[path,d?.related].filter((x):x is string=>!!x&&x.startsWith("vault/")&&x!==INDEX_KEY).map(x=>x.slice(6)).filter(x=>c.hasOpenSyncNote(x));
         if(!protectedKey&&closePaths.length&&(d?.reason==="rename"||d?.reason==="open-or-changed")){
           row.addButton(b=>b.setButtonText(tr("Close tabs and retry","关闭标签并重试")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Close affected tabs","关闭相关标签页"),tr("Save the current edits, close the affected Markdown tabs and retry synchronization.","保存当前编辑内容，关闭相关 Markdown 标签页后重新同步。"),async()=>{for(const file of new Set(closePaths))await c.closeSyncNote(file);await c.sync();})));
@@ -458,11 +462,15 @@ export class SyncSettingsView {
         if(protectedKey?.startsWith("vault/")){
           const owner=protectedKey.slice(6),state=c.protectedNoteState(owner);
           if(state.active){
-            row.addButton(b=>b.setButtonText(tr("End collaboration and retry","结束协作并重试")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("End collaboration","结束协作"),tr("Wait for the room to confirm local edits, then leave it and retry normal file sync.","先确认协作修改已提交，再退出房间并重试普通同步。"),async()=>{await c.toggleCollaboration(owner);if(d?.structural)await c.closeSyncNote(owner);await c.sync();})));
+            row.descEl.createDiv({text:tr("Edits are being sent through real-time collaboration. Normal file updates resume after the room is safely closed.","正文通过实时协作传输；安全退出房间后，自动恢复普通文件同步。")});
+            row.addButton(b=>b.setButtonText(tr("Finish collaboration and sync","结束协作并同步")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("End collaboration","结束协作"),tr("Wait for the room to confirm local edits, then leave it and retry normal file sync.","先确认协作修改已提交，再退出房间并重试普通同步。"),async()=>{await c.toggleCollaboration(owner);if(protection?.structural)await c.closeSyncNote(owner);await c.sync();})));
           }else if(state.protected){
-            row.addButton(b=>b.setButtonText(state.exists?tr("Release protection","解除文件保护"):tr("Recover missing file","恢复缺失文件")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Recover interrupted collaboration","恢复中断协作"),state.exists?tr("Create a local safety snapshot and retain the room cache before resuming normal sync.","创建本地保护快照并保留协作缓存，再恢复普通文件同步。"):tr("Recover the verified remote file without publishing a deletion. Retain the collaboration cache and create a safety snapshot.","接收经过校验的远端文件，不向远端提交删除；保留协作缓存并创建保护快照。"),async()=>{await c.releaseProtectedNote(owner);await c.sync();})));
+            row.descEl.createDiv({text:tr("An earlier collaboration did not finish cleanly. Reopen the note to continue collaboration, or back up the local copy and resume normal synchronization here.","上次协作未正常结束。可重新打开笔记继续协作，也可以在此备份本地版本并恢复普通同步。")});
+            if(state.exists&&c.settings.collaborationMode!=="off")row.addButton(b=>b.setButtonText(tr("Continue collaboration","继续协作")).setDisabled(c.busy||this.unsaved).onClick(()=>void this.run(()=>c.resumeProtectedCollaboration(owner),()=>{(this.app as App&{setting?:{close():void}}).setting?.close();})));
+            row.addButton(b=>b.setButtonText(state.exists?tr("Back up and sync","备份并同步"):tr("Recover missing file","恢复缺失文件")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Resume normal file synchronization","恢复普通文件同步"),state.exists?tr("Create a local safety snapshot and retain the room cache before resuming normal sync.","创建本地保护快照并保留协作缓存，再恢复普通文件同步。"):tr("Recover the verified remote file without publishing a deletion. Retain the collaboration cache and create a safety snapshot.","接收经过校验的远端文件，不向远端提交删除；保留协作缓存并创建保护快照。"),async()=>{await c.releaseProtectedNote(owner);await c.sync();})));
           }
         }
+        if(!row.settingEl.querySelector("button"))row.addButton(b=>b.setButtonText(tr("Retry sync","重试同步")).setDisabled(c.busy||this.unsaved).onClick(()=>void this.run(()=>c.sync())));
       }
       if(r.deferred.length>100)this.reportEl.createEl("p",{text:tr("Showing the first 100 pending changes; retry to refresh the list.","仅显示前 100 项待处理变更；重试后刷新列表。")});
     }

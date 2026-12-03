@@ -51,7 +51,7 @@ export class SyncController extends Component{
   private joining=new Set<string>();
   private suspended=new Set<string>();
   private autoJoinTimer?:ReturnType<typeof setTimeout>;
-  private autoJoinFailures=new Map<string,{until:number;attempt:number}>();
+  private autoJoinFailures=new Map<string,{until:number;attempt:number;reason?:string}>();
   private collaborationGeneration=0;
   private get collaborationDir(){return this.app.vault.configDir+"/plugins/compressed-obsidian/collaboration";}
   private async ensureCollaborationDir(){
@@ -109,6 +109,25 @@ export class SyncController extends Component{
   isCollaborating(path:string){return this.collaboration.has(path);}
   collaborationPaused(path:string){return this.suspended.has(path);}
   collaborationFor(path:string){const session=this.collaboration.get(path);return session?.closing?undefined:session;}
+  collaborationStatus(path:string,view?:MarkdownView):{state:string;label:string;detail:string}{
+    const session=this.collaboration.get(path),failure=this.autoJoinFailures.get(path),members=session?.members??[];
+    const detail=members.map(m=>m.name+(m.local?tr(" (this device)","（本机）"):"")).join(", ");
+    if(session?.closing)return {state:"connecting",label:tr("Finishing collaboration","正在结束协作"),detail};
+    if(session){
+      if(session.status==="online"&&(session.adopted||session.draftConnected))return {state:"online",label:tr("Collaboration","协作")+" · "+Math.max(1,members.length)+tr(" online"," 人在线"),detail};
+      if(session.status==="offline")return {state:"offline",label:tr("Reconnecting","协作重连中"),detail:session.error||detail};
+      if(session.status==="error")return {state:"error",label:tr("Connection failed","协作连接失败"),detail:session.error};
+      return {state:"connecting",label:tr("Joining collaboration","正在接入协作"),detail:session.error||detail};
+    }
+    if(this.config.collaborationMode==="off")return {state:"off",label:tr("Collaboration off","协作未启用"),detail:tr("Enable real-time collaboration in synchronization settings.","在同步设置中启用实时协作。")};
+    if(this.joining.has(path))return {state:"connecting",label:tr("Joining collaboration","正在接入协作"),detail:""};
+    if(this.suspended.has(path)||this.paused.has(path)&&view?.getMode()!=="source")return {state:"paused",label:tr("Collaboration paused","协作已暂停"),detail:tr("Local content is retained. Reopen in rich-text editing mode or choose Continue collaboration. You can also back up and resume normal file sync.","本地内容已保留。重新以富文本编辑模式打开，或选择继续协作；也可备份后恢复普通同步。")};
+    if(failure)return {state:"error",label:tr("Retrying collaboration","协作连接失败，重试中"),detail:failure.reason??""};
+    if(view?.getMode()!=="source")return {state:"idle",label:tr("Collaboration: reading","协作 · 阅读模式"),detail:tr("Switch to rich-text editing to join the room.","切换到富文本编辑模式即可进入房间。")};
+    if(this.editingViews(path).length!==1)return {state:"paused",label:tr("Collaboration: multiple panes","协作 · 多窗格"),detail:tr("Keep only one editing pane for this note.","请只保留一个该笔记的编辑窗格。")};
+    if(!view||!this.editor(view)?.richActive)return {state:"idle",label:tr("Collaboration: local editor","协作 · 本地编辑"),detail:tr("Collaboration requires the replacement rich-text editor.","实时协作需要使用替换后的富文本编辑器。")};
+    return {state:"connecting",label:tr("Waiting to join","等待加入协作"),detail:""};
+  }
   private editingViews(path:string){
     return this.app.workspace.getLeavesOfType("markdown").map(l=>l.view).filter((v):v is MarkdownView=>v instanceof MarkdownView&&v.file?.path===path&&v.getMode()==="source");
   }
@@ -130,7 +149,7 @@ export class SyncController extends Component{
     catch(error){
       if(this.disposed||!this.canCollaborate(path))return;
       const attempt=(failure?.attempt??0)+1,delay=Math.min(60000,2000*2**Math.min(5,attempt-1));
-      this.autoJoinFailures.set(path,{until:Date.now()+delay,attempt});
+      this.autoJoinFailures.set(path,{until:Date.now()+delay,attempt,reason:String(error)});this.emit();
       if(attempt===1)this.reportCollaborationError(error);
       this.scheduleAutoCollaboration(delay);
     }
@@ -148,7 +167,7 @@ export class SyncController extends Component{
   }
   private async joinCollaboration(path:string,automatic:boolean){
     if(!this.canCollaborate(path))throw Error(tr("Configure a collaboration service first.","请先配置实时协作服务。"));
-    this.joining.add(path);
+    this.joining.add(path);this.emit();
     const generation=this.collaborationGeneration;
     try{
       await this.loadPaused();
@@ -181,14 +200,14 @@ export class SyncController extends Component{
           this.reportCollaborationError(session.sourceMismatch?tr("Local Markdown differs from the recorded collaboration revisions. The local note was retained; automatic collaboration is paused for this note.","本地 Markdown 与协作房间的已记录版本不一致。已保留本地笔记，并暂停该笔记的自动协作。"):tr("The local editor remains available. Collaboration paused: ","本地编辑器仍可使用，协作已暂停：")+session.failure);
         }else if(session.failure){
           const attempt=(this.autoJoinFailures.get(path)?.attempt??0)+1,delay=Math.min(60000,2000*2**Math.min(5,attempt-1));
-          this.autoJoinFailures.set(path,{until:Date.now()+delay,attempt});
+          this.autoJoinFailures.set(path,{until:Date.now()+delay,attempt,reason:session.failure});
           if(attempt===1)this.reportCollaborationError(tr("The local editor remains available. Collaboration connection failed: ","本地编辑器仍可使用，协作连接失败：")+session.failure);
         }else this.autoJoinFailures.delete(path);
         if(confirmed||!session.adopted&&!session.hasMergedDraft&&!hadProtection){this.paused.delete(path);void this.persistPaused().catch(e=>this.reportCollaborationError(e));}
         this.engine.mark("vault/"+path);this.queueChange();this.collaborationChanged();this.emit();this.scheduleAutoCollaboration();
       };
       this.collaboration.set(path,session);this.collaborationChanged();this.emit();return true;
-    }finally{this.joining.delete(path);}
+    }finally{this.joining.delete(path);this.emit();}
   }
   async releaseProtectedNote(path:string){
     await this.loadPaused();
@@ -210,6 +229,16 @@ export class SyncController extends Component{
       }
       this.paused.delete(path);await this.persistPaused();this.engine.mark(key);this.queueChange();
     });
+  }
+  async resumeProtectedCollaboration(path:string){
+    await this.loadPaused();
+    const file=this.app.vault.getFileByPath(path);
+    if(!file||this.config.collaborationMode==="off")throw Error(tr("Enable collaboration and make sure the note exists.","请先启用实时协作并确认笔记存在。"));
+    this.suspended.delete(path);this.autoJoinFailures.delete(path);
+    const leaf=this.app.workspace.getLeavesOfType("markdown").find(l=>l.getViewState()?.state?.file===path)??this.app.workspace.getLeaf("tab");
+    await leaf.openFile(file,{state:{mode:"source",source:false}});
+    this.app.workspace.setActiveLeaf(leaf,{focus:false});
+    this.scheduleAutoCollaboration(0);this.emit();
   }
   protectedNoteState(path:string){return {protected:this.paused.has(path),active:this.collaboration.has(path),exists:!!this.app.vault.getFileByPath(path)};}
   hasOpenSyncNote(path:string){return this.app.workspace.getLeavesOfType("markdown").some(l=>l.getViewState()?.state?.file===path);}

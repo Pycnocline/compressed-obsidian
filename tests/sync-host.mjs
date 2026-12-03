@@ -177,7 +177,8 @@ try{
     await wait(()=>b.ev("!!"+page),"dedicated mobile issues settings page");
     await wait(()=>b.ev(page+".textContent.includes('Pending changes')&&"+page+".textContent.includes('collaboration')&&"+page+".textContent.includes('Issue-protected.md')"),"specific protected reason and path");
     const click=(title,root=page)=>b.ev("(()=>{const e=[...("+root+").querySelectorAll('button')].find(e=>e.textContent==="+JSON.stringify(title)+");if(!e||e.disabled)return false;e.click();return true})()");
-    assert(await click("Release protection"));
+    assert(await b.ev("(()=>{const row=[...("+page+").querySelectorAll('.setting-item')].find(e=>e.querySelector('.setting-item-name')?.textContent==='Workspace index');return row?.textContent.includes('Automatically follows the related note')&&[...row.querySelectorAll('button')].some(b=>b.textContent==='Back up and sync')})()"),"dependent index explains and offers the same recovery action");
+    assert(await click("Back up and sync"));
     await wait(()=>b.ev("!![...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))"),"release confirmation");
     assert(await click("Confirm","[...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))"));
     await wait(()=>b.ev("!!app.vault.getFileByPath("+JSON.stringify(next)+")&&!app.vault.getFileByPath("+JSON.stringify(old)+")&&!"+controller+".busy"),"release and rename applied",30000);
@@ -208,7 +209,32 @@ try{
     assert.equal(await disk(a,fresh),await disk(b,fresh));
     assert((await b.ev(expression("return (await (await "+controller+".remote()).head()).entries.some(e=>e.path==="+JSON.stringify("vault/"+fresh)+")"))),"remote file not deleted");
     await b.ev("app.setting.close()");
-    for(const host of [a,b])await settings(host,{mergeNotes:true});
+    // A brand-new note joins a room before its initial file synchronization.
+    // Other devices must be able to discover it without ending the room.
+    const newRoom=await a.ev(expression("const s="+store+";const f=await s.createNote('New active collaboration', 'all', 'first room body\\n');await s.flush();return f.path"));
+    const room=controller+".collaborationFor("+JSON.stringify(newRoom)+")";
+    const open=(host,mode="source")=>host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+JSON.stringify(newRoom)+"),{state:{mode:"+JSON.stringify(mode)+",source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});"));
+    await settings(a,{collaborationMode:"sync"});await open(a);
+    await wait(()=>a.ev(room+"?.adopted&&"+room+"?.confirmed"),"new unsynced room ready");
+    assert(await a.ev(controller+".paused.has("+JSON.stringify(newRoom)+")"),"room protection active");
+    assertClean(await sync(a));assertClean(await sync(b));
+    assert((await disk(b,newRoom)).includes("first room body"));
+    assert(await a.ev(room+"?.adopted"),"initial file publication must not end the room");
+    await settings(b,{collaborationMode:"sync"});
+    await open(b,"preview");
+    await wait(()=>b.ev("document.querySelector('.compressed-collab-indicator-phone:not([hidden])')?.textContent.includes('reading')"),"reading mode explains how to join");
+    await b.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:'header'});"));
+    await open(b);
+    await wait(()=>b.ev(room+"?.adopted&&"+room+"?.members.length===2"),"new room discovered and joined");
+    await wait(()=>b.ev("(()=>{const e=document.querySelector('.compressed-collab-indicator-phone:not([hidden])');return e?.dataset.state==='online'&&e.textContent.includes('2 online')&&e.getBoundingClientRect().width>0})()"),"top-toolbar mode still shows collaboration status");
+    await b.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:'keyboard'});"));
+    await wait(()=>b.ev("document.querySelector('.compressed-collab-indicator-phone:not([hidden])')?.dataset.state==='online'"),"keyboard-toolbar mode shows status");
+    for(const host of [a,b]){
+      await close(host,newRoom);
+      await wait(()=>host.ev("!"+room+"&&!"+controller+".paused.has("+JSON.stringify(newRoom)+")"),"new room safely closed");
+      await settings(host,{collaborationMode:"off",mergeNotes:true});
+    }
+    assertClean(await sync(a));assertClean(await sync(b));
   });
   await step("Unapproved plugin profile is inert; approved installation and config reload use native host methods",async()=>{
     const createFixture=expression("const dir=app.vault.configDir+'/plugins/"+fixture+"',a=app.vault.adapter;await a.mkdir(dir);await a.write(dir+'/manifest.json',"+JSON.stringify(JSON.stringify(manifest))+");await a.write(dir+'/main.js',"+JSON.stringify(fixtureCode)+");await a.write(dir+'/data.json','{\"value\":1}');await app.plugins.loadManifest(dir);await app.plugins.enablePluginAndSave("+JSON.stringify(fixture)+");await app.plugins.saveConfig()");
@@ -314,7 +340,7 @@ try{
       await wait(()=>host.ev(session+"?.adopted&&"+session+"?.status==='online'&&("+rich+")?.isContentEditable"),"rich collaboration online",12000).catch(async e=>{console.log("Collaboration startup diagnostic",await host.ev("JSON.stringify({session:"+session+"?{status:"+session+".status,error:"+session+".error,initialized:"+session+".initialized,started:"+session+".started}:null,rich:!!("+rich+"),editable:("+rich+")?.isContentEditable,notice:[...document.querySelectorAll('.notice')].map(x=>x.textContent),state:document.querySelector('.compressed-collab-status')?.textContent})"));throw e;});
       if(host===a){
         assert.equal(await a.ev(session+".members.length"),1);
-        assert(await a.ev("!document.querySelector('.compressed-collab-status')&&!document.querySelector('.compressed-collab-indicator:not([hidden])')"),"solo collaboration does not display a status");
+        await wait(()=>a.ev("document.querySelector('.status-bar .compressed-collab-indicator:not([hidden])')?.dataset.state==='online'&&document.querySelector('.status-bar .compressed-collab-indicator').textContent.includes('1 online')"),"solo collaboration explicitly shows online state");
         await edit(a,"node.spliceText(node.getTextContentSize(),0,' SOLO',true)");
         await wait(()=>a.ev(session+".confirmed"),"solo CRDT batched update acknowledged");
         assert.equal(await disk(b,file),base,"ordinary file sync is suspended during collaboration");
@@ -337,7 +363,7 @@ try{
     await b.send("Input.insertText",{text:" PHONE-Focus "});
     await wait(async()=> (await disk(a,file)).includes("PHONE-Focus"),"actual keyboard input reaches peer");
     await a.ev(session+".socket.close(4000,'presence focus fixture')");
-    await wait(()=>b.ev(session+".members.length===1&&!document.querySelector('.compressed-collab-indicator-phone')"),"peer left, solo status hidden");
+    await wait(()=>b.ev(session+".members.length===1&&document.querySelector('.compressed-collab-indicator-phone:not([hidden])')?.textContent.includes('1 online')"),"peer left, solo online status retained");
     assert(await b.ev("document.activeElement===window.__focusedRich&&window.__focusedRich===("+rich+")&&!!document.querySelector('.compressed-keyboard-open')"),"presence change must keep mobile keyboard and DOM");
     await b.send("Input.insertText",{text:" STILL-TYPING "});
     await wait(()=>b.ev(session+".members.length===2&&!!document.querySelector('.compressed-collab-indicator-phone:not([hidden])')"),"peer rejoined without remount");

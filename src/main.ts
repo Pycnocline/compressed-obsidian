@@ -39,7 +39,7 @@ export default class CompressedObsidian extends Plugin {
     this.dashboard=this.addChild(new Dashboard(this.app,this.workspaceController,noteCreation,()=>this.editorSettings,patch=>this.updateSettings({...this.editorSettings,...patch})));
 
     const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
-    this.collaborationIndicator=new CollaborationIndicator(this.app,this.addStatusBarItem(),()=>this.editorSettings,path=>syncController.collaborationFor(path));
+    this.collaborationIndicator=new CollaborationIndicator(this.app,this.addStatusBarItem(),()=>this.editorSettings,syncController);
     this.register(()=>this.collaborationIndicator?.dispose());
     this.app.workspace.onLayoutReady(()=>this.collaborationIndicator?.refresh());
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
@@ -92,14 +92,13 @@ export default class CompressedObsidian extends Plugin {
       const view=this.app.workspace.getActiveViewOfType(MarkdownView),path=view?.file?.path,controller=this.syncController;
       if(!path||!controller)return false;
       if(!checking){
-        const s=controller.collaborationFor(path);
-        const state=s?(s.status==="online"?(s.adopted||s.draftConnected?tr("Connected","已连接"):tr("Joining","正在接入")):s.status==="offline"?tr("Reconnecting","正在重连"):s.status==="error"?tr("Connection error","连接错误"):tr("Connecting","正在连接")):controller.collaborationPaused(path)?tr("Paused","已暂停"):controller.settings.collaborationMode==="off"?tr("Disabled","未启用"):tr("Not connected","未连接");
-        const members=s?.members??[],names=members.map(m=>m.name+(m.local?tr(" (this device)","（本机）"):"")).join("、");
-        new Notice(tr("Collaboration: ","协作：")+state+"\n"+tr("Participants: ","成员：")+members.length+(names?"\n"+names:"")+(s?.error?"\n"+s.error:""),8000);
+        const state=controller.collaborationStatus(path,view);
+        const members=controller.collaborationFor(path)?.members??[];
+        new Notice(tr("Collaboration: ","协作：")+state.label+"\n"+tr("Participants: ","成员：")+members.length+(state.detail?"\n"+state.detail:""),8000);
       }
       return true;
     }});
-    this.addCommand({id:"release-collaboration-protection",name:tr("Release interrupted collaboration protection","解除中断协作的文件保护"),checkCallback:checking=>{
+    this.addCommand({id:"release-collaboration-protection",name:tr("Back up interrupted note and resume file sync","备份中断协作的笔记并恢复普通同步"),checkCallback:checking=>{
       const path=this.app.workspace.getActiveFile()?.path;if(!path||!this.syncController||this.syncController.isCollaborating(path))return false;
       if(!checking)void this.syncController.releaseProtectedNote(path).then(()=>new Notice(tr("Note protected with a backup; normal synchronization resumed.","已备份当前笔记并恢复普通同步。"))).catch(e=>new Notice(String(e),8000));return true;
     }});
