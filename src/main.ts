@@ -43,6 +43,9 @@ export default class CompressedObsidian extends Plugin {
 
     const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
     this.agentWorkspace=this.addChild(new AgentWorkspace(this,this.app,()=>this.editorSettings.agent,new AgentVault(this.app,path=>syncController.agentEditAccess(path),(view,previous,next)=>[...this.editors].find(e=>e.owner===view)?.applyAgentEdit(previous,next)??false)));
+    const openAgent=()=>this.agentWorkspace?.open().catch(e=>{new Notice(String(e),8000);});
+    this.addCommand({id:"open-agent-workspace",name:tr("Open agent collaboration (Claude Code / Codex)","打开智能体协作（Claude Code / Codex）"),callback:()=>{void openAgent();}});
+    this.addRibbonIcon("bot",tr("Agent collaboration (Claude Code / Codex)","智能体协作（Claude Code / Codex）"),()=>{void openAgent();});
     this.collaborationIndicator=new CollaborationIndicator(this.app,this.addStatusBarItem(),()=>this.editorSettings,syncController);
     this.register(()=>this.collaborationIndicator?.dispose());
     this.app.workspace.onLayoutReady(()=>this.collaborationIndicator?.refresh());
@@ -52,7 +55,7 @@ export default class CompressedObsidian extends Plugin {
       const view = new SyncSettingsView(this.app, syncController, () => this.editorSettings, settings => this.updateSettings(settings), container,section,()=>settingsTab.openSyncSettings(this.manifest.id,"issues"));
       view.mount();
       return () => view.dispose();
-    });
+    },()=>openAgent());
     this.addSettingTab(settingsTab);
     this.addChild(new FileSyncIndicator(this.app,syncController,()=>settingsTab.openSyncSettings(this.manifest.id,"sync"),()=>settingsTab.openSyncSettings(this.manifest.id,"issues")));
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));

@@ -1432,6 +1432,39 @@ try{
     // Previous tests intentionally diverge their physical fixtures. Use independent
     // vaults and a repository namespace for the agent collaboration integration.
     const a=await launch("agent-desktop",false,false),b=await launch("agent-phone",true,false);
+    const rightPanel="(()=>{const leaves=app.workspace.getLeavesOfType('compressed-agent-workspace');if(leaves.length!==1)return false;let item=leaves[0];while(item&&item!==app.workspace.rightSplit)item=item.parent;return !!item;})()";
+    const visiblePanel="("+rightPanel+")&&!app.workspace.rightSplit.collapsed&&!!document.querySelector('.cw-agent-root textarea')";
+    const command="compressed-obsidian:open-agent-workspace";
+    for(const h of [a,b]){
+      await wait(()=>h.ev(rightPanel),"automatically created right sidebar "+(h===a?"desktop":"phone"));
+      if(h===a)await wait(()=>h.ev(visiblePanel),"desktop sidebar automatically revealed");
+      assert(await h.ev("!!app.commands.commands["+JSON.stringify(command)+"]"),"command registered without runner, note or settings");
+      await h.ev("app.workspace.rightSplit.collapse()");
+      await h.ev(expression("app.commands.executeCommandById('command-palette:open')"));
+      // The headless desktop host can attach native modals to another
+      // focused window document. Inspect the actual native palette elements.
+      const palette="app.internalPlugins.plugins['command-palette'].instance.modal";
+      await wait(()=>h.ev(palette+".isOpen&&"+palette+".inputEl.isConnected"),"real command palette");
+      await h.ev(expression("const input="+palette+".inputEl;input.value='Codex';input.dispatchEvent(new input.ownerDocument.defaultView.Event('input',{bubbles:true}))"));
+      const result="[..."+palette+".resultContainerEl.querySelectorAll('.suggestion-item')].find(e=>e.textContent.includes('Claude Code / Codex'))";
+      await wait(()=>h.ev("!!("+result+")"),"command searchable by Codex");
+      await h.ev("("+result+").click()");
+      await wait(()=>h.ev(visiblePanel),"command palette reveals right sidebar");
+      await h.ev("app.workspace.rightSplit.collapse()");
+      await h.ev(expression("app.setting.open();await app.setting.openTabById('compressed-obsidian')"));
+      const category="[...app.setting.tabContentContainer.querySelectorAll('.setting-item.mod-navigable')].find(e=>e.querySelector('.setting-item-name')?.textContent==='Agent collaboration')";
+      await wait(()=>h.ev("!!("+category+")"),"agent settings navigation");
+      await h.ev("("+category+").click()");
+      const entry="[...app.setting.tabContentContainer.querySelectorAll('.setting-item')].find(e=>e.querySelector('.setting-item-name')?.textContent==='Open agent collaboration')";
+      await wait(()=>h.ev("!!("+entry+")?.querySelector('button')"),"agent settings open button");
+      await h.ev("("+entry+").querySelector('button').click()");
+      await wait(()=>h.ev(visiblePanel),"settings button reveals right sidebar");
+      await h.ev("app.workspace.rightSplit.collapse()");
+      assert(await h.ev(rightPanel),"no duplicate views");
+      assert(await h.ev(appPlugin+".agentWorkspace.connected===false"),"startup must not start a runner");
+    }
+    console.log("PASS automatic right sidebar, searchable command palette and settings button on desktop and phone");
+
     const url="http://127.0.0.1:"+server.address().port+"/vault/agent-fixture/";
     const token="fixture-agent-secret-"+ "x".repeat(32),namespace="agent-fixture";
     const {server:runner,close:closeRunner}=createAgentServer({token,root:join(root,"agent-runner"),profiles:{fixture:{name:"Fixture ACP",command:process.execPath,args:[resolve("tests/acp-fixture.mjs")]}}});

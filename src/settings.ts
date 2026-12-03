@@ -145,6 +145,7 @@ export class EditorSettingsTab extends PluginSettingTab {
     private readonly readSettings: () => EditorSettings,
     private readonly saveSettings: (settings: EditorSettings) => Promise<void>,
     private readonly mountSync: (container: HTMLElement, section:SyncSettingsSection) => () => void,
+    private readonly openAgent: () => Promise<void>|undefined,
   ) {
     super(app, plugin);
   }
@@ -247,6 +248,7 @@ export class EditorSettingsTab extends PluginSettingTab {
 
   private agentGroups():Group[]{
     return [{type:"group",heading:tr("Agent runner","智能体运行端"),items:[
+      {name:tr("Open agent collaboration","打开智能体协作"),desc:tr("Open the Claude Code / Codex panel in the right sidebar.","在右侧栏打开 Claude Code / Codex 智能体面板。"),render:setting=>setting.addButton(b=>b.setButtonText(tr("Open","打开")).onClick(async()=>{(this.app as App&{setting?:{close():void}}).setting?.close();await this.openAgent();}))},
       {name:tr("Runner location","运行位置"),desc:tr("Local desktop: Node.js 22+ and installed ACP adapters. Mobile connects to a trusted remote runner. Only explicitly attached notes are sent.","桌面本机需安装 Node.js 22+ 与 ACP 适配器；手机连接可信远程运行端。仅发送明确附加的笔记。"),render:setting=>setting.addDropdown(d=>d.addOption("local",tr("Local desktop","本机桌面")).addOption("remote",tr("Remote runner","远程运行端")).setValue(this.readSettings().agent.location).onChange(value=>this.persist({...this.readSettings(),agent:{...this.readSettings().agent,location:value==="remote"?"remote":"local"}})))},
       {name:tr("Remote runner address","远程运行端地址"),desc:tr("HTTPS is required except for localhost. The runner can read shared notes; use only a trusted host.","除本机回环地址外必须使用 HTTPS。运行端能够读取共享笔记明文，请仅使用可信主机。"),render:setting=>setting.addText(t=>{
         t.setPlaceholder("https://agent.example.org/").setValue(this.readSettings().agent.endpoint);

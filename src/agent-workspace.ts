@@ -28,17 +28,26 @@ export class AgentWorkspace extends Component{
   attached=new Map<string,AgentNoteRef>();selection?:Selection;current?:AgentNoteRef;selectionAttached?:Selection;
   busy=false;error="";draft="";provider="";
   private configKey:string;
-  constructor(private plugin:Plugin,readonly app:App,private config:()=>AgentSettings,vault:AgentVault){
+  private opening?:Promise<WorkspaceLeaf|undefined>;
+  constructor(plugin:Plugin,readonly app:App,private config:()=>AgentSettings,vault:AgentVault){
     super();this.vault=vault;this.transport=new AgentTransport(app);this.configKey=JSON.stringify(config());
     plugin.registerView(AGENT_VIEW,leaf=>new AgentWorkspaceView(leaf,this));
-    plugin.addCommand({id:"open-agent-workspace",name:tr("Open agent collaboration","打开智能体协作"),callback:()=>void this.open().catch(e=>new Notice(errorText(e)))});
-    plugin.addRibbonIcon("bot",tr("Agent collaboration","智能体协作"),()=>void this.open().catch(e=>new Notice(errorText(e))));
   }
   onload(){
     this.registerEvent(this.app.workspace.on("file-open",file=>{if(file)this.track(file);}));
     this.registerEvent(this.app.workspace.on("active-leaf-change",leaf=>{if(leaf?.view instanceof MarkdownView&&leaf.view.file)this.track(leaf.view.file);}));
     this.registerDomEvent(document,"selectionchange",this.trackSelection);
     const store=workspaceStore(this.app);if(store)this.register(store.subscribe(()=>{if(this.listeners.size)this.emit();}));
+    this.app.workspace.onLayoutReady(()=>{
+      if(this.disposed)return;
+      const file=this.app.workspace.getActiveFile();if(file)this.track(file);
+      // Let the existing left-workspace initialization finish first. Restore
+      // an existing tab without forcing a previously collapsed sidebar open.
+      requestAnimationFrame(()=>{
+        if(this.disposed)return;
+        void this.ensurePanel().catch(error=>console.warn("Compressed Obsidian: could not initialize agent sidebar",error));
+      });
+    });
   }
   onunload(){
     this.disposed=true;this.generation++;clearTimeout(this.timer);this.transport.dispose();this.listeners.clear();
@@ -69,11 +78,39 @@ export class AgentWorkspace extends Component{
       if(this.selection?.text!==text||this.selection?.ref.path!==ref.path){this.current=ref;this.selection={ref,text};this.emit();}
     }
   };
+  private ensurePanel():Promise<WorkspaceLeaf|undefined>{
+    if(this.opening)return this.opening;
+    const operation=async()=>{
+      if(this.disposed||!this.app.workspace.layoutReady)return;
+      const workspace=this.app.workspace;
+      const existing=workspace.getLeavesOfType(AGENT_VIEW)[0];
+      if(existing)return existing;
+      const leaf=workspace.getRightLeaf(false);
+      if(!leaf)throw Error(tr("The right sidebar is unavailable.","右侧栏不可用。"));
+      try{
+        await leaf.setViewState({type:AGENT_VIEW,active:false});
+        if(this.disposed){leaf.detach();return;}
+        await workspace.revealLeaf(leaf);
+        if(this.disposed)return;
+        await leaf.loadIfDeferred();
+        return leaf;
+      }catch(error){if(!this.disposed)leaf.detach();throw error;}
+    };
+    const pending=operation();this.opening=pending;
+    void pending.finally(()=>{if(this.opening===pending)this.opening=undefined;}).catch(()=>{});
+    return pending;
+  }
   async open(){
+    if(this.disposed)return;
     const file=this.app.workspace.getActiveFile();if(file)this.track(file);
-    let leaf=this.app.workspace.getLeavesOfType(AGENT_VIEW)[0];
-    if(!leaf){leaf=this.app.workspace.getRightLeaf(false)??undefined;if(!leaf)throw Error(tr("The right sidebar is unavailable.","右侧栏不可用。"));await leaf.setViewState({type:AGENT_VIEW,active:true});}
+    if(!this.app.workspace.layoutReady){
+      this.app.workspace.onLayoutReady(()=>{if(!this.disposed)void this.open().catch(e=>new Notice(errorText(e)));});
+      return;
+    }
+    const leaf=await this.ensurePanel();
+    if(!leaf||this.disposed)return;
     await this.app.workspace.revealLeaf(leaf);
+    await leaf.loadIfDeferred();
   }
   get connected(){return this.transport.connected;}
   get location(){return this.config().location;}
@@ -229,6 +266,7 @@ class AgentWorkspaceView extends ItemView{
   getDisplayText(){return tr("Agent collaboration","智能体协作");}
   getIcon(){return "bot";}
   async onOpen(){
+    this.sessionKey=this.contextKey=this.feedKey=this.reviewKey=this.connectionKey="";
     this.contentEl.empty();this.contentEl.addClass("cw-agent-host");
     this.root=this.contentEl.createDiv({cls:"cw-agent-root"});
     this.connection=this.root.createDiv({cls:"cw-agent-connection"});this.sessionBar=this.root.createDiv({cls:"cw-agent-sessionbar"});
