@@ -102,6 +102,7 @@ export class WorkspaceStore extends Component {
     try{
       const file=this.app.vault.getFileByPath(INDEX_PATH);
       if(file)this.applyIndex(readIndex(await this.app.vault.read(file)));
+      else if(await this.app.vault.adapter.exists(INDEX_PATH))this.applyIndex(readIndex(await this.app.vault.adapter.read(INDEX_PATH)));
       this.indexReady=true;
       this.blocked=false;
     }catch(error){this.blocked=true;this.report(error);}
@@ -259,7 +260,7 @@ export class WorkspaceStore extends Component {
     const key=record&&record.path!==file.path?newId():id;
     if(key!==id)record=undefined;
     const declared=typeof properties.title==="string"&&properties.title.trim()?properties.title.trim():undefined;
-    const title=record?.title||(file.extension==="md"?declared:undefined)||(file.extension==="md"?file.basename:file.name);
+    const title=record?.title||(file.extension==="md"?declared:undefined)||(isManagedNote(file.path)?tr("Untitled note","未命名笔记"):file.extension==="md"?file.basename:file.name);
     const r:Resource={...record,id:key,path:file.path,title,updated:record?.updated??0,
       hash:record?.hash||managedAssetHash(file.path),kind:resourceKind(file.extension),extension:file.extension,
       created:file.stat.ctime,modified:file.stat.mtime,size:file.stat.size,tags:getAllTags(cache??{})??[],properties,available:true, tasks:{total:cache?.listItems?.filter(x=>x.task!==undefined).length||0,done:cache?.listItems?.filter(x=>x.task!==undefined&&x.task!==" ").length||0}};

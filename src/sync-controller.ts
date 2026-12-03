@@ -9,7 +9,7 @@ import {cloudTransport,cloudFolder,initializeCloud,recoverCloudGc,type CloudKind
 import {webdavMaintenance} from "./sync-webdav";
 import {s3Transport,s3Maintenance} from "./sync-s3";
 import {pluginKey} from "./sync-plugin-model";
-import {INDEX_KEY,archiveUrl,normalizeRemoteUrl,limitBytes,sha256,textBytes,validKey,readSyncConfig,backendCapabilities,type SyncConfig,type Change} from "./sync-model";
+import {INDEX_KEY,archiveUrl,normalizeRemoteUrl,selfHostBase,limitBytes,sha256,textBytes,validKey,readSyncConfig,backendCapabilities,type SyncConfig,type Change} from "./sync-model";
 import type {WorkspaceStore} from "./workspace-store";
 import {tr} from "./settings";
 import {CollaborationSession,realtimeUrl,type ConnectionPhase,type ConnectionFailure} from "./collaboration-session";
@@ -613,6 +613,22 @@ export class SyncController extends Component{
       return new WebDavRepository(replicated?new URL("peer-meta/",url).href:url,config.allowHttp,"",{password:"",passphrase:credentials.passphrase},req=>peer.transport(req),purpose,fileLimit,replicated);
     }
     return new WebDavRepository(url,config.allowHttp,backend==="s3"?"":username,backend==="s3"?{password:"",passphrase:credentials.passphrase}:credentials,backend==="s3"?s3Maintenance(s3Transport(transport,username,credentials,region),url,purpose==="sync"?config.s3AddressStyle:config.backupS3AddressStyle):backend==="webdav"?webdavMaintenance(transport,url,username,credentials,config.allowHttp):transport,purpose,fileLimit);
+  }
+  async listSelfHostRepositories(config:SyncConfig,purpose:"sync"|"backup",password=""){
+    const url=purpose==="sync"?config.url:config.backupUrl,username=purpose==="sync"?config.username:config.backupUsername;
+    const base=selfHostBase(url,config.allowHttp);
+    let secret=password;
+    if(!secret){
+      const current=this.settings,old=purpose==="sync"?current.url:current.backupUrl,oldUser=purpose==="sync"?current.username:current.backupUsername;
+      if(old&&oldUser===username&&selfHostBase(old,current.allowHttp)===base)secret=(await this.credentials(current,purpose,true)).password;
+    }
+    if(!username||!secret)throw Error(tr("Enter the server username and password.","请填写服务器账号和密码。"));
+    const token=btoa(String.fromCharCode(...new Uint8Array(textBytes(username+":"+secret))));
+    const response=await requestUrl({url:new URL("v1/vaults",base).href,method:"GET",headers:{Authorization:"Basic "+token},throw:false});
+    if(response.status!==200)throw Error(tr("Repository list unavailable. Check credentials and update the sync server. HTTP ","无法获取仓库列表，请检查账号并更新同步服务端。HTTP ")+response.status);
+    const raw=response.json as {vaults?:unknown};
+    if(!Array.isArray(raw.vaults)||raw.vaults.length>1024)throw Error("Invalid repository listing");
+    return raw.vaults.filter((v):v is {id:string;name:string}=>!!v&&typeof v.id==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(v.id)&&typeof v.name==="string").map(v=>({id:v.id,name:v.name.slice(0,160),url:new URL("vault/"+v.id+"/",base).href}));
   }
   async testConfiguration(config:SyncConfig,purpose:"sync"|"backup",password="",passphrase=""){
     return this.job(tr("Testing connection","测试连接"),async()=>{

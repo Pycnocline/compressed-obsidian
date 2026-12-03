@@ -1,5 +1,22 @@
-export type AgentSettings={location:"local"|"remote";endpoint:string;namespace:string};
-export const defaultAgentSettings:AgentSettings={location:"local",endpoint:"",namespace:""};
+export type NativeAgentConfig={provider:"openai"|"anthropic";endpoint:string;model:string};
+export type AgentSettings={location:"local"|"remote"|"native";endpoint:string;namespace:string;native?:NativeAgentConfig};
+export const nativeDefaults=(provider:"openai"|"anthropic"="openai"):NativeAgentConfig=>({provider,endpoint:provider==="anthropic"?"https://api.anthropic.com/v1/":"https://api.openai.com/v1/",model:""});
+export function nativeSettings(value:unknown):NativeAgentConfig{
+  const v=value&&typeof value==="object"?value as Record<string,unknown>:{};
+  const d=nativeDefaults(v.provider==="anthropic"?"anthropic":"openai");
+  if(typeof v.endpoint==="string")try{d.endpoint=agentEndpoint(v.endpoint)||d.endpoint;}catch{}
+  if(typeof v.model==="string"&&v.model.length<=200)d.model=v.model.trim();
+  return d;
+}
+export async function nativeSecretId(config:NativeAgentConfig){return "cw-model-"+(await agentSecretId(config.endpoint)).slice(9)+"-"+config.provider;}
+export async function automaticAgentNamespace(syncUrl:string,vaultName:string){
+  // A shared remote repository has a stable identity even when local vault
+  // names differ. Existing explicitly configured namespaces are preserved.
+  let source=vaultName;try{if(syncUrl.trim())source=new URL(syncUrl).href.replace(/\/+$/,"");}catch{}
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(source));
+  return "vault-"+Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("").slice(0,32);
+}
+export const defaultAgentSettings:AgentSettings={location:"native",endpoint:"",namespace:""};
 export const validAgentNamespace=(value:string)=>/^[a-zA-Z0-9_-]{1,80}$/.test(value);
 export function agentEndpoint(raw:string){
   const input=raw.trim();if(!input)return "";
@@ -12,7 +29,8 @@ export function readAgentSettings(value:unknown):AgentSettings{
   const result={...defaultAgentSettings};
   if(!value||typeof value!=="object")return result;
   const v=value as Record<string,unknown>;
-  if(v.location==="remote")result.location="remote";
+  if(v.location==="remote"||v.location==="native"||v.location==="local")result.location=v.location;
+  if(v.native&&typeof v.native==="object")result.native=nativeSettings(v.native);
   if(typeof v.endpoint==="string")try{result.endpoint=agentEndpoint(v.endpoint);}catch{}
   if(typeof v.namespace==="string"&&validAgentNamespace(v.namespace))result.namespace=v.namespace;
   return result;

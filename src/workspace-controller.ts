@@ -7,7 +7,8 @@ import { tr } from "./settings";
 
 type TitleBinding={element:HTMLElement;view:FileView;file:import("obsidian").TFile|null;originalEditable:string|null;originalRole:string|null;originalTab:string|null;observer:MutationObserver;apply:()=>void;dispose:()=>void};
 type HostView=FileView & {leaf:WorkspaceLeaf};
-type HostLeaf=WorkspaceLeaf & {tabHeaderEl?:HTMLElement;updateHeader?:()=>void};
+type HostLeaf=WorkspaceLeaf & {id?:string;tabHeaderEl?:HTMLElement;updateHeader?:()=>void};
+const LEFT_OWNER="compressed-workspace-left-owner";
 /** Swap only the file-explorer view; core file operations and other views stay
  * installed. The original explorer is restored when the replacement is disabled. */
 export class WorkspaceController extends Component {
@@ -28,6 +29,7 @@ export class WorkspaceController extends Component {
   constructor(private readonly plugin:Plugin,private readonly app:App,enabled:boolean){
     super();
     this.enabled=enabled;
+    document.body.classList.toggle("cw-title-initializing",enabled);
     this.store=this.addChild(new WorkspaceStore(app));this.store.enabled=enabled;
     plugin.registerView(WORKSPACE_VIEW,leaf=>new ResourceWorkspaceView(leaf,this.store));
     plugin.addCommand({id:"open-resource-workspace",name:tr("Open resource workspace","打开资源工作台"),checkCallback:checking=>{
@@ -48,10 +50,19 @@ export class WorkspaceController extends Component {
       const root=document.querySelector(".workspace");
       if(root){
         this.observer=new MutationObserver(changes=>{
-          if(changes.some(change=>[...change.addedNodes].some(node=>node instanceof HTMLElement&&(node.matches(".inline-title,.view-header-title,.view-header-title-container,.view-header-title-parent,.workspace-tab-header-inner-title,.view-content")||node.querySelector(".inline-title,.view-header-title,.view-header-title-container,.workspace-tab-header-inner-title")))))this.schedule();
+          if(changes.some(change=>(change.target instanceof HTMLElement&&change.target.matches(".inline-title,.view-header-title,.workspace-tab-header-inner-title"))||[...change.addedNodes].some(node=>node instanceof HTMLElement&&(node.matches(".inline-title,.view-header-title,.view-header-title-container,.view-header-title-parent,.workspace-tab-header-inner-title,.view-content")||node.querySelector(".inline-title,.view-header-title,.view-header-title-container,.workspace-tab-header-inner-title"))))){
+            if(this.enabled&&!this.disposed)this.syncTitles();
+          }
         });
         this.observer.observe(root,{subtree:true,childList:true});
       }
+      // Resolve titles before the first unguarded paint. The index loads
+      // independently of Obsidian's layout/metadata-cache restoration.
+      void this.store.ready.then(()=>{
+        if(this.disposed||!this.enabled)return;
+        this.syncTitles();document.body.classList.remove("cw-title-initializing");
+        this.schedule();
+      });
       this.schedule();
     });
   }
@@ -59,7 +70,7 @@ export class WorkspaceController extends Component {
     if(this.enabled===enabled)return;
     this.enabled=enabled;this.store.enabled=enabled;
     if(enabled){this.autoOpenPending=true;this.schedule();}
-    else{this.autoOpenPending=false;this.restoreTitles();void this.restoreExplorers();}
+    else{this.autoOpenPending=false;document.body.classList.remove("cw-title-initializing");this.restoreTitles();void this.restoreExplorers();}
   }
   private readonly schedule=()=>{
     if(this.disposed||this.queued||!this.enabled)return;
@@ -78,19 +89,35 @@ export class WorkspaceController extends Component {
     const operation=async()=>{
       if(this.disposed||!this.enabled||!this.app.workspace.layoutReady)return;
       const workspace=this.app.workspace;
-      const existing=workspace.getLeavesOfType(WORKSPACE_VIEW)[0];
-      if(existing)return existing;
-      // Prefer the existing native file explorer in the left sidedock.
-      // Never replace unrelated tabs or move an existing workspace.
-      const explorer=workspace.getLeavesOfType("file-explorer").find(leaf=>{
+      const left:WorkspaceLeaf[]=[];
+      workspace.iterateAllLeaves(leaf=>{
         let item:import("obsidian").WorkspaceItem|null=leaf;
-        while(item){if(item===workspace.leftSplit)return true;item=item.parent;}
-        return false;
+        while(item){if(item===workspace.leftSplit){left.push(leaf);break;}item=item.parent;}
       });
-      const leaf=explorer||workspace.getLeftLeaf(false)||undefined;
+      const ownedId=this.app.loadLocalStorage(LEFT_OWNER);
+      const owned=left.find(l=>(l as HostLeaf).id===ownedId);
+      const workspaces=left.filter(l=>l.getViewState().type===WORKSPACE_VIEW);
+      const empty=left.filter(l=>l.getViewState().type==="empty"&&!l.isDeferred&&!Object.keys(l.getViewState().state??{}).length);
+      // Native hot reload may leave a former custom leaf as an EmptyView.
+      // Reuse it rather than adding another tab. Never detach a content view
+      // or a deferred view of an unrelated plugin.
+      const existing=workspaces.find(l=>l===owned)||workspaces[0];
+      if(existing){
+        for(const duplicate of workspaces)if(duplicate!==existing)duplicate.detach();
+        for(const stale of empty)if(stale!==existing)stale.detach();
+        this.app.saveLocalStorage(LEFT_OWNER,(existing as HostLeaf).id??null);
+        return existing;
+      }
+      const explorer=left.find(l=>l.getViewState().type==="file-explorer");
+      const placeholder=empty.find(l=>l===owned)||empty[0];
+      const leaf=explorer||placeholder||workspace.getLeftLeaf(false)||undefined;
       if(!leaf)return;
       if(explorer)this.originals.set(leaf,leaf.getViewState());
-      else this.createdLeaves.add(leaf);
+      else if(!placeholder)this.createdLeaves.add(leaf);
+      // Empty left-dock placeholders have no note state; they are remnants
+      // of closed/unregistered side views. Keep actual search/bookmark tabs.
+      for(const stale of empty)if(stale!==leaf)stale.detach();
+      this.app.saveLocalStorage(LEFT_OWNER,(leaf as HostLeaf).id??null);
       await leaf.setViewState({type:WORKSPACE_VIEW,state:{scope:"all",pane:"nav"},active:false});
       if(this.disposed||!this.enabled){await this.restoreExplorer(leaf);return;}
       if(revealNew){await workspace.revealLeaf(leaf);await leaf.loadIfDeferred();}
@@ -250,7 +277,7 @@ export class WorkspaceController extends Component {
     for(const [element,view] of this.tabTitles)if(element.isConnected)element.textContent=view.file?.basename||view.getDisplayText();this.tabTitles.clear();
   }
   onunload(){
-    this.disposed=true;this.enabled=false;this.store.enabled=false;this.observer?.disconnect();this.unsubscribe();this.restoreTitles();
+    this.disposed=true;this.enabled=false;document.body.classList.remove("cw-title-initializing");this.store.enabled=false;this.observer?.disconnect();this.unsubscribe();this.restoreTitles();
     void this.restoreExplorers();
   }
 }

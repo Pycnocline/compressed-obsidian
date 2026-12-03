@@ -1,7 +1,8 @@
 import {App,Platform,requestUrl} from "obsidian";
-import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,type AgentSettings,type AgentNote,type AgentState,type AgentSummary,type AgentProvider} from "./agent-config";
+import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,nativeSettings,nativeSecretId,automaticAgentNamespace,type AgentSettings,type AgentNote,type AgentNoteRef,type AgentState,type AgentSummary,type AgentProvider} from "./agent-config";
 import runnerSource from "../agent-server/server.mjs?raw";
 import {tr} from "./settings";
+import {NativeAgentRuntime} from "./agent-native";
 
 type Connection={url:string;token:string;namespace:string};
 type NodeRequire=(module:string)=>any;
@@ -62,20 +63,44 @@ export class LocalAgentRunner{
 }
 export class AgentTransport{
   private connection?:Connection;
+  private native?:NativeAgentRuntime;
+  private nativeKey="";
+  private nativeApiKey="";
   readonly local=new LocalAgentRunner();
-  constructor(private readonly app:App){}
+  constructor(private readonly app:App,private readonly readNote:(ref:AgentNoteRef)=>Promise<AgentNote>,private readonly syncUrl:()=>string){}
   get connected(){return !!this.connection;}
+  get inProcess(){return !!this.connection&&this.connection.url==="native";}
   disconnect(){this.connection=undefined;}
-  dispose(){this.disconnect();this.local.dispose();}
+  resetNative(){this.native?.dispose();this.native=undefined;this.nativeApiKey="";this.nativeKey="";}
+  dispose(){this.disconnect();this.resetNative();this.local.dispose();}
   async connect(config:AgentSettings){
     this.disconnect();
+    if(config.location==="native"||config.location==="local"&&!this.local.available){
+      const native=nativeSettings(config.native),key=this.app.secretStorage?.getSecret(await nativeSecretId(native))||"";
+      if(!native.model||!key)throw Error(tr("Configure a model and API key in Agent collaboration settings.","请在智能体协作设置中配置模型和 API 密钥。"));
+      const identity=JSON.stringify(native);
+      if(!this.native||this.nativeKey!==identity||this.nativeApiKey!==key){
+        this.native?.dispose();
+        this.native=new NativeAgentRuntime(native,key,async(url,headers,body)=>{
+          const response=await requestUrl({url,method:"POST",headers,contentType:"application/json",body:JSON.stringify(body),throw:false});
+          if(response.status<200||response.status>=300)throw Error("Model API HTTP "+response.status);
+          return response.json;
+        },this.readNote);
+        this.nativeKey=identity;this.nativeApiKey=key;
+      }
+      this.connection={url:"native",token:"",namespace:"native"};
+      return [{id:"native",name:native.provider==="anthropic"?"Claude API · "+native.model:"OpenAI-compatible · "+native.model}];
+    }
     if(config.location==="local")this.connection=await this.local.connect();
     else{
       const url=agentEndpoint(config.endpoint);
-      if(!url||!validAgentNamespace(config.namespace))throw Error(tr("Configure the remote runner address and a shared workspace name in settings.","请先在设置中填写远程运行端地址和共享工作区标识。"));
+      if(!url)throw Error(tr("Configure the remote runner address in settings.","请先在设置中填写远程运行端地址。"));
+      let localIdentity=this.app.loadLocalStorage("cw-agent-vault-identity");
+      if(typeof localIdentity!=="string"||!validAgentNamespace(localIdentity)){localIdentity=crypto.randomUUID();this.app.saveLocalStorage("cw-agent-vault-identity",localIdentity);}
+      const namespace=validAgentNamespace(config.namespace)?config.namespace:await automaticAgentNamespace(this.syncUrl(),localIdentity);
       const token=this.app.secretStorage?.getSecret(await agentSecretId(url))||"";
       if(!validAgentToken(token))throw Error(tr("Save the runner access token in settings.","请在设置中保存运行端访问令牌。"));
-      this.connection={url,token,namespace:config.namespace};
+      this.connection={url,token,namespace};
     }
     try{
       const result=await this.request<{protocol:number;agents:AgentProvider[]}>("health");
@@ -94,16 +119,16 @@ export class AgentTransport{
     if(response.status<200||response.status>=300)throw Error(typeof result?.error==="string"?result.error:"Runner HTTP "+response.status);
     return result as T;
   }
-  async list(){return (await this.request<{sessions:AgentSummary[]}>("sessions")).sessions;}
-  create(agent:string,files:AgentNote[]){const c=this.connection;if(!c)throw Error("Not connected");return this.request<AgentSummary>("sessions","POST",{agent,namespace:c.namespace,files});}
-  state(id:string,since=0){return this.request<AgentState|{revision:number;unchanged:true}>("sessions/"+encodeURIComponent(id),"GET",undefined,{since:String(since)});}
-  prompt(id:string,text:string,files:AgentNote[]){return this.action(id,"prompt",{text,files});}
+  async list(){if(this.inProcess)return this.native!.list();return (await this.request<{sessions:AgentSummary[]}>("sessions")).sessions;}
+  async create(agent:string,files:AgentNote[]){if(this.inProcess)return this.native!.create();const c=this.connection;if(!c)throw Error("Not connected");return this.request<AgentSummary>("sessions","POST",{agent,namespace:c.namespace,files});}
+  async state(id:string,since=0){if(this.inProcess)return this.native!.state(id,since);return this.request<AgentState|{revision:number;unchanged:true}>("sessions/"+encodeURIComponent(id),"GET",undefined,{since:String(since)});}
+  async prompt(id:string,text:string,files:AgentNote[],catalog:AgentNoteRef[]=[]){if(this.inProcess)return this.native!.prompt(id,text,files,catalog);return this.action(id,"prompt",{text,files});}
   permission(id:string,requestId:string,option:string|null){return this.action(id,"permission",{id:requestId,option});}
-  cancel(id:string){return this.action(id,"cancel",{});}
+  async cancel(id:string){if(this.inProcess)return this.native!.cancel(id);return this.action(id,"cancel",{});}
   config(id:string,configId:string,value:string){return this.action(id,"config",{id:configId,value});}
-  claim(id:string,changeId:string){return this.request<{lease:string}>("sessions/"+encodeURIComponent(id)+"/claim","POST",{id:changeId});}
-  finishClaim(id:string,lease:string,applied:boolean){return this.action(id,"finish-claim",{lease,applied});}
-  review(id:string,changeId:string,accept:boolean){return this.action(id,"review",{id:changeId,accept});}
-  close(id:string){return this.request<{ok:boolean}>("sessions/"+encodeURIComponent(id),"DELETE");}
+  async claim(id:string,changeId:string){if(this.inProcess)return this.native!.claim(id,changeId);return this.request<{lease:string}>("sessions/"+encodeURIComponent(id)+"/claim","POST",{id:changeId});}
+  async finishClaim(id:string,lease:string,applied:boolean){if(this.inProcess)return this.native!.finishClaim(id,lease,applied);return this.action(id,"finish-claim",{lease,applied});}
+  async review(id:string,changeId:string,accept:boolean){if(this.inProcess)return this.native!.review(id,changeId,accept);return this.action(id,"review",{id:changeId,accept});}
+  async close(id:string){if(this.inProcess)return this.native!.close(id);return this.request<{ok:boolean}>("sessions/"+encodeURIComponent(id),"DELETE");}
   private action(id:string,action:string,data:unknown){return this.request<{ok:boolean}>("sessions/"+encodeURIComponent(id)+"/"+action,"POST",data);}
 }

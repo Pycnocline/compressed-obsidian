@@ -1,10 +1,10 @@
-import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,readAgentSettings,defaultAgentSettings,type AgentSettings} from "./agent-config";
+import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,readAgentSettings,defaultAgentSettings,nativeSettings,nativeDefaults,nativeSecretId,type AgentSettings} from "./agent-config";
 import {officeServerUrl,officeAuthKey,type OfficePreviewMode} from "./office-config";
 import {readCards,defaultCards,type DashboardCard} from "./dashboard-model";
 import {workspaceStore,COLLECTION_SCOPE,ROOT_SCOPE} from "./workspace-store";
 import {readSyncConfig,syncDefaults,type SyncConfig} from "./sync-model";
 import { NAV_ACTIONS, LIST_ACTIONS, actionLabels, defaultToolbar, readToolbar, type ToolbarPreferences } from "./workspace-toolbar";
-import { App, Notice, PluginSettingTab, Setting, SettingPage, getLanguage, type Plugin, type SettingDefinitionItem } from "obsidian";
+import { App, Notice, Platform, PluginSettingTab, Setting, SettingPage, getLanguage, type Plugin, type SettingDefinitionItem } from "obsidian";
 import { formatDefaults, loadFormatSettings, numberInRange, parseCustomOptions, type FormatSettings } from "./format-settings";
 
 export interface EditorSettings {
@@ -249,13 +249,34 @@ export class EditorSettingsTab extends PluginSettingTab {
   private agentGroups():Group[]{
     return [{type:"group",heading:tr("Agent runner","智能体运行端"),items:[
       {name:tr("Open agent collaboration","打开智能体协作"),desc:tr("Open the Claude Code / Codex panel in the right sidebar.","在右侧栏打开 Claude Code / Codex 智能体面板。"),render:setting=>setting.addButton(b=>b.setButtonText(tr("Open","打开")).onClick(async()=>{(this.app as App&{setting?:{close():void}}).setting?.close();await this.openAgent();}))},
-      {name:tr("Runner location","运行位置"),desc:tr("Local desktop: Node.js 22+ and installed ACP adapters. Mobile connects to a trusted remote runner. Only explicitly attached notes are sent.","桌面本机需安装 Node.js 22+ 与 ACP 适配器；手机连接可信远程运行端。仅发送明确附加的笔记。"),render:setting=>setting.addDropdown(d=>d.addOption("local",tr("Local desktop","本机桌面")).addOption("remote",tr("Remote runner","远程运行端")).setValue(this.readSettings().agent.location).onChange(value=>this.persist({...this.readSettings(),agent:{...this.readSettings().agent,location:value==="remote"?"remote":"local"}})))},
+      {name:tr("Runner location","运行位置"),desc:tr("On-device agent runs in Obsidian on desktop and mobile with a model API. Desktop ACP runs the original CLI; remote ACP is optional.","本机智能体在电脑和手机 Obsidian 内运行，使用模型 API。桌面 ACP 运行原版 CLI；远程 ACP 为可选模式。"),render:setting=>setting.addDropdown(d=>d.addOption("native",tr("On-device agent","本机智能体（全平台）")).addOption("local",tr("Desktop CLI (ACP)","桌面 CLI（ACP）")).addOption("remote",tr("Remote runner","远程运行端")).setValue(this.readSettings().agent.location==="local"&&(Platform.isMobile||document.body.classList.contains("is-mobile"))?"native":this.readSettings().agent.location).onChange(value=>this.persist({...this.readSettings(),agent:{...this.readSettings().agent,location:value==="remote"?"remote":value==="native"?"native":"local"}})))},
+      {name:tr("Model API provider","模型 API 类型"),desc:tr("For the on-device agent. API billing is separate from CLI subscriptions.","本机智能体使用。模型 API 计费与 CLI 订阅独立。"),render:setting=>setting.addDropdown(d=>d.addOption("openai","OpenAI / Compatible").addOption("anthropic","Anthropic Claude").setValue(nativeSettings(this.readSettings().agent.native).provider).onChange(async value=>{
+        const provider=value==="anthropic"?"anthropic":"openai";
+        await this.persist({...this.readSettings(),agent:{...this.readSettings().agent,native:nativeDefaults(provider)}});
+        const root=setting.settingEl.parentElement;
+        const endpoint=root&&Array.from(root.querySelectorAll<HTMLElement>(".setting-item")).find(e=>e.querySelector(".setting-item-name")?.textContent===tr("Model API base URL","模型 API 地址"))?.querySelector("input");
+        const model=root&&Array.from(root.querySelectorAll<HTMLElement>(".setting-item")).find(e=>e.querySelector(".setting-item-name")?.textContent===tr("Model ID","模型标识"))?.querySelector("input");
+        if(endpoint)endpoint.value=nativeDefaults(provider).endpoint;if(model)model.value="";
+      }))},
+      {name:tr("Model API base URL","模型 API 地址"),desc:tr("Use a trusted HTTPS API ending in /v1/; note contents retrieved by the agent are sent to this provider.","使用可信 HTTPS API（通常以 /v1/ 结尾）；智能体读取的笔记内容会发送至此服务。"),render:setting=>setting.addText(t=>{
+        t.setValue(nativeSettings(this.readSettings().agent.native).endpoint);t.inputEl.addEventListener("change",()=>{try{const native=nativeSettings(this.readSettings().agent.native);native.endpoint=agentEndpoint(t.getValue())||nativeDefaults(native.provider).endpoint;t.setValue(native.endpoint);void this.persist({...this.readSettings(),agent:{...this.readSettings().agent,native}});}catch(e){new Notice(String(e));t.setValue(nativeSettings(this.readSettings().agent.native).endpoint);}});
+      })},
+      {name:tr("Model ID","模型标识"),desc:tr("Use a model that supports function/tool calling.","填写支持工具调用的模型 ID。"),render:setting=>setting.addText(t=>{
+        t.setValue(nativeSettings(this.readSettings().agent.native).model).setPlaceholder("Model ID");
+        t.inputEl.addEventListener("change",()=>{const native=nativeSettings(this.readSettings().agent.native);native.model=t.getValue().trim().slice(0,200);t.setValue(native.model);void this.persist({...this.readSettings(),agent:{...this.readSettings().agent,native}});});
+      })},
+      {name:tr("Model API key","模型 API 密钥"),desc:tr("Stored in this device's Secret Storage only; not synchronized or sent to an ACP runner.","仅保存于本设备密钥存储，不参与同步，也不发送给 ACP 运行端。"),render:setting=>{
+        let input!:HTMLInputElement;
+        setting.addText(t=>{input=t.inputEl;input.type="password";input.autocomplete="new-password";});
+        setting.addButton(b=>b.setButtonText(tr("Save","保存")).onClick(async()=>{try{const key=input.value.trim();if(!key||key.length>4096)throw Error("Invalid API key");this.app.secretStorage.setSecret(await nativeSecretId(nativeSettings(this.readSettings().agent.native)),key);input.value="";new Notice(tr("API key saved","API 密钥已保存"));}catch(e){new Notice(String(e));}}));
+        setting.addButton(b=>b.setButtonText(tr("Clear","清除")).onClick(async()=>{this.app.secretStorage.setSecret(await nativeSecretId(nativeSettings(this.readSettings().agent.native)),"");input.value="";}));
+      }},
       {name:tr("Remote runner address","远程运行端地址"),desc:tr("HTTPS is required except for localhost. The runner can read shared notes; use only a trusted host.","除本机回环地址外必须使用 HTTPS。运行端能够读取共享笔记明文，请仅使用可信主机。"),render:setting=>setting.addText(t=>{
         t.setPlaceholder("https://agent.example.org/").setValue(this.readSettings().agent.endpoint);
         t.inputEl.addEventListener("change",()=>{try{const endpoint=agentEndpoint(t.getValue());t.setValue(endpoint);void this.persist({...this.readSettings(),agent:{...this.readSettings().agent,endpoint}});}catch(error){new Notice(String(error));t.setValue(this.readSettings().agent.endpoint);}});
       })},
-      {name:tr("Shared workspace ID","共享工作区标识"),desc:tr("Use the same explicit ID on devices accessing the same vault. Separate vaults must use different IDs. Letters, digits, hyphens and underscores.","同一 Vault 的各设备使用相同标识；不同 Vault 必须使用不同标识。仅字母、数字、短横线和下划线。"),render:setting=>setting.addText(t=>{
-        t.setValue(this.readSettings().agent.namespace).setPlaceholder("my-vault");
+      {name:tr("Shared workspace ID","共享工作区标识"),desc:tr("Leave empty to derive the workspace from the sync repository, or a unique device-local ID when not synchronized. Set an explicit ID to reuse a legacy session.","留空时从同步仓库自动识别工作区；只有复用旧会话等场景才需手动指定。无同步仓库时使用本机独立标识。"),render:setting=>setting.addText(t=>{
+        t.setValue(this.readSettings().agent.namespace).setPlaceholder(tr("Automatic","自动识别"));
         t.inputEl.addEventListener("change",()=>{const namespace=t.getValue().trim();if(namespace&&!validAgentNamespace(namespace)){new Notice(tr("Invalid workspace ID","无效的工作区标识"));t.setValue(this.readSettings().agent.namespace);return;}void this.persist({...this.readSettings(),agent:{...this.readSettings().agent,namespace}});});
       })},
       {name:tr("Runner access token","运行端访问令牌"),desc:tr("Stored only in Obsidian Secret Storage, not synchronization settings. Model subscriptions and API credentials stay on the runner.","仅保存于 Obsidian 密钥存储，不写入同步配置；模型订阅及 API 凭据保留在运行端。"),render:setting=>{

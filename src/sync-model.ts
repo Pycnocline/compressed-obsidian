@@ -127,6 +127,11 @@ export function normalizeRemoteUrl(value:string,allowHttp:boolean):string{
   url.pathname=url.pathname.replace(/\/+$/,"")+"/";
   return url.href;
 }
+export function selfHostBase(value:string,allowHttp:boolean):string{
+  const url=new URL(normalizeRemoteUrl(value,allowHttp));
+  url.pathname=url.pathname.replace(/\/vault\/[a-zA-Z0-9_-]{1,80}\/$/,"/");
+  return url.href;
+}
 export function archiveUrl(config:Pick<SyncConfig,"url"|"backupUrl"|"allowHttp">):string{
   const url=normalizeRemoteUrl(config.backupUrl,config.allowHttp);
   if(config.url&&url===normalizeRemoteUrl(config.url,config.allowHttp))throw Error("Use a separate collection for encrypted backups");

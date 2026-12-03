@@ -33,7 +33,14 @@ export default class CompressedObsidian extends Plugin {
   private agentWorkspace?:AgentWorkspace;
 
   async onload(): Promise<void> {
-    this.editorSettings = this.savedSettings = loadSettings(await this.loadData());
+    // The host can load plugin CSS after onload has started. Guard title
+    // painting synchronously before any asynchronous settings/index reads.
+    const titleGuard=document.head.createEl("style",{text:"body.cw-title-initializing .inline-title,body.cw-title-initializing .view-header-title,body.cw-title-initializing .workspace-tab-header-inner-title{visibility:hidden!important}"});
+    document.body.classList.add("cw-title-initializing");
+    this.register(()=>{titleGuard.remove();document.body.classList.remove("cw-title-initializing");});
+    try{this.editorSettings = this.savedSettings = loadSettings(await this.loadData());}
+    catch(error){document.body.classList.remove("cw-title-initializing");throw error;}
+    if(!this.editorSettings.workspaceEnabled)document.body.classList.remove("cw-title-initializing");
     registerInlinePanels(this);
     this.documentViews=this.addChild(new DocumentViews(this,this.app,()=>this.editorSettings));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
@@ -42,7 +49,7 @@ export default class CompressedObsidian extends Plugin {
     this.dashboard=this.addChild(new Dashboard(this.app,this.workspaceController,noteCreation,()=>this.editorSettings,patch=>this.updateSettings({...this.editorSettings,...patch})));
 
     const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
-    this.agentWorkspace=this.addChild(new AgentWorkspace(this,this.app,()=>this.editorSettings.agent,new AgentVault(this.app,path=>syncController.agentEditAccess(path),(view,previous,next)=>[...this.editors].find(e=>e.owner===view)?.applyAgentEdit(previous,next)??false)));
+    this.agentWorkspace=this.addChild(new AgentWorkspace(this,this.app,()=>this.editorSettings.agent,new AgentVault(this.app,path=>syncController.agentEditAccess(path),(view,previous,next)=>[...this.editors].find(e=>e.owner===view)?.applyAgentEdit(previous,next)??false),()=>this.editorSettings.sync.url));
     const openAgent=()=>this.agentWorkspace?.open().catch(e=>{new Notice(String(e),8000);});
     this.addCommand({id:"open-agent-workspace",name:tr("Open agent collaboration (Claude Code / Codex)","打开智能体协作（Claude Code / Codex）"),callback:()=>{void openAgent();}});
     this.addRibbonIcon("bot",tr("Agent collaboration (Claude Code / Codex)","智能体协作（Claude Code / Codex）"),()=>{void openAgent();});

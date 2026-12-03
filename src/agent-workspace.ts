@@ -1,4 +1,4 @@
-import {App,Component,ItemView,MarkdownView,Notice,Plugin,TFile,WorkspaceLeaf,setIcon} from "obsidian";
+import {App,ButtonComponent,Component,DropdownComponent,ItemView,MarkdownView,Notice,Plugin,SearchComponent,TFile,TextAreaComponent,WorkspaceLeaf,setIcon} from "obsidian";
 import {diffLines} from "diff";
 import {AgentTransport} from "./agent-transport";
 import {AgentVault} from "./agent-vault";
@@ -14,9 +14,12 @@ const label=(status:string)=>({
 }[status]??status);
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 function action(parent:HTMLElement,name:string,icon:string,run:()=>void,cls="cw-agent-action"){
-  const button=parent.createEl("button",{cls,attr:{type:"button","aria-label":name,title:name}});
-  if(icon)setIcon(button.createSpan(),icon);
-  button.createSpan({text:name});button.onclick=run;return button;
+  const component=new ButtonComponent(parent).setTooltip(name);
+  const button=component.buttonEl;
+  button.addClass("cw-agent-action");button.setAttribute("aria-label",name);button.type="button";
+  if(cls.includes("mod-cta"))component.setCta();
+  if(icon)setIcon(button.createSpan({cls:"cw-agent-button-icon"}),icon);
+  button.createSpan({text:name});component.onClick(run);return button;
 }
 type Selection={ref:AgentNoteRef;text:string};
 export class AgentWorkspace extends Component{
@@ -28,13 +31,14 @@ export class AgentWorkspace extends Component{
   attached=new Map<string,AgentNoteRef>();selection?:Selection;current?:AgentNoteRef;selectionAttached?:Selection;
   busy=false;error="";draft="";provider="";
   private configKey:string;
+  contextMode:"auto"|"current"|"project"|"manual"="auto";
   private opening?:Promise<WorkspaceLeaf|undefined>;
-  constructor(plugin:Plugin,readonly app:App,private config:()=>AgentSettings,vault:AgentVault){
-    super();this.vault=vault;this.transport=new AgentTransport(app);this.configKey=JSON.stringify(config());
+  constructor(plugin:Plugin,readonly app:App,private config:()=>AgentSettings,vault:AgentVault,syncUrl:()=>string){
+    super();this.vault=vault;this.transport=new AgentTransport(app,async ref=>{const f=(await vault.snapshot([ref]))[0];if(!f)throw Error("Note is unavailable");return f;},syncUrl);this.configKey=JSON.stringify(config());
     plugin.registerView(AGENT_VIEW,leaf=>new AgentWorkspaceView(leaf,this));
   }
   onload(){
-    this.registerEvent(this.app.workspace.on("file-open",file=>{if(file)this.track(file);}));
+    this.registerEvent(this.app.workspace.on("file-open",file=>{if(file)this.track(file);else if(!this.app.workspace.getActiveFile()){this.current=undefined;this.selection=undefined;this.emit();}}));
     this.registerEvent(this.app.workspace.on("active-leaf-change",leaf=>{if(leaf?.view instanceof MarkdownView&&leaf.view.file)this.track(leaf.view.file);}));
     this.registerDomEvent(document,"selectionchange",this.trackSelection);
     const store=workspaceStore(this.app);if(store)this.register(store.subscribe(()=>{if(this.listeners.size)this.emit();}));
@@ -55,7 +59,7 @@ export class AgentWorkspace extends Component{
   }
   settingsChanged(){
     const next=JSON.stringify(this.config());if(next===this.configKey)return;
-    this.configKey=next;this.disconnect();this.error=tr("Runner settings changed. Connect again.","运行端设置已修改，请重新连接。");this.emit();
+    this.configKey=next;this.transport.resetNative();this.disconnect();this.error=tr("Runner settings changed. Connect again.","运行端设置已修改，请重新连接。");this.emit();
   }
   subscribe(fn:()=>void){
     this.listeners.add(fn);this.schedule(0);
@@ -63,7 +67,7 @@ export class AgentWorkspace extends Component{
   }
   private emit(){if(!this.disposed)for(const fn of this.listeners)fn();}
   private track(file:TFile){
-    if(!this.vault.allowed(file))return;
+    if(!this.vault.allowed(file)){this.current=undefined;this.selection=undefined;this.emit();return;}
     if(this.current?.path===file.path)return;
     this.current=this.vault.reference(file);this.selection=undefined;this.emit();
   }
@@ -76,7 +80,7 @@ export class AgentWorkspace extends Component{
     if(text.trim()&&text.length<=32000){
       const ref=this.vault.reference(view.file);
       if(this.selection?.text!==text||this.selection?.ref.path!==ref.path){this.current=ref;this.selection={ref,text};this.emit();}
-    }
+    }else if(this.selection&&selected?.anchorNode&&view.containerEl.contains(selected.anchorNode)){this.selection=undefined;this.emit();}
   };
   private ensurePanel():Promise<WorkspaceLeaf|undefined>{
     if(this.opening)return this.opening;
@@ -113,7 +117,8 @@ export class AgentWorkspace extends Component{
     await leaf.loadIfDeferred();
   }
   get connected(){return this.transport.connected;}
-  get location(){return this.config().location;}
+  get location(){const mode=this.config().location;return mode==="local"&&!this.localAvailable?"native":mode;}
+  get nativeMode(){return this.location==="native";}
   get localAvailable(){return this.transport.local.available;}
   private disconnect(){
     this.generation++;clearTimeout(this.timer);this.transport.disconnect();this.state=undefined;this.selected="";this.sessions=[];this.providers=[];this.provider="";this.draft="";this.attached.clear();this.selectionAttached=undefined;this.busy=false;this.emit();
@@ -127,6 +132,7 @@ export class AgentWorkspace extends Component{
       this.providers=providers;this.provider=providers.find(p=>p.id==="claude")?.id||providers[0]?.id||"";
       await this.refreshList();
       if(this.sessions[0])this.selected=this.sessions[0].id;
+      else if(this.transport.inProcess){const session=await this.transport.create(this.provider,[]);this.sessions=[session];this.selected=session.id;}
       this.nextList=Date.now()+3000;
     }catch(error){if(generation===this.generation)this.error=errorText(error);}
     finally{if(generation===this.generation){this.busy=false;this.emit();this.schedule(0);}}
@@ -196,7 +202,27 @@ export class AgentWorkspace extends Component{
   attachFile(file:TFile){try{this.attach(this.vault.reference(file));}catch(e){this.error=errorText(e);this.emit();}}
   get currentCollection(){
     const store=workspaceStore(this.app),id=store&&collectionId(store.scope);
-    return id?store?.collections.get(id):undefined;
+    const selected=id?store?.collections.get(id):undefined;
+    if(selected&&!selected.archived&&(this.contextMode==="project"||!this.current||selected.members.includes(this.current.resourceId)))return selected;
+    if(!store||!this.current?.resourceId)return undefined;
+    const projects=store.listCollections().filter(c=>c.kind==="project"&&c.members.includes(this.current!.resourceId));
+    return projects.length===1?projects[0]:undefined;
+  }
+  setContextMode(mode:"auto"|"current"|"project"|"manual"){this.contextMode=mode;this.emit();}
+  private contextCatalog(){
+    const store=workspaceStore(this.app),collection=this.currentCollection;
+    const refs=new Map<string,AgentNoteRef>();
+    const add=(ref:AgentNoteRef)=>refs.set(ref.resourceId||ref.path,ref);
+    if(this.contextMode!=="manual"&&this.current)add(this.current);
+    if(this.contextMode!=="manual"&&this.contextMode!=="current"&&collection&&store){
+      for(const r of store.baseResources("collection:"+collection.id)){
+        if(refs.size>=5000)break;
+        if(r.kind!=="note")continue;
+        const f=store.fileFor(r.id);if(f&&this.vault.allowed(f))add(this.vault.reference(f));
+      }
+    }
+    for(const ref of this.attached.values())add(ref);
+    return [...refs.values()];
   }
   attachCollection(){
     const store=workspaceStore(this.app),collection=this.currentCollection;
@@ -220,10 +246,16 @@ export class AgentWorkspace extends Component{
     await this.run(async()=>{
       const refs=new Map<string,AgentNoteRef>();
       for(const ref of [...state.files,...this.attached.values()])refs.set(ref.resourceId||ref.path,ref);
+      const catalog=this.contextCatalog();
+      if(this.contextMode!=="manual"&&this.current)refs.set(this.current.resourceId||this.current.path,this.current);
+      // Native tools discover/read the project lazily. An external ACP
+      // process receives a staged snapshot only when project scope is
+      // explicitly selected; automatic mode sends just the current note.
+      if(!this.transport.inProcess&&this.contextMode==="project")for(const ref of catalog)refs.set(ref.resourceId||ref.path,ref);
       const snapshot=await this.vault.snapshot([...refs.values()]);
-      const selected=this.selectionAttached;
+      const selected=this.selectionAttached??(this.contextMode!=="manual"?this.selection:undefined);
       const message=prompt+(selected?"\n\n[Explicitly shared selection from "+selected.ref.title+" ("+selected.ref.path+")]\n"+selected.text:"");
-      await this.transport.prompt(id,message,snapshot);
+      await this.transport.prompt(id,message,snapshot,catalog);
       this.draft="";this.attached.clear();this.selectionAttached=undefined;
       this.state={...state,status:"running"};
     });
@@ -256,7 +288,7 @@ export class AgentWorkspace extends Component{
 }
 
 class AgentWorkspaceView extends ItemView{
-  private unsubscribe?:()=>void;
+  private unsubscribe?:()=>void;private layoutObserver?:ResizeObserver;
   private root!:HTMLElement;private connection!:HTMLElement;private sessionBar!:HTMLElement;private context!:HTMLDetailsElement;private feed!:HTMLElement;private reviews!:HTMLElement;private footer!:HTMLElement;private prompt!:HTMLTextAreaElement;private send!:HTMLButtonElement;private stop!:HTMLButtonElement;
   private sessionKey="";private contextKey="";private feedKey="";private reviewKey="";private connectionKey="";private query="";
   private notePicker?:HTMLSelectElement;private previousDraft="";
@@ -269,12 +301,16 @@ class AgentWorkspaceView extends ItemView{
     this.sessionKey=this.contextKey=this.feedKey=this.reviewKey=this.connectionKey="";
     this.contentEl.empty();this.contentEl.addClass("cw-agent-host");
     this.root=this.contentEl.createDiv({cls:"cw-agent-root"});
+    const header=this.containerEl.querySelector<HTMLElement>(".view-header");
+    const layout=()=>{const r=this.contentEl.getBoundingClientRect(),h=header?.getBoundingClientRect();this.contentEl.style.setProperty("--cw-agent-header-inset",Math.max(0,h&&h.height>0?h.bottom-r.top:0)+"px");};
+    this.layoutObserver=new ResizeObserver(layout);this.layoutObserver.observe(this.contentEl);if(header)this.layoutObserver.observe(header);layout();
     this.connection=this.root.createDiv({cls:"cw-agent-connection"});this.sessionBar=this.root.createDiv({cls:"cw-agent-sessionbar"});
-    this.context=this.root.createEl("details",{cls:"cw-agent-context"});this.context.setAttribute("open","");
+    this.context=this.root.createEl("details",{cls:"cw-agent-context"});this.context.open=!this.hub.nativeMode;
     this.feed=this.root.createDiv({cls:"cw-agent-feed",attr:{role:"log","aria-live":"off"}});
     this.reviews=this.root.createDiv({cls:"cw-agent-reviews"});
     this.footer=this.root.createDiv({cls:"cw-agent-footer"});
-    this.prompt=this.footer.createEl("textarea",{cls:"cw-agent-prompt",attr:{placeholder:tr("Describe what the agent should do…","描述希望智能体完成的任务…"),"aria-label":tr("Agent prompt","智能体指令"),rows:"3"}});
+    const composer=new TextAreaComponent(this.footer).setPlaceholder(tr("Describe what the agent should do…","描述希望智能体完成的任务…"));
+    this.prompt=composer.inputEl;this.prompt.addClass("cw-agent-prompt");this.prompt.rows=3;this.prompt.setAttribute("aria-label",tr("Agent prompt","智能体指令"));
     this.prompt.value=this.hub.draft;this.previousDraft=this.hub.draft;
     this.prompt.oninput=()=>{this.hub.draft=this.prompt.value;this.previousDraft=this.prompt.value;this.refreshButtons();};
     this.prompt.onkeydown=e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();if(!this.send.disabled)void this.hub.send();}};
@@ -283,7 +319,7 @@ class AgentWorkspaceView extends ItemView{
     this.unsubscribe=this.hub.subscribe(this.render);
     this.render();
   }
-  async onClose(){this.unsubscribe?.();this.unsubscribe=undefined;this.contentEl.empty();}
+  async onClose(){this.layoutObserver?.disconnect();this.unsubscribe?.();this.unsubscribe=undefined;this.contentEl.empty();}
   private readonly render=()=>{
     const h=this.hub,s=h.state,ready=h.connected&&s?.status==="ready"&&!h.busy;
     if(this.previousDraft!==h.draft&&this.prompt.value!==h.draft)this.prompt.value=h.draft;
@@ -291,11 +327,11 @@ class AgentWorkspaceView extends ItemView{
     const connectionKey=JSON.stringify([h.connected,h.location,h.busy,h.error,s?.error,s?.status]);
     if(connectionKey!==this.connectionKey){
       this.connectionKey=connectionKey;this.connection.empty();
-      const row=this.connection.createDiv({cls:"cw-agent-row"});
+      const row=this.connection.createDiv({cls:"cw-agent-row cw-agent-nav"});
       row.createSpan({cls:"cw-agent-state",text:h.connected?(s?label(s.status):tr("Connected","已连接")):tr("Not connected","未连接")});
       const connect=action(row,h.connected?tr("Reconnect","重新连接"):tr("Connect","连接"),"plug",()=>void h.connect());connect.disabled=h.busy;
       if(!h.connected){
-        this.connection.createDiv({cls:"cw-agent-muted",text:h.location==="local"&&h.localAvailable?tr("Start the locally installed agent runner. Install the ACP adapters and sign in on this computer first.","启动本机运行端。请先在本机安装 ACP 适配器并登录。"):tr("Configure a trusted remote runner in plugin settings.","请在插件的智能体协作设置中配置可信远程运行端。")});
+        this.connection.createDiv({cls:"cw-agent-muted",text:h.nativeMode?tr("Runs in Obsidian on this device. Configure a model API and key in settings.","在本机 Obsidian 中运行，请先配置模型 API 和密钥。"):h.location==="local"&&h.localAvailable?tr("Start the locally installed agent runner. Install the ACP adapters and sign in on this computer first.","启动本机运行端。请先在本机安装 ACP 适配器并登录。"):tr("Configure a trusted remote runner in plugin settings.","请在插件的智能体协作设置中配置可信远程运行端。")});
       }
       if(h.error||s?.error)this.connection.createDiv({cls:"cw-agent-error",text:h.error||s?.error});
     }
@@ -304,7 +340,7 @@ class AgentWorkspaceView extends ItemView{
       this.sessionKey=sessionKey;this.sessionBar.empty();this.sessionBar.hidden=!h.connected;
       if(h.connected){
         const row=this.sessionBar.createDiv({cls:"cw-agent-row"});
-        const sessions=row.createEl("select",{cls:"cw-agent-session-select",attr:{"aria-label":tr("Agent session","智能体会话")}});
+        const sessions=new DropdownComponent(row).selectEl;sessions.addClass("cw-agent-session-select");sessions.setAttribute("aria-label",tr("Agent session","智能体会话"));
         sessions.createEl("option",{text:tr("Select a session","选择会话"),value:""});
         for(const item of h.sessions)sessions.createEl("option",{text:item.agentName+" · "+item.title+" · "+label(item.status),value:item.id});
         sessions.value=h.selected;sessions.disabled=h.busy;sessions.onchange=()=>void h.select(sessions.value);
@@ -314,19 +350,19 @@ class AgentWorkspaceView extends ItemView{
           close.dataset.confirm="true";close.lastElementChild!.textContent=tr("Confirm close","确认结束");setTimeout(()=>{if(close.isConnected){close.dataset.confirm="false";close.lastElementChild!.textContent=tr("Close session","结束会话");}},5000);
         });close.disabled=h.busy||!h.selected;
         const add=this.sessionBar.createDiv({cls:"cw-agent-row"});
-        const provider=add.createEl("select",{attr:{"aria-label":tr("Agent provider","智能体类型")}});
+        const provider=new DropdownComponent(add).selectEl;provider.setAttribute("aria-label",tr("Agent provider","智能体类型"));
         for(const p of h.providers)provider.createEl("option",{text:p.name,value:p.id});
         provider.value=h.provider;provider.disabled=h.busy;provider.onchange=()=>h.setProvider(provider.value);
         const create=action(add,tr("New session","新会话"),"plus",()=>void h.create());create.disabled=h.busy||!h.provider;
         for(const config of s?.configs??[]){
           const configRow=this.sessionBar.createDiv({cls:"cw-agent-config"});configRow.createSpan({text:config.name});
-          const select=configRow.createEl("select",{attr:{"aria-label":config.name}});
+          const select=new DropdownComponent(configRow).selectEl;select.setAttribute("aria-label",config.name);
           for(const opt of config.options)select.createEl("option",{value:opt.value,text:opt.name});
           select.value=config.currentValue;select.disabled=!ready;select.onchange=()=>void h.setConfig(config.id,select.value);
         }
       }
     }
-    const contextKey=JSON.stringify([h.connected,h.selected,h.busy,s?.files,h.attached.size,[...h.attached.keys()],h.current,h.selection?.ref.path,h.selection?.text.length,h.selectionAttached?.text,h.currentCollection?.id]);
+    const contextKey=JSON.stringify([h.connected,h.selected,h.busy,s?.files,h.attached.size,[...h.attached.keys()],h.current,h.selection?.ref.path,h.selection?.text.length,h.selectionAttached?.text,h.currentCollection?.id,h.nativeMode,h.contextMode]);
     if(contextKey!==this.contextKey){
       this.contextKey=contextKey;this.renderContext();
     }
@@ -344,20 +380,25 @@ class AgentWorkspaceView extends ItemView{
   private renderContext(){
     const h=this.hub,s=h.state,open=this.context.open;
     this.context.empty();this.context.hidden=!h.connected;
-    this.context.createEl("summary",{text:tr("Shared notes","共享笔记")+" ("+((s?.files.length||0)+h.attached.size)+")"});
+    this.context.createEl("summary",{text:tr("Context","工作区上下文")+" · "+(h.contextMode==="manual"?tr("Manual","手动"):h.contextMode==="current"||!h.nativeMode&&h.contextMode==="auto"?h.current?.title||tr("Current note","当前笔记"):h.currentCollection?.title||h.current?.title||tr("Automatic","自动"))});
     this.context.open=open;
     const body=this.context.createDiv({cls:"cw-agent-context-body"});
-    body.createDiv({cls:"cw-agent-muted",text:tr("Only attached Markdown notes and selected text are sent. Existing shared files stay in this session.","仅发送明确附加的 Markdown 笔记及选区；已共享笔记会保留在该会话中。")});
+    {
+      const mode=new DropdownComponent(body).selectEl;mode.setAttribute("aria-label",tr("Context scope","上下文范围"));
+      for(const [value,name] of [["auto",h.nativeMode?tr("Automatic (note and project)","自动（当前笔记与项目）"):tr("Automatic (current note)","自动（当前笔记）")],["current",tr("Current note","当前笔记")],["project",tr("Current virtual workspace","当前虚拟工作区")],["manual",tr("Manual attachments","手动附加")]])mode.createEl("option",{value,text:name});
+      mode.value=h.contextMode;mode.onchange=()=>h.setContextMode(mode.value as typeof h.contextMode);mode.disabled=h.busy;
+      body.createDiv({cls:"cw-agent-muted",text:h.nativeMode?tr("The local agent reads relevant notes on demand within this scope. Read contents are sent to your configured model API; previously shared notes remain in the session.","本机智能体在此范围按需读取相关笔记，读取的正文会发送给配置的模型 API；此前共享的笔记保留在会话中。"):tr("Automatic mode stages the current note; selecting the project stages its notes. Manual mode sends only attached notes. Previously shared notes remain in the session.","自动模式共享当前笔记；选择项目时共享其中的笔记。手动模式仅发送附加笔记。此前共享的笔记保留在会话中。")});
+    }
     const row=body.createDiv({cls:"cw-agent-row"});
     const current=action(row,tr("Attach current note","附加当前笔记"),"file-plus",()=>{if(h.current)h.attach(h.current);});current.disabled=!h.current||h.busy;
     const selection=action(row,tr("Attach selection","附加选区"),"text-select",()=>h.attachSelection());selection.disabled=!h.selection||h.busy;
     if(h.current)body.createDiv({cls:"cw-agent-muted cw-agent-current",text:h.current.title});
     if(h.currentCollection){const collection=action(body,tr("Attach virtual folder: ","附加虚拟文件夹：")+h.currentCollection.title,"folder-plus",()=>h.attachCollection());collection.disabled=h.busy;}
     const picker=body.createDiv({cls:"cw-agent-row"});
-    const search=picker.createEl("input",{type:"search",attr:{placeholder:tr("Find note","查找笔记"),"aria-label":tr("Find note","查找笔记")}});search.value=this.query;
-    this.notePicker=picker.createEl("select",{attr:{"aria-label":tr("Note to attach","待附加笔记")}});
+    const search=new SearchComponent(picker).setPlaceholder(tr("Find note","查找笔记")).inputEl;search.setAttribute("aria-label",tr("Find note","查找笔记"));search.value=this.query;
+    this.notePicker=new DropdownComponent(picker).selectEl;this.notePicker.setAttribute("aria-label",tr("Note to attach","待附加笔记"));
     const update=()=>{this.query=search.value;this.notePicker!.empty();this.notePicker!.createEl("option",{value:"",text:tr("Choose note","选择笔记")});for(const {file,title} of h.listNotes(this.query))this.notePicker!.createEl("option",{value:file.path,text:title});};
-    search.oninput=update;update();
+    search.oninput=update;search.onfocus=update;if(this.context.open||this.query)update();else this.notePicker.createEl("option",{value:"",text:tr("Choose note","选择笔记")});
     const attach=action(picker,tr("Add","添加"),"plus",()=>{const file=this.app.vault.getFileByPath(this.notePicker?.value||"");if(file)h.attachFile(file);});attach.disabled=h.busy;
     for(const ref of s?.files??[]){
       const item=body.createDiv({cls:"cw-agent-file"});const link=item.createEl("button",{cls:"cw-agent-note-link",text:ref.title,attr:{type:"button",title:ref.virtualPath||ref.path}});

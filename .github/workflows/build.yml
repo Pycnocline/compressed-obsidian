@@ -156,6 +156,7 @@ jobs:
             git push origin "$GITHUB_SHA:refs/tags/$RELEASE_VERSION"
           fi
           cp agent-server/server.mjs dist/agent-server.mjs
+          git archive --format=zip --output=dist/sync-server.zip "$GITHUB_SHA" sync-server
           gh release create "$RELEASE_VERSION" \
-            dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs \
+            dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs dist/sync-server.zip \
             --verify-tag --title "$RELEASE_VERSION" --prerelease --notes ""

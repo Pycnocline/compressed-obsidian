@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {mkdtemp,mkdir,writeFile,copyFile,readFile,rm} from "node:fs/promises";
 import {createServer} from "node:net";
+import {createServer as createHttpServer} from "node:http";
 import {WebSocketServer,WebSocket as RelaySocket} from "ws";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
@@ -1427,6 +1428,85 @@ try{
       }
       await close(host,dir+"/Layout.docx");await update({officePreviewMode:"basic",officePreviewServer:""});
     }
+  });
+  await step("Agent collaboration native execution and startup workspace regression",async()=>{
+    const token="fixture-model-key-not-a-real-secret",seen=[];
+    const repos=await a.ev(controller+".listSelfHostRepositories("+controller+".settings,'sync')");
+    assert(repos.some(r=>r.id==="shared"&&r.url.endsWith("/vault/shared/")));
+    assert(!repos.some(r=>r.id==="archive"),"authorized repository discovery");
+    const model=createHttpServer(async(req,res)=>{
+      try{
+        assert.equal(req.url,"/v1/chat/completions");assert.equal(req.headers.authorization,"Bearer "+token);
+        const chunks=[];for await(const chunk of req)chunks.push(chunk);
+        const payload=JSON.parse(Buffer.concat(chunks).toString());assert.equal(payload.model,"fixture-native");
+        const results=payload.messages.filter(m=>m.role==="tool"),call=(name,args)=>({id:"call-"+results.length,type:"function",function:{name,arguments:JSON.stringify(args)}});
+        let message;
+        if(results.length===0)message={content:null,tool_calls:[call("list_notes",{query:""})]};
+        else if(results.length===1){
+          const listed=JSON.parse(results[0].content);
+          assert(listed.notes.some(n=>n.title==="Native current"));assert(!listed.notes.some(n=>n.title==="Private outside scope"));
+          const related=listed.notes.find(n=>n.title==="Native related");assert(related);seen.push(related.path);
+          message={content:null,tool_calls:[call("read_note",{path:related.path})]};
+        }else if(results.length===2){
+          const content=JSON.parse(results[1].content);assert(content.text.includes("Related baseline"));
+          message={content:null,tool_calls:[call("replace_text",{path:content.path,old_text:"Related baseline",new_text:"Native agent revised"})]};
+        }else{assert(results.at(-1).content.includes("Proposed change"));message={content:"Ready for review.",tool_calls:[]};}
+        res.writeHead(200,{"Content-Type":"application/json"});res.end(JSON.stringify({choices:[{message:{role:"assistant",...message}}]}));
+      }catch(e){res.writeHead(500);res.end(String(e));}
+    });
+    await new Promise(r=>model.listen(0,"127.0.0.1",r));
+    const endpoint="http://127.0.0.1:"+model.address().port+"/v1/";
+    const key="cw-model-"+Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(endpoint))).toString("hex").slice(0,32)+"-openai";
+    try{
+      for(const mobile of [false,true]){
+        const h=await launch(mobile?"native-agent-phone":"native-agent-desktop",mobile,false),hub=appPlugin+".agentWorkspace";
+        const q=s=>"document.querySelector("+JSON.stringify(".cw-agent-root "+s)+")";
+        const click=async(label,scope="")=>{const b=q(scope+"button[aria-label="+JSON.stringify(label)+"]");await wait(()=>h.ev(b+"&&!"+b+".disabled"),label);await h.ev(b+".click()");};
+        await h.ev(expression("const s="+store+";await s.ready;const p=s.createCollection('Native project','project');window.__nativeScope='collection:'+p.id;const f=await s.createNote('Native current',window.__nativeScope,'Current baseline');const r=await s.createNote('Native related',window.__nativeScope,'Related baseline');await s.createNote('Private outside scope','all','Private content');window.__nativeCurrent=f.path;window.__nativeRelated=r.path;await s.flush();const leaf=app.workspace.getLeaf(false);await leaf.openFile(f,{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});s.setScope(window.__nativeScope);"));
+        // Simulate the old unregistered view leaving empty tabs on the left.
+        // Reload with the actual managed note still opened and intentionally
+        // delay index loading to observe the startup title protection.
+        const before=await h.ev("(()=>{const a=[];app.workspace.iterateAllLeaves(l=>{let p=l;while(p&&p!==app.workspace.leftSplit)p=p.parent;if(p&&l.getViewState().type!=='compressed-workspace'&&l.getViewState().type!=='empty')a.push(l.getViewState().type)});return a.sort()})()");
+        await h.ev(expression("const l=app.workspace.getLeftLeaf(false);await l.setViewState({type:'empty',active:false});const m=app.workspace.getLeftLeaf(false);await m.setViewState({type:'empty',active:false});await app.plugins.disablePluginAndSave('compressed-obsidian');"));
+        const titleFrames=await h.ev(expression(`const original=app.vault.read.bind(app.vault),adapterRead=app.vault.adapter.read.bind(app.vault.adapter);
+          app.vault.read=async f=>{if(f.path==='Compressed Workspace/index.json')await new Promise(r=>setTimeout(r,600));return original(f)};
+          app.vault.adapter.read=async p=>{if(p==='Compressed Workspace/index.json')await new Promise(r=>setTimeout(r,600));return adapterRead(p)};
+          const frames=[];let done=false;const sample=()=>{const el=document.querySelector('.workspace-leaf.mod-active .inline-title');const guard=document.body.classList.contains('cw-title-initializing');if(el)frames.push({guard,text:el.textContent,visibility:getComputedStyle(el).visibility});if(!done)requestAnimationFrame(sample)};
+          const enabling=app.plugins.enablePluginAndSave('compressed-obsidian');sample();await enabling;await ${store}.ready;await new Promise(r=>setTimeout(r,500));done=true;app.vault.read=original;app.vault.adapter.read=adapterRead;return frames;`));
+        await wait(()=>h.ev("app.workspace.getLeavesOfType('compressed-workspace').length===1"),"one restored workspace");
+        const left=await h.ev("(()=>{const a=[];app.workspace.iterateAllLeaves(l=>{let p=l;while(p&&p!==app.workspace.leftSplit)p=p.parent;if(p)a.push(l.getViewState().type)});return a.sort()})()");
+        assert(!left.includes("empty"),JSON.stringify(left));assert.deepEqual(left.filter(x=>x!=="compressed-workspace"),before);
+        assert(!titleFrames.some(f=>f.guard&&f.visibility!=="hidden"&&/[a-f0-9-]{36}/i.test(f.text)),JSON.stringify(titleFrames.filter(f=>f.guard).slice(0,10)));
+        await wait(()=>h.ev("app.workspace.getLeavesOfType('markdown').some(l=>l.view.file?.path===window.__nativeCurrent&&l.view.getDisplayText()==='Native current')"),"logical title after index ready");
+        await h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,agent:{location:'native',endpoint:'',namespace:'',native:{provider:'openai',endpoint:"+JSON.stringify(endpoint)+",model:'fixture-native'}}});app.secretStorage.setSecret("+JSON.stringify(key)+","+JSON.stringify(token)+");const s="+store+";s.setScope(window.__nativeScope);const l=app.workspace.getLeavesOfType('markdown').find(l=>l.view.file?.path===window.__nativeCurrent);app.workspace.setActiveLeaf(l,{focus:false});app.commands.executeCommandById('compressed-obsidian:open-agent-workspace');"));
+        await wait(()=>h.ev("!!"+q("textarea")),"native agent right sidebar");
+        await click("Connect");
+        await wait(()=>h.ev(hub+".transport.inProcess&&"+hub+".state?.status==='ready'"),"native runtime automatic session");
+        assert(await h.ev(hub+".currentCollection?.title==='Native project'"),"inferred project");
+        await h.ev(expression("const p="+q("textarea")+";p.value='Update the related project note';p.dispatchEvent(new Event('input',{bubbles:true}))"));
+        await click("Send");
+        await wait(()=>h.ev(hub+".state?.status==='ready'&&"+hub+".state.changes.length===1"),"native note proposal",20000).catch(async e=>{console.log("Native state",await h.ev("JSON.stringify({state:"+hub+".state,error:"+hub+".error})"));throw e;});
+        const related=await h.ev("window.__nativeRelated");
+        assert((await disk(h,related)).includes("Related baseline"));
+        await h.ev(q(".cw-agent-change")+".open=true");await click("Apply",".cw-agent-change ");
+        await wait(async()=> (await disk(h,related)).includes("Native agent revised"),"native approved change applied");
+        await wait(()=>h.ev(hub+".state?.changes.length===0"),"native review acknowledged");
+        assert(!(await readFile(join(h.vault,".obsidian","plugins",pid,"data.json"),"utf8")).includes(token));
+        const themes=[{name:"Default",css:""}];
+        if(process.env.CW_AGENT_THEME_DIR)for(const name of ["Minimal","AnuPpuccin"])themes.push({name,css:await readFile(join(process.env.CW_AGENT_THEME_DIR,name,"theme.css"),"utf8")});
+        for(const theme of themes)for(const dark of [false,true]){
+          await h.ev(expression("document.getElementById('cw-agent-test-theme')?.remove();const style=document.createElement('style');style.id='cw-agent-test-theme';style.textContent="+JSON.stringify(theme.css)+";document.head.append(style);"));
+          await h.ev("document.body.classList.toggle('theme-dark',"+dark+");document.body.classList.toggle('theme-light',"+(!dark)+")");
+          await sleep(180);
+          const m=await h.ev("(()=>{const root=document.querySelector('.cw-agent-root'),h=root.closest('.view-content'),header=h.parentElement.querySelector('.view-header'),p=root.querySelector('textarea'),r=e=>e.getBoundingClientRect(),button=root.querySelector('button.mod-cta');return {root:r(root).toJSON(),prompt:r(p).toJSON(),header:header?r(header).toJSON():null,button:!!button,dropdown:!!root.querySelector('select.dropdown'),overflow:root.scrollWidth-root.clientWidth}})()");
+          assert(m.root.height>0&&m.prompt.height>0&&m.prompt.bottom<=m.root.bottom+2&&m.button&&m.dropdown&&m.overflow<=2,JSON.stringify(m));
+          if(m.header&&m.header.height>0)assert(m.root.top>=m.header.bottom-2,JSON.stringify(m));
+          console.log("PASS native agent theme",theme.name,dark?"dark":"light",mobile?"phone":"desktop");
+        }
+        console.log("PASS native model tool loop, inferred project, scoped reads, reviewed edits, title guard, left-tab cleanup and native controls",mobile?"phone":"desktop");
+      }
+      assert.equal(seen.length,2);
+    }finally{model.closeAllConnections();await new Promise(r=>model.close(r));}
   });
   await step("Agent collaboration right sidebar applies reviewed changes into the active CRDT room",async()=>{
     // Previous tests intentionally diverge their physical fixtures. Use independent

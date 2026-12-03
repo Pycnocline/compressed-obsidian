@@ -142,14 +142,23 @@ export class SyncSettingsView {
       userRow.addText(t=>{userInput=t.inputEl;t.setValue(this.draft[usernameKey]).onChange(v=>{this.draft[usernameKey]=v;change();});});
       const secretRow=new Setting(parent).setDesc(tr("Leave blank to retain saved credentials for this connection.","留空时继续使用此连接的已保存凭证。"));
       secretRow.addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{if(backup)backupPassword=v;else password=v;change();});});
+      const repositoryBox=parent.createDiv();
+      const repoRow=new Setting(repositoryBox).setName(tr("Available repositories","可访问仓库")).setDesc(tr("Enter the server address and account, then choose an authorized repository. Existing full repository URLs also work.","填写服务端地址与账号后选择已授权仓库；仍支持直接填写完整仓库地址。"));
+      let repoSelect!:HTMLSelectElement;let repoItems:{id:string;name:string;url:string}[]=[];
+      repoRow.addDropdown(d=>{repoSelect=d.selectEl;d.addOption("",tr("Select a repository","选择仓库")).onChange(id=>{const item=repoItems.find(r=>r.id===id);if(item){this.draft[urlKey]=item.url;url.value=item.url;change();}});});
+      this.button(repoRow,tr("List","获取列表"),()=>void this.run(()=>this.controller.listSelfHostRepositories(this.draft,backup?"backup":"sync",backup?backupPassword:password),items=>{
+        repoItems=items;repoSelect.empty();repoSelect.createEl("option",{value:"",text:tr("Select a repository","选择仓库")});
+        for(const item of items)repoSelect.createEl("option",{value:item.id,text:item.name+" ("+item.id+")"});
+        if(!items.length)new Notice(tr("No authorized repositories. Create and assign a repository in the server administration panel.","没有可访问仓库，请在服务端管理页面创建并授权。"));
+      }),false,true);
       const cloudBox=parent.createDiv();
       this.button(new Setting(cloudBox).setName(tr("Repository pointer","仓库指针")).setDesc(tr("Join mode only finds an existing pointer; create or merge mode can initialize one. Share the pointer ID with additional devices.","接入模式仅查找已有指针；创建或合并模式才可初始化。各设备须使用相同的仓库指针 ID。")),tr("Find / initialize","查找 / 初始化"),()=>void this.run(async()=>{
         const mode=backup?backupBackend:syncBackend;if(mode!=="onedrive"&&mode!=="gdrive")throw Error("Select a cloud drive");
         return this.controller.initializeCloudRepository(mode,this.draft[urlKey],backup?backupPassword:password,backup?"backup":"sync",!backup&&initialMode==="join");
       },result=>{this.draft[usernameKey]=result.id;userInput.value=result.id;if(backup)backupPassword=result.secret;else password=result.secret;change();new Notice(tr("Cloud repository pointer ready.","云端仓库指针已就绪。"));}),false,true);
-      text(parent,tr("Encryption passphrase","加密口令"),"",v=>{if(backup)backupPhrase=v;else passphrase=v;},"",true,tr("At least 12 characters. Save it somewhere safe; it cannot be recovered from the server.","加密口令不得少于 12 个字符。服务端不保存可恢复的口令，请妥善保管。"));
+      text(parent,tr("Encryption passphrase","加密口令"),"",v=>{if(backup)backupPhrase=v;else passphrase=v;},"",true,tr("At least 12 characters. This encrypts contents independently of server login. All devices and authorized users of this repository need the same phrase; the server cannot recover it.","至少 12 个字符。它独立于服务器登录，用于端到端内容加密；同一仓库的各设备及授权用户使用相同口令，服务端无法找回。"));
       return (mode:RemoteSelection)=>{
-        parent.hidden=mode==="off";regionBox.hidden=mode!=="s3";peerBox.hidden=mode!=="p2p";const cloud=mode==="onedrive"||mode==="gdrive";cloudBox.hidden=!cloud;
+        parent.hidden=mode==="off";repositoryBox.hidden=mode!=="selfhost"&&mode!=="p2p";regionBox.hidden=mode!=="s3";peerBox.hidden=mode!=="p2p";const cloud=mode==="onedrive"||mode==="gdrive";cloudBox.hidden=!cloud;
         userRow.setName(cloud?tr("Pointer ID","指针 ID"):mode==="s3"?tr("Access key ID","访问密钥 ID"):tr("Username","用户名"));
         secretRow.setName(cloud?tr("OAuth credentials","OAuth 凭证"):mode==="s3"?tr("Secret access key","访问密钥"):tr("Password","密码"));
         secretRow.setDesc(cloud?tr("Access token or JSON with clientId, refreshToken, optional clientSecret. Saved in Obsidian secret storage.","填写访问令牌或包含 clientId、refreshToken（可选 clientSecret）的 JSON，凭证保存在 Obsidian 密钥存储中。"):tr("Leave blank to retain saved credentials for this connection.","留空时继续使用此连接的已保存凭证。"));

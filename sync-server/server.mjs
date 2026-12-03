@@ -1,6 +1,7 @@
 import http from "node:http";
 import {attachRealtime} from "./realtime.mjs";
-import {createHash,timingSafeEqual,randomUUID} from "node:crypto";
+import {createAdministration} from "./admin.mjs";
+import {createHash,randomUUID} from "node:crypto";
 import {createReadStream} from "node:fs";
 import {mkdir,open,readFile,readdir,rename,stat,unlink} from "node:fs/promises";
 import {resolve,join} from "node:path";
@@ -11,7 +12,6 @@ const MAX_GC_BYTES=128*1024*1024,MAX_GC_OBJECTS=200000;
 const collectible=/^[bh]-[a-f0-9]{64}$/;
 const safe=/^(?:head\.json|b-[a-f0-9]{64}|h-[a-f0-9]{64}|probe-[a-f0-9]{32})$/;
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
-const compare=(a,b)=>timingSafeEqual(Buffer.from(digest(a)),Buffer.from(digest(b)));
 const missing=err=>err?.code==="ENOENT";
 async function tag(path,name){
   try{
@@ -27,20 +27,21 @@ async function tag(path,name){
 /** Small single-process, self-hosted HTTP/WebDAV-compatible object endpoint.
  * Every namespace/object write is serialized; no directory listings or
  * filesystem access outside the dedicated server storage. Run behind TLS. */
-export function createSyncServer({root,username,password,accounts,maxFileMiB=128,enableGc=false,gcGraceMs=86400000,turn}){
+export function createSyncServer({root,username,password,accounts,maxFileMiB=128,enableGc=false,gcGraceMs=86400000,turn,admin}){
   if(!Number.isInteger(maxFileMiB)||maxFileMiB<1||maxFileMiB>MAX_LIMIT_MIB)throw Error("Invalid server file limit (1–512 MiB)");
   // Manifest envelopes can exceed a deliberately small file limit.
   const MAX=Math.max(maxFileMiB*1024*1024+28,64*1024*1024);
   if(!Number.isSafeInteger(gcGraceMs)||gcGraceMs<0)throw Error("Invalid GC grace period");
   if(!root)throw Error("Set sync storage root");
-  const rows=accounts??[{username,password,vaults:["*"],gc:enableGc}];
-  if(!Array.isArray(rows)||!rows.length||rows.length>256)throw Error("Invalid sync accounts");
+  const rows=accounts??(admin&&!username&&!password?[]:[{username,password,vaults:["*"],gc:enableGc}]);
+  if(!Array.isArray(rows)||(!rows.length&&!admin)||rows.length>256)throw Error("Invalid sync accounts");
   const users=new Set(),credentials=[];
   for(const row of rows){
     if(typeof row?.username!=="string"||!row.username||row.username.includes(":")||row.username.length>128||typeof row.password!=="string"||!row.password||row.password.length>4096||users.has(row.username)||!Array.isArray(row.vaults)||!row.vaults.length||row.vaults.some(v=>typeof v!=="string"||!(v==="*"||/^[a-zA-Z0-9_-]{1,80}$/.test(v))))throw Error("Invalid sync account");
-    users.add(row.username);credentials.push({token:"Basic "+Buffer.from(row.username+":"+row.password).toString("base64"),vaults:new Set(row.vaults),gc:enableGc&&row.gc===true});
+    users.add(row.username);credentials.push({username:row.username,token:"Basic "+Buffer.from(row.username+":"+row.password).toString("base64"),vaults:new Set(row.vaults),gc:enableGc&&row.gc===true});
   }
   root=resolve(root);const queues=new Map();
+  const management=createAdministration({root,staticUsers:credentials,admin,enableGc});
   const serialized=async(key,fn)=>{
     const previous=queues.get(key)??Promise.resolve();
     const task=previous.catch(()=>{}).then(fn);
@@ -49,14 +50,23 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
   };
   const server=http.createServer(async(req,res)=>{
     const end=(status,headers={})=>{if(!res.headersSent)res.writeHead(status,{"Cache-Control":"no-store",...headers});res.end();};
-    const account=credentials.find(c=>compare(req.headers.authorization??"",c.token));
+    let account;
+    try{
+      const route=new URL(req.url??"/","http://localhost").pathname;
+      if(route==="/"&&admin&&req.method==="GET"){req.resume();end(302,{Location:"/admin/"});return;}
+      if(await management.handle(req,res,route))return;
+      account=await management.authenticate(req.headers.authorization);
+    }catch(error){
+      if(!res.headersSent){const body=JSON.stringify({error:error.status?String(error.message):"Administration or authentication operation failed"});res.writeHead(error.status||500,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(body);}else res.destroy();
+      return;
+    }
     if(!account){req.resume();end(401,{"WWW-Authenticate":'Basic realm="Compressed Sync"'});return;}
     const m=/^\/vault\/([a-zA-Z0-9_-]{1,80})\/(peer-meta\/)?([a-z0-9.-]+)$/.exec(req.url??"");
     if(!m){req.resume();end(404);return;}
     const [,namespace,metaPrefix,name]=m,meta=!!metaPrefix,dir=meta?join(root,namespace,".peer-meta"):join(root,namespace),path=join(dir,name),method=req.method;
     const checkDelete=meta&&/^delete-check-[bh]-[a-f0-9]{64}$/.test(name);
     if(!safe.test(name)&&!(name==="gc"&&!meta)&&!(meta&&(name==="inventory"||name==="gc-check"||checkDelete))){req.resume();end(404);return;}
-    if(!account.vaults.has("*")&&!account.vaults.has(namespace)){req.resume();end(403);return;}
+    if(!management.active(namespace)||!account.vaults.has("*")&&!account.vaults.has(namespace)){req.resume();end(403);return;}
     const json=(value)=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store"});res.end(body);};
     // Metadata-only coordinator: a durable CAS head plus opaque object
     // markers. File ciphertext is never uploaded to this endpoint.
@@ -202,7 +212,8 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
       }finally{await handle?.close().catch(()=>{});await unlink(tmp).catch(()=>{});}
     }catch(error){if(!res.headersSent)end(error?.message==="SIZE_LIMIT"?413:500);else res.destroy();}
   });
-  attachRealtime(server,{root,turn,authenticate:(namespace,username,password)=>credentials.some(c=>compare("Basic "+Buffer.from(username+":"+password).toString("base64"),c.token)&&(c.vaults.has("*")||c.vaults.has(namespace)))});
+  const realtime=attachRealtime(server,{root,turn,authenticate:async(namespace,username,password)=>!!await management.authenticate("Basic "+Buffer.from(username+":"+password).toString("base64"),namespace)});
+  management.setRevoker(realtime.revoke);
   server.requestTimeout=300000;
   server.headersTimeout=15000;
   return server;
@@ -210,6 +221,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const port=Number(process.env.SYNC_PORT??8787),host=process.env.SYNC_HOST??"127.0.0.1";
   const accounts=process.env.SYNC_ACCOUNTS_FILE?JSON.parse(await readFile(process.env.SYNC_ACCOUNTS_FILE,"utf8")):undefined;
-  const server=createSyncServer({root:process.env.SYNC_ROOT,username:process.env.SYNC_USERNAME,password:process.env.SYNC_PASSWORD,accounts,maxFileMiB:Number(process.env.SYNC_MAX_FILE_MIB??128),enableGc:process.env.SYNC_ENABLE_GC==="1",turn:process.env.SYNC_TURN_URLS?{urls:process.env.SYNC_TURN_URLS.split(",").map(x=>x.trim()),secret:process.env.SYNC_TURN_SECRET,ttl:Number(process.env.SYNC_TURN_TTL??86400)}:undefined});
+  const admin=process.env.SYNC_ADMIN_USERNAME||process.env.SYNC_ADMIN_PASSWORD?{username:process.env.SYNC_ADMIN_USERNAME,password:process.env.SYNC_ADMIN_PASSWORD}:undefined;
+  const server=createSyncServer({admin,root:process.env.SYNC_ROOT,username:process.env.SYNC_USERNAME,password:process.env.SYNC_PASSWORD,accounts,maxFileMiB:Number(process.env.SYNC_MAX_FILE_MIB??128),enableGc:process.env.SYNC_ENABLE_GC==="1",turn:process.env.SYNC_TURN_URLS?{urls:process.env.SYNC_TURN_URLS.split(",").map(x=>x.trim()),secret:process.env.SYNC_TURN_SECRET,ttl:Number(process.env.SYNC_TURN_TTL??86400)}:undefined});
   server.listen(port,host,()=>console.log("Compressed Sync listening on "+host+":"+port));
 }

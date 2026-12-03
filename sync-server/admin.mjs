@@ -1,0 +1,178 @@
+import {createHash,randomBytes,randomUUID,scrypt,timingSafeEqual} from "node:crypto";
+import {mkdir,open,readFile,readdir,rename,stat,unlink} from "node:fs/promises";
+import {join} from "node:path";
+import {promisify} from "node:util";
+
+const derive=promisify(scrypt),validVault=id=>typeof id==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(id);
+const validUser=id=>typeof id==="string"&&id.length>0&&id.length<=128&&!/[:\x00-\x1f]/.test(id);
+const digest=value=>createHash("sha256").update(value).digest();
+const same=(a,b)=>timingSafeEqual(digest(a),digest(b));
+const basic=(u,p)=>"Basic "+Buffer.from(u+":"+p).toString("base64");
+const parseBasic=auth=>{
+  if(typeof auth!=="string"||!auth.startsWith("Basic ")||auth.length>8192)return null;
+  const value=Buffer.from(auth.slice(6),"base64").toString("utf8"),i=value.indexOf(":");
+  if(i<1)return null;
+  const username=value.slice(0,i),password=value.slice(i+1);
+  return validUser(username)&&password.length<=4096?{username,password}:null;
+};
+const json=(res,status,value)=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Content-Length":body.length,"X-Content-Type-Options":"nosniff"});res.end(body);};
+const sameOrigin=(origin,host)=>{try{return new URL(origin).host===host&&["http:","https:"].includes(new URL(origin).protocol);}catch{return false;}};
+const fail=(message,status=400)=>Object.assign(Error(message),{status});
+const empty=()=>({version:1,vaults:[],users:[]});
+const validLabel=v=>typeof v==="string"&&v.trim().length>0&&v.length<=160&&!/[\x00-\x1f]/.test(v);
+const validPassword=v=>typeof v==="string"&&v.length>=16&&v.length<=1024&&!/[\x00-\x1f]/.test(v);
+const validHash=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+function validate(data,staticUsers){
+  if(data?.version!==1||!Array.isArray(data.vaults)||data.vaults.length>256||!Array.isArray(data.users)||data.users.length>256)throw Error("Invalid administration registry");
+  const ids=new Set(),users=new Set(staticUsers.map(u=>u.username));
+  for(const v of data.vaults){
+    if(!validVault(v.id)||!validLabel(v.name)||typeof v.enabled!=="boolean"||ids.has(v.id))throw Error("Invalid repository registry");
+    ids.add(v.id);
+  }
+  for(const u of data.users){
+    if(!validUser(u.username)||users.has(u.username)||!validHash(u.salt)||!validHash(u.hash)||typeof u.enabled!=="boolean"||typeof u.gc!=="boolean"||!Array.isArray(u.vaults)||u.vaults.length>256||u.vaults.some(v=>!validVault(v))||new Set(u.vaults).size!==u.vaults.length)throw Error("Invalid managed account");
+    users.add(u.username);
+  }
+  return data;
+}
+async function readBody(req){
+  let length=0;const chunks=[];
+  for await(const chunk of req){length+=chunk.length;if(length>128*1024)throw fail("Request too large",413);chunks.push(chunk);}
+  try{return JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{throw fail("Invalid JSON");}
+}
+async function stats(root,id){
+  let bytes=0,objects=0,rooms=0,modified=0,visited=0,truncated=false;
+  const scan=async(dir,depth=0)=>{
+    const entries=await readdir(dir,{withFileTypes:true}).catch(e=>{if(e.code==="ENOENT")return [];throw e;});
+    for(const item of entries){
+      if(++visited>200000){truncated=true;return;}
+      const full=join(dir,item.name);
+      if(item.isDirectory()&&depth===0&&[".peer-meta",".realtime"].includes(item.name))await scan(full,1);
+      else if(item.isFile()&&!item.name.startsWith(".tmp-")&&!item.name.endsWith(".tmp")){
+        const s=await stat(full).catch(e=>{if(e.code==="ENOENT")return null;throw e;});
+        if(s?.isFile()){bytes+=s.size;objects++;modified=Math.max(modified,s.mtimeMs);if(item.name.endsWith(".jsonl"))rooms++;}
+      }
+    }
+  };
+  await scan(join(root,id));return {bytes,objects,rooms,modified,truncated};
+}
+/** Separate administration trust domain. Existing environment accounts remain
+ * readable but are not silently modified; managed accounts store scrypt hashes.
+ * Registry is atomic and local to the encrypted object storage volume. */
+export function createAdministration({root,staticUsers,admin,enableGc}){
+  const enabled=!!admin;
+  if(enabled&&(!validUser(admin.username)||!validPassword(admin.password)))throw Error("Admin username and password (at least 16 characters) required");
+  if(enabled&&staticUsers.some(u=>u.username===admin.username))throw Error("Use a separate administration account");
+  const file=join(root,".admin-registry.json");
+  let data=empty(),generation=0,queue=Promise.resolve(),revoke=()=>{},verifying=0;
+  const cache=new Map();
+  const ready=(async()=>{
+    // Load managed credentials even if the web administration endpoint was
+    // disabled later, so existing clients do not unexpectedly lose access.
+    try{const s=await stat(file);if(s.size>1024*1024)throw Error("Administration registry too large");data=validate(JSON.parse(await readFile(file,"utf8")),staticUsers);if(enabled&&data.users.some(u=>u.username===admin.username))throw Error("Administration account conflicts with a managed sync account");}
+    catch(e){if(e.code!=="ENOENT")throw e;}
+  })();
+  // Mark the rejection observed; every endpoint still awaits the same promise.
+  void ready.catch(()=>{});
+  async function persist(next){
+    validate(next,staticUsers);
+    await mkdir(root,{recursive:true,mode:0o700});
+    const tmp=join(root,".admin-"+randomUUID()+".tmp");
+    try{
+      const h=await open(tmp,"wx",0o600);try{await h.writeFile(JSON.stringify(next,null,2));await h.sync();}finally{await h.close();}
+      await rename(tmp,file);
+    }finally{await unlink(tmp).catch(e=>{if(e.code!=="ENOENT")throw e;});}
+    data=next;generation++;cache.clear();
+  }
+  const serialized=fn=>{const p=queue.catch(()=>{}).then(fn);queue=p;return p;};
+  const active=id=>!data.vaults.some(v=>v.id===id&&!v.enabled);
+  async function authenticate(auth,namespace){
+    await ready;
+    const value=parseBasic(auth);if(!value||namespace&&!active(namespace))return null;
+    const {username,password}=value;
+    const legacy=staticUsers.find(u=>u.username===username);
+    if(legacy){if(!same(auth,legacy.token)||namespace&&!legacy.vaults.has("*")&&!legacy.vaults.has(namespace))return null;return legacy;}
+    const user=data.users.find(u=>u.username===username&&u.enabled);
+    if(!user||namespace&&!user.vaults.includes(namespace))return null;
+    const key=digest(auth).toString("hex"),hit=cache.get(key),rev=generation;
+    if(!hit||hit<Date.now()){
+      if(verifying>=8)return null;
+      verifying++;let actual;
+      try{actual=await derive(password,Buffer.from(user.salt,"hex"),32);}finally{verifying--;}
+      if(generation!==rev||!timingSafeEqual(actual,Buffer.from(user.hash,"hex")))return null;
+      if(cache.size>=512)cache.delete(cache.keys().next().value);
+      cache.set(key,Date.now()+5*60*1000);
+    }
+    return {username:user.username,vaults:new Set(user.vaults),gc:enableGc&&user.gc};
+  }
+  async function repositories(){
+    const entries=await readdir(root,{withFileTypes:true}).catch(e=>{if(e.code==="ENOENT")return [];throw e;});
+    const ids=new Set([...data.vaults.map(v=>v.id),...entries.filter(e=>e.isDirectory()&&validVault(e.name)).map(e=>e.name),...staticUsers.flatMap(u=>[...u.vaults].filter(validVault)),...data.users.flatMap(u=>u.vaults)]);
+    return [...ids].sort().map(id=>data.vaults.find(v=>v.id===id)||{id,name:id,enabled:true});
+  }
+  async function handle(req,res,route){
+    if(route==="/v1/vaults"){
+      if(req.method!=="GET"){json(res,405,{error:"GET required"});return true;}
+      const account=await authenticate(req.headers.authorization);
+      if(!account){json(res,401,{error:"Authentication required"});return true;}
+      const all=await repositories();
+      json(res,200,{vaults:all.filter(v=>v.enabled&&(account.vaults.has("*")||account.vaults.has(v.id))).map(({id,name})=>({id,name,path:"/vault/"+id+"/"}))});return true;
+    }
+    if(route!=="/admin"&&!route.startsWith("/admin/"))return false;
+    if(!enabled){json(res,404,{error:"Administration is disabled"});return true;}
+    if(!same(req.headers.authorization??"",basic(admin.username,admin.password))){
+      res.writeHead(401,{"WWW-Authenticate":'Basic realm="Compressed Sync Administration"',"Cache-Control":"no-store"});res.end("Administration authentication required");return true;
+    }
+    await ready;
+    if(req.method==="GET"&&["/admin","/admin/","/admin/app.js","/admin/style.css"].includes(route)){
+      const name=route.endsWith(".js")?"app.js":route.endsWith(".css")?"style.css":"index.html";
+      const body=await readFile(new URL("./admin-ui/"+name,import.meta.url));
+      res.writeHead(200,{"Content-Type":name.endsWith(".js")?"text/javascript; charset=utf-8":name.endsWith(".css")?"text/css; charset=utf-8":"text/html; charset=utf-8","Content-Length":body.length,"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY"});res.end(body);return true;
+    }
+    if(route==="/admin/api/state"&&req.method==="GET"){
+      const vaults=await repositories();
+      json(res,200,{vaults,users:[...staticUsers.map(u=>({username:u.username,vaults:[...u.vaults],gc:u.gc,enabled:true,managed:false})),...data.users.map(({username,vaults,gc,enabled})=>({username,vaults,gc,enabled,managed:true}))],gcEnabled:enableGc});return true;
+    }
+    const metric=/^\/admin\/api\/vaults\/([a-zA-Z0-9_-]{1,80})\/stats$/.exec(route);
+    if(metric&&req.method==="GET"){
+      if(!(await repositories()).some(v=>v.id===metric[1])){json(res,404,{error:"Repository not found"});return true;}
+      json(res,200,await stats(root,metric[1]));return true;
+    }
+    if(req.method!=="POST"||!["/admin/api/vault","/admin/api/account","/admin/api/account-delete"].includes(route)){json(res,404,{error:"Unknown administration endpoint"});return true;}
+    // Basic authentication is automatically sent by browsers. Require a
+    // non-simple same-origin JSON request to prevent cross-origin form/CSRF.
+    if(req.headers["x-cw-admin"]!=="1"||!/^application\/json(?:;|$)/i.test(req.headers["content-type"]??"")||req.headers["sec-fetch-site"]==="cross-site"||req.headers.origin&&!sameOrigin(req.headers.origin,req.headers.host)){json(res,403,{error:"Same-origin administration request required"});return true;}
+    const input=await readBody(req);
+    await serialized(async()=>{
+      const next=structuredClone(data);
+      if(route==="/admin/api/vault"){
+        if(!validVault(input.id)||!validLabel(input.name)||typeof input.enabled!=="boolean")throw fail("Invalid repository ID or display name");
+        const existing=next.vaults.find(v=>v.id===input.id);
+        if(!existing&&next.vaults.length>=256)throw fail("Repository registry limit reached");
+        const item={id:input.id,name:input.name.trim(),enabled:input.enabled};
+        if(existing)Object.assign(existing,item);else next.vaults.push(item);
+        await persist(next);
+        if(!item.enabled)revoke(undefined,item.id);
+      }else{
+        if(!validUser(input.username)||staticUsers.some(u=>u.username===input.username)||input.username===admin.username)throw fail("Static or administration accounts are not editable here");
+        const previous=next.users.find(u=>u.username===input.username);
+        if(route.endsWith("-delete")){
+          if(!previous)throw fail("Managed account not found",404);
+          next.users=next.users.filter(u=>u.username!==input.username);
+        }else{
+          if(!Array.isArray(input.vaults)||input.vaults.length>256||input.vaults.some(v=>!validVault(v))||new Set(input.vaults).size!==input.vaults.length||typeof input.enabled!=="boolean"||typeof input.gc!=="boolean")throw fail("Invalid account permissions");
+          const available=new Set((await repositories()).map(v=>v.id));
+          if(input.vaults.some(v=>!available.has(v)))throw fail("Choose existing repositories");
+          if(!previous&&!validPassword(input.password)||input.password!==undefined&&input.password!==""&&!validPassword(input.password))throw fail("Password must contain at least 16 characters");
+          if(!previous&&next.users.length>=256)throw fail("Managed account limit reached");
+          const item={username:input.username,vaults:input.vaults,enabled:input.enabled,gc:input.gc&&enableGc,salt:previous?.salt,hash:previous?.hash};
+          if(input.password){item.salt=randomBytes(32).toString("hex");item.hash=(await derive(input.password,Buffer.from(item.salt,"hex"),32)).toString("hex");}
+          if(previous)Object.assign(previous,item);else next.users.push(item);
+        }
+        await persist(next);revoke(input.username);
+      }
+    });
+    json(res,200,{ok:true});return true;
+  }
+  return {authenticate,handle,active,setRevoker:fn=>{revoke=fn;},ready};
+}

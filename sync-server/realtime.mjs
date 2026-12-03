@@ -22,7 +22,7 @@ export function turnIssuer(config){
 export function attachRealtime(server,{root,authenticate,turn}){
   const issueTurn=turnIssuer(turn);
   const wss=new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false,maxFragments:4096});
-  const rooms=new Map(),peers=new Map();
+  const rooms=new Map(),peers=new Map(),identities=new Map();
   function queue(room,fn){const p=room.queue.catch(()=>{}).then(fn);room.queue=p;return p;}
   function roomFor(namespace,id){
     const key=namespace+"/"+id;
@@ -80,7 +80,7 @@ export function attachRealtime(server,{root,authenticate,turn}){
     let alive=true;ws.on("pong",()=>{alive=true;});
     const timer=setInterval(()=>{if(!alive){ws.terminate();return;}alive=false;ws.ping();},25000);
     const close=()=>{
-      if(closed)return;closed=true;clearTimeout(authTimer);clearInterval(timer);
+      if(closed)return;closed=true;identities.delete(ws);clearTimeout(authTimer);clearInterval(timer);
       if(room)void queue(room,async()=>{
         room.clients.delete(ws);room.awareness.delete(ws);broadcast(room,{type:"left",peer:id});
         if(room.owner===ws)room.owner=null;
@@ -102,8 +102,9 @@ export function attachRealtime(server,{root,authenticate,turn}){
         if(closed)return;
         const msg=JSON.parse(raw.toString());
         if(!authenticated){
-          if(msg.type!=="auth"||typeof msg.username!=="string"||msg.username.length>128||typeof msg.password!=="string"||msg.password.length>4096||!authenticate(namespace,msg.username,msg.password))throw Error("Unauthorized");
-          authenticated=true;clearTimeout(authTimer);
+          if(msg.type!=="auth"||typeof msg.username!=="string"||msg.username.length>128||typeof msg.password!=="string"||msg.password.length>4096||!await authenticate(namespace,msg.username,msg.password))throw Error("Unauthorized");
+          if(closed||ws.readyState!==1)return;
+          authenticated=true;identities.set(ws,{namespace,username:msg.username});clearTimeout(authTimer);
           if(msg.mode==="probe"){send(ws,{type:"probe-ok",version:2});return;}
           if(msg.mode==="collab"&&token.test(msg.room)){
             if(msg.version!==2)throw Error("Upgrade the collaboration plugin to protocol 2");
@@ -173,5 +174,5 @@ export function attachRealtime(server,{root,authenticate,turn}){
   });
   const close=()=>{for(const ws of wss.clients)ws.terminate();wss.close();};
   server.on("close",close);
-  return {close};
+  return {close,revoke:(username,namespace)=>{for(const [ws,identity] of identities)if((!username||identity.username===username)&&(!namespace||identity.namespace===namespace))ws.close(1008,"Access revoked");}};
 }

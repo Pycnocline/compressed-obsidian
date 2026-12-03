@@ -43,7 +43,7 @@ export class AgentVault{
     for(const ref of refs){
       const file=this.resolve(ref),text=await this.read(file);
       total+=size(text);if(total>AGENT_MAX_CONTEXT)throw Error(tr("Shared notes exceed 2 MiB.","共享笔记总量超过 2 MiB。"));
-      out.push({...ref,resourceId:ref.resourceId||this.reference(file).resourceId,text});
+      out.push({...ref,title:this.reference(file).title,resourceId:ref.resourceId||this.reference(file).resourceId,text});
     }
     return out;
   }

@@ -552,3 +552,9 @@ body .cw-action-page.cw-swiping{transform:translateX(var(--cw-swipe-x,0px));tran
 body .cw-virtual-path-active > .view-header-title-parent{display:none!important;}
 .cw-virtual-path{flex:0 1 auto;min-width:0;max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted);font-size:var(--font-ui-small);}
 .cw-virtual-path:not(:empty){padding-inline-end:4px;}
+
+/* During vault restoration don't paint physical filenames while the logical
+ * index is loading. The guard is removed immediately after title binding. */
+body.cw-title-initializing .workspace-tab-header-inner-title,
+body.cw-title-initializing .inline-title,
+body.cw-title-initializing .view-header-title{visibility:hidden!important}
