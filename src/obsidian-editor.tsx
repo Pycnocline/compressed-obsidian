@@ -44,7 +44,6 @@ interface RenderSurface {
   draftBase?:string;
   mirrorTimer?:ReturnType<typeof setTimeout>;
   observer?: MutationObserver;
-  timer?: ReturnType<typeof setTimeout>;
 }
 let labelCount = 0;
 
@@ -372,16 +371,12 @@ export class NoteEditor {
           const snapshot={path,original:active.snapshot.original,revision:++this.revision,collaboration};
           const staged=this.stagedSurface=this.createSurface(snapshot,true);
           staged.draftBase=canonicalDraft(active.baseline??active.snapshot.original);
-          staged.timer=setTimeout(()=>{
-            if(this.stagedSurface===staged&&!collaboration!.editable)collaboration!.abort("Collaboration connection did not become ready.",false);
-          },12000);
           staged.observer=new MutationObserver(()=>this.schedule());
           staged.observer.observe(staged.element,{childList:true,subtree:true,attributes:true,attributeFilter:["contenteditable"]});
         }
         const staged=this.stagedSurface;
         this.renderSurface(staged,view,settings);
         if(staged.ready&&staged.projection!==undefined&&collaboration.editable&&staged.element.querySelector(".compressed-note-content[contenteditable=true]")){
-          clearTimeout(staged.timer);staged.timer=undefined;
           this.reconcileStage(active,staged,view,settings);
         }
       }
@@ -455,7 +450,7 @@ export class NoteEditor {
     if(becameRich)this.richReady();
   }
   private destroySurface(surface:RenderSurface){
-    surface.observer?.disconnect();clearTimeout(surface.timer);clearTimeout(surface.mirrorTimer);
+    surface.observer?.disconnect();clearTimeout(surface.mirrorTimer);
     surface.element.remove();surface.toolbar.remove();
     // Each React root owns a distinct container and portal. Delayed cleanup
     // of a previous mode/file can never clear the next editor's DOM.
@@ -524,7 +519,7 @@ export class NoteEditor {
   }
   private adoptStage(staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
     const previous=this.activeSurface;
-    this.stagedSurface=undefined;staged.observer?.disconnect();clearTimeout(staged.timer);clearTimeout(staged.mirrorTimer);
+    this.stagedSurface=undefined;staged.observer?.disconnect();clearTimeout(staged.mirrorTimer);
     staged.observer=new MutationObserver(()=>{if(this.activeSurface===staged&&!staged.element.querySelector(".compressed-note-content"))this.schedule();});
     staged.observer.observe(staged.element,{childList:true,subtree:true});
     if(previous)this.destroySurface(previous);

@@ -12,7 +12,7 @@ import {pluginKey} from "./sync-plugin-model";
 import {INDEX_KEY,archiveUrl,normalizeRemoteUrl,limitBytes,sha256,textBytes,validKey,readSyncConfig,backendCapabilities,type SyncConfig,type Change} from "./sync-model";
 import type {WorkspaceStore} from "./workspace-store";
 import {tr} from "./settings";
-import {CollaborationSession,realtimeUrl} from "./collaboration-session";
+import {CollaborationSession,realtimeUrl,type ConnectionPhase,type ConnectionFailure} from "./collaboration-session";
 import type {NoteEditor} from "./obsidian-editor";
 const STARTUP_GRACE=20000;
 type ActivePeer={close():void;transport:Transport;start():void};
@@ -114,10 +114,29 @@ export class SyncController extends Component{
     const detail=members.map(m=>m.name+(m.local?tr(" (this device)","（本机）"):"")).join(", ");
     if(session?.closing)return {state:"connecting",label:tr("Finishing collaboration","正在结束协作"),detail};
     if(session){
+      const stages:Record<ConnectionPhase,string>={
+        prepare:tr("Preparing encryption and cached room","正在准备加密和协作缓存"),
+        connect:tr("Opening WebSocket","正在连接 WebSocket 服务"),
+        authenticate:tr("Authenticating with the service","正在验证服务账户"),
+        replay:tr("Receiving and decrypting room history","正在接收并解密协作历史"),
+        waiting:tr("Waiting for another member to initialize the room","等待其他成员初始化房间"),
+        bootstrap:tr("Initializing and publishing the room","正在初始化并发布协作房间"),
+        online:tr("Connected; applying room to the editor","连接已建立，正在接入编辑器"),
+      };
+      const failures:Record<ConnectionFailure,string>={
+        connect:tr("The WebSocket service could not be reached. Check network access, service URL and whether a temporary test server has expired.","无法建立 WebSocket 连接。请检查网络、服务地址，以及临时测试服务器是否已经到期。"),
+        authenticate:tr("The server did not complete authentication. Check service compatibility and connection settings.","服务未完成身份验证。请检查服务版本和连接设置。"),
+        replay:tr("Room history stopped arriving. Reconnecting without discarding the local draft.","协作历史接收停滞，正在重连，本地草稿仍保留。"),
+        waiting:tr("Room initialization did not progress. Reconnecting to retry.","房间初始化没有进展，正在重连重试。"),
+        bootstrap:tr("The room was not confirmed by the server. Reconnecting to retry.","房间尚未得到服务端确认，正在重连重试。"),
+        interrupted:tr("The network connection was interrupted. Local edits are retained.","网络连接中断，本地编辑仍保留。"),
+      };
+      const endpoint=new URL(realtimeUrl(session.config.url,session.config.allowHttp)).host;
+      const diagnostic=[session.connectionFailure?failures[session.connectionFailure]:undefined,stages[session.phase],tr("Service: ","服务：")+endpoint,detail].filter(Boolean).join("\n");
       if(session.status==="online"&&(session.adopted||session.draftConnected))return {state:"online",label:tr("Collaboration","协作")+" · "+Math.max(1,members.length)+tr(" online"," 人在线"),detail};
-      if(session.status==="offline")return {state:"offline",label:tr("Reconnecting","协作重连中"),detail:session.error||detail};
+      if(session.status==="offline")return {state:"offline",label:tr("Reconnecting","协作重连中"),detail:diagnostic};
       if(session.status==="error")return {state:"error",label:tr("Connection failed","协作连接失败"),detail:session.error};
-      return {state:"connecting",label:tr("Joining collaboration","正在接入协作"),detail:session.error||detail};
+      return {state:"connecting",label:tr("Joining collaboration","正在接入协作"),detail:diagnostic};
     }
     if(this.config.collaborationMode==="off")return {state:"off",label:tr("Collaboration off","协作未启用"),detail:tr("Enable real-time collaboration in synchronization settings.","在同步设置中启用实时协作。")};
     if(this.joining.has(path))return {state:"connecting",label:tr("Joining collaboration","正在接入协作"),detail:""};
@@ -158,6 +177,12 @@ export class SyncController extends Component{
     const existing=this.collaboration.get(path);
     if(existing){
       this.suspended.add(path);
+      // No user edits have entered an unadopted candidate. A user can stop
+      // its connection retries without waiting for an unreachable server.
+      // The existing onDispose policy preserves any pre-existing protection.
+      if(!existing.adopted&&!existing.hasMergedDraft&&!existing.draftConnected){
+        existing.dispose();this.collaborationChanged();this.emit();return false;
+      }
       try{await existing.flush();}catch(error){this.suspended.delete(path);throw error;}
       this.collaboration.delete(path);this.paused.delete(path);
       await this.persistPaused();existing.dispose();this.engine.mark("vault/"+path);this.queueChange();this.collaborationChanged();this.emit();return false;
@@ -590,13 +615,17 @@ export class SyncController extends Component{
       const url=realtimeUrl(custom?config.collaborationUrl:config.url,config.allowHttp);
       const username=custom?config.collaborationUsername:config.username;
       await new Promise<void>((resolve,reject)=>{
-        const ws=new WebSocket(url);let done=false;
+        const ws=new WebSocket(url);let done=false,opened=false;
+        let timer:ReturnType<typeof setTimeout>|undefined;
         const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);ws.close();error?reject(error):resolve();};
-        const timer=setTimeout(()=>finish(Error("Real-time connection timed out")),8000);
-        ws.onopen=()=>ws.send(JSON.stringify({type:"auth",mode:"probe",username,password:secret}));
+        const arm=(message:string)=>{clearTimeout(timer);timer=setTimeout(()=>finish(Error(message)),20000);};
+        const unavailable=tr("Cannot reach WebSocket service. Check its address, network access and whether the server has expired.","无法连接 WebSocket 服务，请检查服务地址、网络以及临时服务是否到期。");
+        const authTimeout=tr("The WebSocket connected but authentication did not complete.","WebSocket 已连接，但服务端未完成身份验证。");
+        arm(unavailable);
+        ws.onopen=()=>{opened=true;arm(authTimeout);try{ws.send(JSON.stringify({type:"auth",mode:"probe",username,password:secret}));}catch{finish(Error(authTimeout));}};
         ws.onmessage=e=>{try{const result=JSON.parse(String(e.data));if(result.type==="probe-ok"&&result.version===2)finish();else finish(Error(result.message||"Unsupported collaboration protocol"));}catch(err){finish(Error(String(err)));}};
-        ws.onerror=()=>finish(Error("Cannot connect to real-time service"));
-        ws.onclose=()=>finish(Error("Real-time authentication rejected"));
+        ws.onerror=()=>finish(Error(opened?authTimeout:unavailable));
+        ws.onclose=e=>finish(Error(e.code===1008?tr("Real-time authentication or protocol rejected","实时协作身份验证或协议被拒绝"):opened?authTimeout:unavailable));
       });
     });
   }

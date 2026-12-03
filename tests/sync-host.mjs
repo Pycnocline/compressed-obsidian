@@ -847,7 +847,7 @@ try{
     const editDesktop=(index,added)=>a.ev(expression("const e="+rich+",editor=e.__lexicalEditor;editor.update(()=>{const node=editor.getEditorState()._nodeMap.get('root').getChildAtIndex("+index+").getFirstChild();node.spliceText(node.getTextContentSize(),0,"+JSON.stringify(added)+",false);},{discrete:true})"));
     const relay=new WebSocketServer({host:"127.0.0.1",port:0}),upstreams=new Set();
     await new Promise((resolve,reject)=>{relay.once("listening",resolve);relay.once("error",reject);});
-    let readySeen=false,released=false,flush=()=>{};
+    let readySeen=false,readyCount=0,released=false,flush=()=>{};
     relay.on("connection",client=>{
       const upstream=new RelaySocket(url.replace(/^http/,"ws")+"realtime"),outgoing=[],incoming=[];
       upstreams.add(upstream);let holding=false;
@@ -855,7 +855,7 @@ try{
       upstream.on("open",()=>{for(const data of outgoing)upstream.send(data);outgoing.length=0;});
       upstream.on("message",data=>{
         const raw=data.toString(),message=JSON.parse(raw);
-        if(message.type==="ready"){readySeen=true;holding=!released;}
+        if(message.type==="ready"){readySeen=true;readyCount++;holding=!released;}
         if(holding&&!released)incoming.push(raw);else if(client.readyState===1)client.send(raw);
       });
       flush=()=>{released=true;holding=false;for(const raw of incoming)if(client.readyState===1)client.send(raw);incoming.length=0;};
@@ -880,6 +880,15 @@ try{
       assert(await b.ev(session+"&&!"+session+".editable&&!"+controller+".suspended.has("+name+")"),"early typing keeps original connection alive");
       await editDesktop(2," REMOTE-BEFORE-READY ");
       await wait(async()=> (await disk(a,file)).includes("REMOTE-BEFORE-READY"),"desktop concurrent edit");
+      await b.ev("window.__slowSession="+session+";true");
+      for(const client of relay.clients)client.close(4000,"fixture disconnect before ready");
+      await wait(()=>readyCount>=2,"actual socket reconnect before ready",20000);
+      assert(await b.ev("window.__slowSession==="+session+"&&"+session+".connectionFailure!==undefined"),"transport retry keeps the same candidate");
+      // Deliberately exceed the former 12-second editor-level total
+      // deadline while the encrypted replay/ready response is delayed.
+      await sleep(14000);
+      assert(await b.ev("window.__slowSession==="+session+"&&window.__draftLocal===( "+rich+")&&document.activeElement===window.__draftLocal&&!"+session+".editable"),"slow connection retains the same session and focused draft");
+      assert(await b.ev("![...document.querySelectorAll('.notice')].some(e=>e.textContent.includes('did not become ready'))"),"old timeout must not abort a progressing room");
       flush();
       await wait(async()=> (await disk(a,file)).includes("EARLY-PHONE")&&(await disk(b,file)).includes("REMOTE-BEFORE-READY")&&await b.ev(session+"?.draftConnected&&"+session+".members.length===2"),"draft merged both ways without blur",20000);
       assert(await b.ev("window.__draftLocal===("+rich+")&&document.activeElement===window.__draftLocal&&!"+session+".adopted"),"actual focused mobile root survives merge");
@@ -950,6 +959,7 @@ try{
       // eventual recovery. The native CM buffer and file remain untouched.
       await wait(()=>host.ev(staged),"stalled collaboration candidate");
       await wait(()=>connections>0,"fixture receives socket connection");
+      await host.ev("window.__stalledSession="+session+";true");
       const deadline=Date.now()+14000;
       while(Date.now()<deadline){
         const x=await state();
@@ -957,8 +967,11 @@ try{
         await sleep(150);
       }
       assert.equal(await disk(host,file),original);
-      await wait(()=>host.ev(controller+".autoJoinFailures.has("+JSON.stringify(file)+")"),"stalled room timeout and retry backoff");
-      await wait(()=>host.ev(staged),"a new candidate retries without removing the local editor");
+      assert(await host.ev("window.__stalledSession==="+session+"&&"+staged),"past the old total deadline the same candidate remains");
+      await wait(()=>host.ev(session+"?.connectionFailure==='authenticate'"),"stalled authentication identified",25000);
+      await wait(()=>connections>=2,"transport reconnects after missing authentication");
+      assert(await host.ev("window.__stalledSession==="+session+"&&"+staged+"&&!"+controller+".autoJoinFailures.has("+JSON.stringify(file)+")"),"retry must keep the same local draft and collaboration session");
+      await wait(()=>host.ev("document.querySelector('.compressed-collab-indicator-phone')?.dataset.state==='offline'"),"network retry appears in the phone header");
       await tapBody();
       await host.ev("document.documentElement.style.setProperty('--keyboard-height','280px')");
       await sleep(100);

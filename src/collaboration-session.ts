@@ -41,6 +41,10 @@ const REMOTE=Symbol("remote"),CACHE=Symbol("cache");
 const normalizeProjection=(value:string)=>value.replace(/\r\n?/g,"\n").trimEnd();
 const projectionHash=(value:string)=>sha256(textBytes(normalizeProjection(value)));
 type Status="connecting"|"waiting"|"online"|"offline"|"error"|"closed";
+export type ConnectionPhase="prepare"|"connect"|"authenticate"|"replay"|"waiting"|"bootstrap"|"online";
+export type ConnectionFailure="connect"|"authenticate"|"replay"|"waiting"|"bootstrap"|"interrupted";
+type ConnectionTiming={connect:number;authenticate:number;progress:number;retry:number;maxRetry:number};
+const connectionTiming:ConnectionTiming={connect:20000,authenticate:20000,progress:45000,retry:1000,maxRetry:15000};
 type WSLike=Pick<WebSocket,"readyState"|"send"|"close"|"onopen"|"onmessage"|"onerror"|"onclose">;
 type SocketFactory=(url:string)=>WSLike;
 export class CollaborationSession {
@@ -49,6 +53,9 @@ export class CollaborationSession {
   readonly provider:Provider;
   readonly listeners=new Set<()=>void>();
   status:Status="connecting";
+  phase:ConnectionPhase="prepare";
+  connectionFailure?:ConnectionFailure;
+  private watchdog?:ReturnType<typeof setTimeout>;
   error="";
   initialized=false;
   adopted=false;
@@ -81,6 +88,10 @@ export class CollaborationSession {
   private pending=new Set<string>();
   private dirty=false;
   private bootstrapping=false;
+  // A fresh initializer is provisional until the server accepts it. If a
+  // different client initializes during a reconnect, do not combine two
+  // independently seeded Lexical roots.
+  private provisionalSeed?:number;
   private ready=false;
   private cached?:Uint8Array;
   private saveTimer?:ReturnType<typeof setTimeout>;
@@ -94,7 +105,8 @@ export class CollaborationSession {
   private statusChanged?:()=>void;
   private localError?:unknown;
   private started=false;
-  constructor(readonly config:RealtimeConfig,private cacheFactory?:(room:string)=>CollabCache,private socketFactory:SocketFactory=url=>new WebSocket(url)){
+  constructor(readonly config:RealtimeConfig,private cacheFactory?:(room:string)=>CollabCache,private socketFactory:SocketFactory=url=>new WebSocket(url),private timing:ConnectionTiming=connectionTiming){
+    this.retry=this.timing.retry;
     const empty=()=>{};
     this.provider={awareness:this.awareness as unknown as Provider["awareness"],connect:()=>{},disconnect:()=>{},on:empty,off:empty};
     this.doc.on("update",this.onDoc);
@@ -118,6 +130,36 @@ export class CollaborationSession {
   get confirmed(){return this.initialized&&!this.dirty&&!this.pending.size&&this.ready&&!this.localError;}
   get editable(){return this.initialized&&this.acceptedSource&&this.status!=="error"&&this.status!=="closed";}
   private setStatus(status:Status,error=""){this.status=status;this.error=error;this.emit();}
+  private current(socket:WSLike){return this.socket===socket&&!this.closed&&this.status!=="error";}
+  private clearWatchdog(){clearTimeout(this.watchdog);this.watchdog=undefined;}
+  // A timeout belongs to a transport stage, not to a mounted editor. Each
+  // real replay frame renews the progress deadline, so slow histories and
+  // mobile crypto can finish without losing the local draft.
+  private progress(socket:WSLike,phase:Exclude<ConnectionPhase,"prepare"|"online">){
+    if(!this.current(socket))return;
+    this.clearWatchdog();
+    if(this.phase!==phase){this.phase=phase;this.emit();}
+    const timeout=phase==="connect"?this.timing.connect:phase==="authenticate"?this.timing.authenticate:this.timing.progress;
+    this.watchdog=setTimeout(()=>{
+      if(!this.current(socket))return;
+      this.retryConnection(socket,phase,"No progress during "+phase);
+    },timeout);
+  }
+  private retryConnection(socket:WSLike,stage:ConnectionFailure,message:string){
+    if(!this.current(socket))return;
+    this.clearWatchdog();this.socket=undefined;
+    socket.onopen=socket.onmessage=socket.onerror=socket.onclose=null;
+    try{socket.close(4000,"Reconnect");}catch{/* browser may still be opening */}
+    if(this.pending.size||this.batch.length)this.dirty=true;
+    this.pending.clear();this.ready=false;this.clearBatch();
+    for(const client of this.remoteClients.values())removeAwarenessStates(this.awareness,[client],REMOTE);
+    this.remoteClients.clear();
+    this.connectionFailure=stage;
+    this.setStatus("offline",message);
+    clearTimeout(this.retryTimer);
+    this.retryTimer=setTimeout(()=>{this.retryTimer=undefined;this.connect();},this.retry);
+    this.retry=Math.min(this.timing.maxRetry,Math.max(this.timing.retry,this.retry*2));
+  }
   async start(bootstrap:()=>void|Promise<void>,statusChanged:()=>void,source:string,currentMarkdown:()=>string){
     if(this.started)throw Error("Collaboration room already has an editor");
     this.started=true;this.bootstrap=bootstrap;this.statusChanged=statusChanged;this.initialSource=source;this.currentMarkdown=currentMarkdown;
@@ -136,11 +178,11 @@ export class CollaborationSession {
   /** A known historical Markdown projection can safely be replaced by the
    * newer CRDT state. A separately edited file is not a CRDT operation.
    * Never silently import an old room over that unrecognized local text. */
-  private async verifySource(){
+  private async verifySource(socket?:WSLike){
     if(this.acceptedSource)return;
     // Give the Lexical projection/export transaction a microtask turn.
     await Promise.resolve();
-    if(this.closed)throw Error("Collaboration was closed");
+    if(this.closed||socket&&!this.current(socket))return;
     if(!this.projections.has(this.initialHash)&&normalizeProjection(this.currentMarkdown?.()??"")!==normalizeProjection(this.initialSource)){
       this.sourceMismatch=true;
       throw Error("The local Markdown does not match a recorded collaboration revision. The local file has been preserved; reconcile the file and room before joining.");
@@ -172,53 +214,66 @@ export class CollaborationSession {
    * Active rooms retain their local projection/cache on terminal failure. */
   abort(message:string,suspend:boolean){
     if(this.closed)return;
-    this.failure=message;this.suspendOnFailure=suspend;
+    this.clearWatchdog();clearTimeout(this.retryTimer);this.failure=message;this.suspendOnFailure=suspend;
     this.ready=false;this.closing=true;this.setStatus("error",message);
     this.socket?.close(4008,"Client error");
     queueMicrotask(()=>this.dispose());
   }
   private connect(){
-    if(this.closed)return;
+    if(this.closed||this.status==="error")return;
     this.ready=false;this.sequence=0;this.pending.clear();this.sinceCompact=0;this.presencePublished=false;
     this.clearBatch();
-    const socket=this.socketFactory(realtimeUrl(this.config.url,this.config.allowHttp));this.socket=socket;
-    this.setStatus(this.initialized?"offline":"connecting");
+    // A synchronous constructor error is a configuration failure, not a
+    // transport timeout. Do not produce an unhandled timer rejection.
+    let socket:WSLike;
+    try{socket=this.socketFactory(realtimeUrl(this.config.url,this.config.allowHttp));}catch(e){this.fail(e);return;}
+    this.socket=socket;
+    this.progress(socket,"connect");
+    this.setStatus(this.initialized||this.connectionFailure?"offline":"connecting",this.connectionFailure?this.error:"");
     socket.onopen=()=>{
-      if(this.socket!==socket||this.closed)return;
-      this.send({type:"auth",mode:"collab",version:2,room:this.cipher!.room,username:this.config.username,password:this.config.password});
+      if(!this.current(socket))return;
+      this.progress(socket,"authenticate");
+      try{this.send({type:"auth",mode:"collab",version:2,room:this.cipher!.room,username:this.config.username,password:this.config.password});}
+      catch{this.retryConnection(socket,"authenticate","WebSocket disconnected during authentication");}
     };
     socket.onmessage=event=>{
       this.receives=this.receives.then(async()=>{
-        if(this.socket!==socket||this.closed)return;
+        if(!this.current(socket))return;
         if(typeof event.data!=="string"||event.data.length>12*1024*1024)throw Error("Invalid collaboration response");
-        await this.receive(JSON.parse(event.data));
-      }).catch(e=>this.fail(e));
+        await this.receive(JSON.parse(event.data),socket);
+      }).catch(e=>{if(this.current(socket))this.fail(e);});
     };
-    socket.onerror=()=>{if(this.socket===socket&&this.status!=="error")this.setStatus("offline","Connection interrupted");};
+    // Some mobile WebViews report error without a timely close callback.
+    // Start the retry ourselves and invalidate every old-socket handler.
+    socket.onerror=()=>{if(this.current(socket))this.retryConnection(socket,this.phase==="online"?"interrupted":this.phase==="prepare"?"connect":this.phase,"WebSocket connection interrupted");};
     socket.onclose=event=>{
-      if(this.socket!==socket||this.closed)return;
-      if(this.pending.size||this.batch.length)this.dirty=true;this.pending.clear();this.ready=false;this.clearBatch();
-      for(const client of this.remoteClients.values())removeAwarenessStates(this.awareness,[client],REMOTE);
-      this.remoteClients.clear();
-      if(this.status==="error"||event.code===1008){this.fail(Error(this.error||"Collaboration authentication or protocol rejected"));return;}
-      this.setStatus("offline","Reconnecting");
-      this.retryTimer=setTimeout(()=>this.connect(),this.retry);this.retry=Math.min(15000,this.retry*2);
+      if(!this.current(socket))return;
+      if(event.code===1008){
+        // The server may have sent a specific protocol/authentication error
+        // immediately before close. Drain its already queued message first.
+        void this.receives.then(()=>{if(this.current(socket))this.fail(Error(event.reason||"Collaboration authentication or protocol rejected"));});
+        return;
+      }
+      this.retryConnection(socket,this.phase==="online"?"interrupted":this.phase==="prepare"?"connect":this.phase,"WebSocket closed before collaboration completed ("+event.code+")");
     };
   }
   private send(value:unknown){const ws=this.socket;if(!ws||ws.readyState!==1)throw Error("Real-time connection not open");ws.send(JSON.stringify(value));}
-  private async receive(message:any){
+  private async receive(message:any,socket:WSLike){
+    if(!this.current(socket))return;
     if(message.type==="error")throw Error(message.message||"Real-time server rejected request");
-    if(message.type==="hello"){if(message.version!==2)throw Error("Upgrade the collaboration service to protocol 2");return;}
-    if(message.type==="waiting"){this.setStatus("waiting");return;}
+    if(message.type==="hello"){if(message.version!==2)throw Error("Upgrade the collaboration service to protocol 2");this.progress(socket,"replay");return;}
+    if(message.type==="waiting"){this.progress(socket,"waiting");this.setStatus("waiting");return;}
     if(message.type==="bootstrap"){
       // Only the server-elected initializer can seed the document.
-      this.bootstrapping=true;
+      this.progress(socket,"bootstrap");this.bootstrapping=true;
       try{
-        if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;await this.verifySource();}
+        if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;await this.verifySource(socket);}
         else if(this.doc.get("root",Y.XmlText).length===0){
+          this.provisionalSeed=this.doc.clientID;
           this.projections.set(this.initialHash,Date.now());this.acceptedSource=true;
           await this.bootstrap!();
-        }else await this.verifySource();
+        }else await this.verifySource(socket);
+        if(!this.current(socket))return;
         if(this.doc.get("root",Y.XmlText).length===0)throw Error("Unable to initialize collaborative document");
         this.dirty=true;this.queueUpdate(Y.encodeStateAsUpdate(this.doc),true);
       }finally{this.bootstrapping=false;}
@@ -226,23 +281,33 @@ export class CollaborationSession {
     }
     if(message.type==="update"){
       if(!Number.isSafeInteger(message.seq)||message.seq<=this.sequence||(this.sequence&&message.seq!==this.sequence+1))throw Error("Collaboration sequence mismatch");
-      const update=await this.cipher!.open(message.data,"update");if(this.closed)return;
+      if(!this.ready)this.progress(socket,"replay");
+      const update=await this.cipher!.open(message.data,"update");if(!this.current(socket))return;
+      if(!this.initialized&&this.sequence===0&&this.provisionalSeed!==undefined&&
+        !Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update)).has(this.provisionalSeed)){
+        // No edits have been imported from the local editor at this stage.
+        // Recreate only the hidden candidate, never overwrite the draft.
+        this.abort("Another collaborator initialized the room during reconnect; retrying with the retained local draft.",false);return;
+      }
       Y.applyUpdate(this.doc,update,REMOTE);
       this.sequence=message.seq;this.sinceCompact++;return;
     }
     if(message.type==="ready"){
       if(message.seq!==this.sequence)throw Error("Collaboration replay incomplete");
-      this.retry=1000;
+      this.progress(socket,"replay");
       if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;this.dirty=true;}
       if(!this.doc.get("root",Y.XmlText).length)throw Error("Collaboration replay contains no document root");
-      await this.verifySource();
-      this.ready=true;this.initialized=true;
+      await this.verifySource(socket);
+      if(!this.current(socket))return;
+      this.clearWatchdog();this.retry=this.timing.retry;this.connectionFailure=undefined;this.phase="online";
+      this.ready=true;this.initialized=true;this.provisionalSeed=undefined;
       if(this.dirty&&!this.pending.size)this.queueUpdate(Y.encodeStateAsUpdate(this.doc));
       this.setStatus("online");this.publishAwareness();this.scheduleSave();return;
     }
     if(message.type==="ack"){
       if(!this.pending.delete(message.id)||!Number.isSafeInteger(message.seq)||message.seq!==this.sequence+1)throw Error("Invalid update acknowledgment");
       this.sequence=message.seq;this.sinceCompact++;
+      if(!this.ready)this.progress(socket,"bootstrap");
       if(!this.pending.size&&!this.batch.length)this.dirty=false;
       this.maybeCompact();this.emit();return;
     }
@@ -250,7 +315,7 @@ export class CollaborationSession {
     if(message.type==="compact-retry"){this.sinceCompact=128;return;}
     if(message.type==="awareness"){
       if(typeof message.peer!=="string"||!Number.isInteger(message.client)||message.client===this.doc.clientID)return;
-      const update=await this.cipher!.open(message.data,"awareness");
+      const update=await this.cipher!.open(message.data,"awareness");if(!this.current(socket))return;
       // A presence frame must contain only its sender's client ID.
       const decoded=decodeAwarenessIds(update);
       if(decoded.length!==1||decoded[0]!==message.client)throw Error("Invalid awareness identity");
@@ -291,17 +356,18 @@ export class CollaborationSession {
     this.pending.add(id);this.dirty=true;
     this.sends=this.sends.then(async()=>{
       const data=await this.cipher!.seal(update,"update");
-      if(this.closed||socket!==this.socket||socket?.readyState!==1||!bootstrap&&!this.ready){this.pending.delete(id);this.dirty=true;return;}
-      this.send({type:"update",id,data});
-    }).catch(e=>this.fail(e));
+      if(this.closed||socket!==this.socket)return;
+      if(socket?.readyState!==1||!bootstrap&&!this.ready){this.pending.delete(id);this.dirty=true;return;}
+      try{this.send({type:"update",id,data});}catch{if(socket&&this.current(socket))this.retryConnection(socket,"interrupted","WebSocket disconnected while sending update");}
+    }).catch(e=>{if(socket&&this.current(socket))this.fail(e);});
   }
   private maybeCompact(){
     if(this.sinceCompact<256||this.pending.size||this.batch.length||!this.ready)return;
     this.sinceCompact=0;const seq=this.sequence,socket=this.socket,update=Y.encodeStateAsUpdate(this.doc);
     this.sends=this.sends.then(async()=>{
       const data=await this.cipher!.seal(update,"update");
-      if(socket===this.socket&&this.ready&&seq===this.sequence&&!this.pending.size&&!this.batch.length)this.send({type:"compact",seq,data});
-    }).catch(e=>this.fail(e));
+      if(socket===this.socket&&this.ready&&seq===this.sequence&&!this.pending.size&&!this.batch.length){try{this.send({type:"compact",seq,data});}catch{if(socket&&this.current(socket))this.retryConnection(socket,"interrupted","WebSocket disconnected while compacting");}}
+    }).catch(e=>{if(socket&&this.current(socket))this.fail(e);});
   }
   private onAwareness=({added,updated,removed}:{added:number[];updated:number[];removed:number[]},origin:unknown)=>{
     if(origin===REMOTE||this.closed)return;
@@ -314,15 +380,15 @@ export class CollaborationSession {
     const socket=this.socket,update=encodeAwarenessUpdate(this.awareness,[this.doc.clientID]);
     this.sends=this.sends.then(async()=>{
       const data=await this.cipher!.seal(update,"awareness");
-      if(socket===this.socket&&this.ready)this.send({type:"awareness",client:this.doc.clientID,data});
-    }).catch(e=>this.fail(e));
+      if(socket===this.socket&&this.ready){try{this.send({type:"awareness",client:this.doc.clientID,data});}catch{if(socket&&this.current(socket))this.retryConnection(socket,"interrupted","WebSocket disconnected while sending presence");}}
+    }).catch(e=>{if(socket&&this.current(socket))this.fail(e);});
   }
   private scheduleSave(){
     if(!this.cache||!this.cipher||!this.initialized&&!this.bootstrapping||this.saveTimer!==undefined)return;
     this.saveTimer=setTimeout(()=>{this.saveTimer=undefined;void this.save();},250);
   }
   private async save(){
-    if(!this.cache||!this.cipher||!this.acceptedSource||this.sourceMismatch||!this.doc.get("root",Y.XmlText).length)return;
+    if(!this.cache||!this.cipher||!this.initialized||!this.acceptedSource||this.sourceMismatch||!this.doc.get("root",Y.XmlText).length)return;
     const state=Y.encodeStateAsUpdate(this.doc);
     this.writes=this.writes.catch(()=>{}).then(async()=>{await this.cache!.write(await this.cipher!.seal(state,"cache"));this.localError=undefined;}).catch(e=>{this.localError=e;this.emit();});
     await this.writes;
@@ -347,7 +413,7 @@ export class CollaborationSession {
   dispose(){
     if(this.closed)return;
     const confirmed=this.confirmed;
-    this.closed=true;this.closing=true;this.clearBatch();this.statusChanged=undefined;clearTimeout(this.retryTimer);clearTimeout(this.saveTimer);clearTimeout(this.projectionTimer);
+    this.closed=true;this.closing=true;this.clearWatchdog();this.clearBatch();this.statusChanged=undefined;clearTimeout(this.retryTimer);clearTimeout(this.saveTimer);clearTimeout(this.projectionTimer);
     void this.save();this.awareness.setLocalState(null);this.socket?.close(1000,"Leaving");
     this.awareness.destroy();this.doc.destroy();this.setStatus("closed");this.listeners.clear();this.onDispose?.(confirmed);
   }
