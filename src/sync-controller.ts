@@ -114,11 +114,7 @@ export class SyncController extends Component{
     if(!this.config.url)return false;
     try{return this.engine.initialPending(this.syncBaselineUrl(),this.config.initialSyncMode);}catch{return true;}
   }
-  private inspectInitialSync(){
-    if(!this.config.url)return;
-    void this.engine.inspect().then(()=>{if(!this.disposed){this.emit();this.scheduleAutoCollaboration();}}).catch(e=>{this.error=String(e);this.emit();});
-  }
-  canCollaborate(path:string){return this.isCollaborating(path)||(!this.initialSyncPending&&!this.joining.has(path)&&this.config.collaborationMode!=="off"&&!!(this.config.collaborationMode==="server"?this.config.collaborationUrl:this.config.url)&&/\.md$/i.test(path)&&validKey("vault/"+path));}
+  canCollaborate(path:string){return this.isCollaborating(path)||((!this.engine.checkpointLoaded||!this.initialSyncPending)&&!this.joining.has(path)&&this.config.collaborationMode!=="off"&&!!(this.config.collaborationMode==="server"?this.config.collaborationUrl:this.config.url)&&/\.md$/i.test(path)&&validKey("vault/"+path));}
   isCollaborating(path:string){return this.collaboration.has(path);}
   collaborationPaused(path:string){return this.suspended.has(path);}
   collaborationFor(path:string){const session=this.collaboration.get(path);return session?.closing?undefined:session;}
@@ -151,8 +147,8 @@ export class SyncController extends Component{
       if(session.status==="error")return {state:"error",label:tr("Connection failed","协作连接失败"),detail:session.error};
       return {state:"connecting",label:tr("Joining collaboration","正在接入协作"),detail:diagnostic};
     }
-    if(this.initialSyncPending)return {state:"idle",label:tr("Waiting for initial sync","等待首次同步"),detail:tr("Complete the initial repository synchronization before joining collaboration.","请先完成仓库首次同步，再加入实时协作。")};
     if(this.config.collaborationMode==="off")return {state:"off",label:tr("Collaboration off","协作未启用"),detail:tr("Enable real-time collaboration in synchronization settings.","在同步设置中启用实时协作。")};
+    if(this.engine.checkpointLoaded&&this.initialSyncPending)return {state:"idle",label:tr("Waiting for initial sync","等待首次同步"),detail:tr("Complete the initial repository synchronization before joining collaboration.","请先完成仓库首次同步，再加入实时协作。")};
     if(this.joining.has(path))return {state:"connecting",label:tr("Joining collaboration","正在接入协作"),detail:""};
     if(this.suspended.has(path)||this.paused.has(path)&&view?.getMode()!=="source")return {state:"paused",label:tr("Collaboration paused","协作已暂停"),detail:tr("Local content is retained. Reopen in rich-text editing mode or choose Continue collaboration. You can also back up and resume normal file sync.","本地内容已保留。重新以富文本编辑模式打开，或选择继续协作；也可备份后恢复普通同步。")};
     if(failure)return {state:"error",label:tr("Retrying collaboration","协作连接失败，重试中"),detail:failure.reason??""};
@@ -206,7 +202,7 @@ export class SyncController extends Component{
   }
   private async joinCollaboration(path:string,automatic:boolean){
     if(this.config.url)await this.engine.inspect();
-    if(this.initialSyncPending)throw Error(tr("Complete the initial synchronization first.","请先完成仓库首次同步。"));
+    if(this.initialSyncPending){this.emit();throw Error(tr("Complete the initial synchronization first.","请先完成仓库首次同步。"));}
     if(!this.canCollaborate(path))throw Error(tr("Configure a collaboration service first.","请先配置实时协作服务。"));
     this.joining.add(path);this.emit();
     const generation=this.collaborationGeneration;
@@ -337,7 +333,7 @@ export class SyncController extends Component{
     this.registerDomEvent(document,"visibilitychange",()=>{
       if(document.visibilityState==="visible"&&this.liveSync){this.nextPoll=Math.max(this.graceUntil,Date.now(),this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);this.reschedule();}
     });
-    this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.inspectInitialSync();this.reschedule(true);void this.startPeerHosts();this.scheduleAutoCollaboration();});
+    this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);void this.startPeerHosts();this.scheduleAutoCollaboration();});
   }
   onunload(){this.disposed=true;this.cancelled=true;clearTimeout(this.autoJoinTimer);this.collaborationGeneration++;if(this.timer!==undefined)clearTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();}
   configure(config:SyncConfig){
@@ -353,7 +349,7 @@ export class SyncController extends Component{
       for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.collaborationChanged();
     }
     if(old.url!==config.url||old.remoteHistoryKeep!==config.remoteHistoryKeep||old.syncBackend!==config.syncBackend)this.lastGcAttempt=0;
-    this.inspectInitialSync();this.reschedule(true);this.emit();void this.startPeerHosts();this.scheduleAutoCollaboration();
+    this.reschedule(true);this.emit();void this.startPeerHosts();this.scheduleAutoCollaboration();
   }
   private get archiveAutomatically(){return this.config.autoBackup&&this.config.archiveScheduled&&!!this.config.backupUrl;}
   private get liveSync(){return this.config.autoSync&&this.config.liveSync&&!!this.config.url;}

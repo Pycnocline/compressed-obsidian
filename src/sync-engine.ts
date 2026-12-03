@@ -65,6 +65,7 @@ export class SyncEngine {
   private get fileLimit(){return limitBytes(this.limits().maxFileMiB);}
   private assertSizes(entries:readonly Entry[]){for(const e of entries)if(e.size>this.fileLimit)throw Error("File exceeds configured limit: "+e.path);}
   get busy(){return this.running;}
+  get checkpointLoaded(){return this.state!==undefined;}
   get lastSync(){return this.state?.lastSync??0;}
   get pendingChanges(){return this.dirty.size>0||this.invalidated;}
   get lastBackup(){return this.state?.lastBackup??0;}
