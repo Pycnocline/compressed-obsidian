@@ -135,6 +135,63 @@ test("two devices use real encrypted HTTP storage, preserve conflicts and histor
   const tampered=await readFile(join(dir,"remote","demo","head.json"));tampered[10]^=1;await writeFile(join(dir,"remote","demo","head.json"),tampered);
   await assert.rejects(ra.head());
 });
+test("explicit create and join modes preserve the remote head and reject mismatched local vaults",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"compressed-sync-onboarding-"));
+  const server=createSyncServer({root:join(dir,"remote"),username:"sync",password:"test-secret"});
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await rm(dir,{recursive:true,force:true});});
+  const origin="http://127.0.0.1:"+(server.address() as {port:number}).port,creds={password:"test-secret",passphrase:"test encryption phrase 12345"};
+  const remote=(name="test",passphrase=creds.passphrase)=>new WebDavRepository(origin+"/vault/"+name+"/",true,"sync",{...creds,passphrase},transport);
+  const a=new MemorySource(),b=new MemorySource(),c=new MemorySource();
+  const A=new SyncEngine(a,new SnapshotRepository(new FileAdapter(dir),"a")),B=new SyncEngine(b,new SnapshotRepository(new FileAdapter(dir),"b")),C=new SyncEngine(c,new SnapshotRepository(new FileAdapter(dir),"c"));
+  const first=(e:SyncEngine,r:WebDavRepository,mode:"create"|"join"|"merge")=>e.sync(r,scope,undefined,true,false,true,()=>false,()=>false,mode);
+  const note="vault/Compressed Workspace/notes/initial.md",attachment="vault/asset.bin",record={id:"initial",path:note.slice(6),title:"Initial",updated:1};
+  a.set(note,"original content");a.files.get(note)!.id="initial";a.set(attachment,"attachment");
+  a.set(INDEX_KEY,JSON.stringify({...emptyIndex(),resources:[record]}));
+  const ra=remote(),rb=remote();
+  await assert.rejects(first(B,remote("wrong"),"join"),/No existing remote repository/);
+  assert.equal((await remote("wrong").head()).etag,undefined);
+  const published=await first(A,ra,"create");assert.equal(published.pushed,3);
+  const originalHead=await ra.head();assert(originalHead.etag);
+  await assert.rejects(first(C,remote(),"create"),/already exists/);
+  await assert.rejects(first(B,remote("test","different passphrase 12345"),"join"));
+  c.set(note,"unrelated local text");await assert.rejects(first(C,remote(),"join"),/local file differs/);
+  assert.equal(c.text(note),"unrelated local text");assert.equal(c.writes,0);
+  assert.equal((await ra.head()).etag,originalHead.etag);
+  // A new device may already contain its locally generated workspace index.
+  b.set(INDEX_KEY,JSON.stringify(emptyIndex()));b.open.add(note);
+  const partial=await first(B,rb,"join");
+  assert.equal(partial.joining,true);assert.equal(partial.pushed,0);assert(partial.deferred.includes(note));assert(partial.deferred.includes(INDEX_KEY));
+  assert.equal(b.text(attachment),"attachment");assert.equal((await ra.head()).etag,originalHead.etag);
+  // Simulate a restart, then a remote edit before the initial download completes.
+  a.set(note,"updated while joining");await A.sync(ra,scope);
+  const changedHead=await ra.head(),restarted=new SyncEngine(b,new SnapshotRepository(new FileAdapter(dir),"b"));
+  await restarted.inspect();assert.equal(restarted.initialPending(rb.url,"join"),true);
+  b.open.clear();const completed=await first(restarted,remote(),"join");
+  assert.equal(completed.joining,false);assert.equal(completed.pushed,0);assert.deepEqual(completed.deferred,[]);
+  assert.equal(b.text(note),"updated while joining");assert.equal(b.text(INDEX_KEY),a.text(INDEX_KEY));
+  assert.equal(restarted.initialPending(rb.url,"join"),false);assert.equal((await ra.head()).etag,changedHead.etag);
+  b.set(note,"ordinary post-join change");
+  assert.equal((await first(restarted,remote(),"join")).pushed,1);
+  assert.equal((await A.sync(ra,scope)).pulled,1);assert.equal(a.text(note),"ordinary post-join change");
+});
+test("first download does not silently publish files created or edited while the initial import is interrupted",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"compressed-sync-joining-local-edit-"));
+  const server=createSyncServer({root:join(dir,"remote"),username:"sync",password:"test-secret"});
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await rm(dir,{recursive:true,force:true});});
+  const url="http://127.0.0.1:"+(server.address() as {port:number}).port+"/vault/test/",creds={password:"test-secret",passphrase:"test encryption phrase 12345"};
+  const remote=()=>new WebDavRepository(url,true,"sync",creds,transport),ra=remote();
+  const a=new MemorySource(),b=new MemorySource(),A=new SyncEngine(a,new SnapshotRepository(new FileAdapter(dir),"a")),B=new SyncEngine(b,new SnapshotRepository(new FileAdapter(dir),"b"));
+  const receive=()=>B.sync(remote(),scope,undefined,true,false,true,()=>false,()=>false,"join");
+  a.set("vault/A.md","A");a.set("vault/B.md","B");await A.sync(ra,scope);
+  b.open.add("vault/B.md");assert.equal((await receive()).joining,true);
+  b.set("vault/A.md","local edited A");b.open.clear();
+  const h=await ra.head();await assert.rejects(receive(),/local file differs/);
+  assert.equal((await ra.head()).etag,h.etag);assert.equal(b.text("vault/A.md"),"local edited A");assert.equal(B.initialPending(url,"join"),true);
+  const merged=await B.sync(remote(),scope,undefined,true,false,true,()=>false,()=>false,"merge");
+  assert.equal(merged.pushed,1);assert.equal(merged.pulled,1);assert.equal(B.initialPending(url,"merge"),false);
+});
 test("workspace index deletion is a conflict, never automatically published or applied",async t=>{
   const dir=await mkdtemp(join(tmpdir(),"compressed-sync-index-"));t.after(()=>rm(dir,{recursive:true,force:true}));
   const server=createSyncServer({root:join(dir,"remote"),username:"sync",password:"test-secret"});await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));t.after(()=>new Promise<void>(r=>server.close(()=>r())));

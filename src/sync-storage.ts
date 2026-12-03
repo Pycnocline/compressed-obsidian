@@ -11,7 +11,7 @@ export interface LocalStorageAdapter {
   rename(path:string,destination:string):Promise<void>;
   remove(path:string):Promise<void>;
 }
-export type Baseline={url:string;salt:string;entries:Entry[]};
+export type Baseline={url:string;salt:string;entries:Entry[];joining?:true};
 type ArchiveCheckpoint={url:string;snapshot:string;keep:number};
 export type Checkpoint={version:1;generation:number;cache:[string,Stamp][];baselines:Baseline[];lastBackup:number;lastSync:number;scheduledId?:string;archive?:ArchiveCheckpoint};
 export const emptyCheckpoint=():Checkpoint=>({version:1,generation:0,cache:[],baselines:[],lastBackup:0,lastSync:0});
@@ -27,7 +27,7 @@ function parseCheckpoint(raw:string):Checkpoint{
   }
   const baselines:Baseline[]=v.baselines.map((b:Baseline)=>{
     if(!b||typeof b.url!=="string"||!/^https?:\/\//.test(b.url)||typeof b.salt!=="string"||!/^[a-f0-9]{32}$/.test(b.salt))throw Error("Invalid baseline");
-    return {url:b.url,salt:b.salt,entries:validateEntries(b.entries)};
+    return {url:b.url,salt:b.salt,entries:validateEntries(b.entries),...(b.joining===true?{joining:true as const}:{})};
   });
   const candidate=v.archive;
   const archive=candidate&&typeof candidate.url==="string"&&/^https?:\/\//.test(candidate.url)&&typeof candidate.snapshot==="string"&&idPattern.test(candidate.snapshot)&&Number.isInteger(candidate.keep)&&candidate.keep>=0&&candidate.keep<=10000?

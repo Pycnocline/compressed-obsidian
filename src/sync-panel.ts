@@ -104,10 +104,11 @@ export class SyncSettingsView {
     let syncBackend:RemoteSelection=this.draft.url?this.draft.syncBackend:"off";
     let backupBackend:RemoteSelection=this.draft.backupUrl?this.draft.backupBackend:"off";
     let password="",passphrase="",backupPassword="",backupPhrase="",collabPassword="",collabPhrase="";
+    let initialMode:SyncConfig["initialSyncMode"]=this.draft.url?this.draft.initialSyncMode:"join";
     let idsText=this.draft.profilePlugins.join(", ");
     const choice=(parent:HTMLElement,backup:boolean,initial:RemoteSelection,update:(mode:RemoteSelection)=>void)=>{
       new Setting(parent).setName(backup?tr("Backup destination","备份位置"):tr("Synchronization method","同步方式"))
-        .setDesc(backup?tr("Local snapshots always remain available.","始终保留本地版本快照。"):tr("Choose a connection method before configuring it.","先选择连接方式，再配置连接。"))
+        .setDesc(backup?tr("Local snapshots always remain available.","始终保留本地版本快照。"):tr("Choose a connection method before configuring it. Additional devices use the original remote repository, not a new one.","先选择连接方式。其他设备使用原有远端同步仓库，不要另建远端仓库。"))
         .addDropdown(d=>d.addOption("off",backup?tr("This device only","仅本机"):tr("Do not synchronize","不同步"))
           .addOption("selfhost",tr("Self-hosted sync server","自托管同步服务"))
           .addOption("webdav",tr("WebDAV","WebDAV"))
@@ -142,9 +143,9 @@ export class SyncSettingsView {
       const secretRow=new Setting(parent).setDesc(tr("Leave blank to retain saved credentials for this connection.","留空时继续使用此连接的已保存凭证。"));
       secretRow.addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{if(backup)backupPassword=v;else password=v;change();});});
       const cloudBox=parent.createDiv();
-      this.button(new Setting(cloudBox).setName(tr("Repository pointer","仓库指针")).setDesc(tr("Find or initialize a dedicated folder once. Share this pointer ID with the other devices.","首次配置须查找或初始化专用目录。各设备须使用相同的仓库指针 ID。")),tr("Find / initialize","查找 / 初始化"),()=>void this.run(async()=>{
+      this.button(new Setting(cloudBox).setName(tr("Repository pointer","仓库指针")).setDesc(tr("Join mode only finds an existing pointer; create or merge mode can initialize one. Share the pointer ID with additional devices.","接入模式仅查找已有指针；创建或合并模式才可初始化。各设备须使用相同的仓库指针 ID。")),tr("Find / initialize","查找 / 初始化"),()=>void this.run(async()=>{
         const mode=backup?backupBackend:syncBackend;if(mode!=="onedrive"&&mode!=="gdrive")throw Error("Select a cloud drive");
-        return this.controller.initializeCloudRepository(mode,this.draft[urlKey],backup?backupPassword:password,backup?"backup":"sync");
+        return this.controller.initializeCloudRepository(mode,this.draft[urlKey],backup?backupPassword:password,backup?"backup":"sync",!backup&&initialMode==="join");
       },result=>{this.draft[usernameKey]=result.id;userInput.value=result.id;if(backup)backupPassword=result.secret;else password=result.secret;change();new Notice(tr("Cloud repository pointer ready.","云端仓库指针已就绪。"));}),false,true);
       text(parent,tr("Encryption passphrase","加密口令"),"",v=>{if(backup)backupPhrase=v;else passphrase=v;},"",true,tr("At least 12 characters. Save it somewhere safe; it cannot be recovered from the server.","加密口令不得少于 12 个字符。服务端不保存可恢复的口令，请妥善保管。"));
       return (mode:RemoteSelection)=>{
@@ -153,9 +154,9 @@ export class SyncSettingsView {
         secretRow.setName(cloud?tr("OAuth credentials","OAuth 凭证"):mode==="s3"?tr("Secret access key","访问密钥"):tr("Password","密码"));
         secretRow.setDesc(cloud?tr("Access token or JSON with clientId, refreshToken, optional clientSecret. Saved in Obsidian secret storage.","填写访问令牌或包含 clientId、refreshToken（可选 clientSecret）的 JSON，凭证保存在 Obsidian 密钥存储中。"):tr("Leave blank to retain saved credentials for this connection.","留空时继续使用此连接的已保存凭证。"));
         url.placeholder=mode==="s3"?"https://bucket.s3.region.amazonaws.com/prefix/":mode==="selfhost"||mode==="p2p"?"https://host/vault/my-vault/":mode==="onedrive"?"https://graph.microsoft.com/v1.0/me/drive/items/FOLDER_ID/":mode==="gdrive"?"https://drive.google.com/drive/folders/FOLDER_ID/":"https://host/dav/collection/";
-        instructions.setText(mode==="p2p"?tr("Use the updated sync-server for authenticated signaling. Select single-host or replicated storage, with direct connections preferred and TURN fallback.","使用新版同步服务进行身份验证与信令交换。可选单主机或多主机副本模式，优先直连，支持 TURN 中继。"):cloud?tr("Create a dedicated cloud folder, enter its API address and OAuth credentials, then find or initialize its pointer. Use the same folder and pointer on all devices.","新建专用云盘目录，填写 API 地址及 OAuth 凭证，再查找或初始化仓库指针。所有设备使用同一目录与指针。"):mode==="s3"?tr("Create a private bucket or dedicated prefix with conditional PutObject support. Enter its full HTTPS URL and an access key scoped to it.","创建支持条件 PutObject 的私有存储桶或专用前缀，填写完整 HTTPS 地址及仅对此范围授权的密钥。"):
+        instructions.setText(mode==="p2p"?tr("Use the updated sync-server for authenticated signaling. Select single-host or replicated storage, with direct connections preferred and TURN fallback.","使用新版同步服务进行身份验证与信令交换。可选单主机或多主机副本模式，优先直连，支持 TURN 中继。"):cloud?tr("Use the existing dedicated cloud folder and pointer on additional devices. Initialize a new folder and pointer only on the original device.","新设备使用已有云盘专用目录及仓库指针。仅在第一台设备新建目录并初始化指针。"):mode==="s3"?tr("Use a private bucket or dedicated prefix with conditional PutObject support; additional devices reuse the same prefix. Enter its full HTTPS URL and an access key scoped to it.","使用支持条件 PutObject 的私有存储桶或专用前缀，新设备复用同一前缀，填写完整 HTTPS 地址及仅对此范围授权的密钥。"):
           mode==="selfhost"?tr("Use the sync-server from this project. Enter its /vault/<name>/ URL; LAN connections require an explicit HTTP opt-in below.","使用本项目的 sync-server，填写 /vault/仓库名/ 地址；局域网 HTTP 需要在下方明确开启。"):
-          tr("Create a dedicated empty WebDAV collection. The server must support strong ETags and conditional writes.","创建专用的空 WebDAV 目录，服务端必须支持强 ETag 和条件写入。"));
+          tr("Use a dedicated WebDAV collection. Create an empty one only on the original device. The server must support strong ETags and conditional writes.","使用专用 WebDAV 目录，仅在第一台设备创建空目录；新设备使用已有目录。服务端须支持强 ETag 与条件写入。"));
       };
     };
     heading(syncConfiguration,tr("1. Connection","1. 同步连接"));
@@ -166,6 +167,19 @@ export class SyncSettingsView {
     syncConfiguration.append(syncSection);
     const syncConnection=syncSection.createDiv();
     const updateSyncConnection=setupConnection(syncConnection,false);
+    const initialRow=new Setting(syncConnection).setName(tr("First connection","首次接入方式"));
+    const describeInitial=()=>{
+      const explanations={
+        join:tr("For an additional device: create an empty local Obsidian vault (move any example notes out first), install this plugin and use the same remote address and encryption passphrase. Download first; local files that differ are never overwritten or uploaded. The remote workspace index and selected configuration are received with a local safety backup.","用于新设备：先创建空白本地 Obsidian 仓库（如有 Welcome 等示例笔记，先移出），安装本插件，填写原设备相同的远端地址与加密口令。首次只下载；不同的本地文件不会被覆盖或上传。工作台索引和选中的配置会在保留本地保护快照后接收。"),
+        create:tr("For the original device: publish the current local vault to a new remote repository. An existing remote repository is never reused in this mode.","用于第一台设备：将当前本地仓库上传至尚未创建的远端同步仓库。若远端仓库已存在，将停止而非覆盖。"),
+        merge:tr("For two vaults that already contain notes: merge local and remote files; same-path conflicting contents require resolution. This can upload local files. Use the other options for a new device.","用于两边已有资料的情况：合并本地与远端文件，同路径内容冲突须手动处理。本操作可能上传本地资料。新设备请使用接入已有仓库。")
+      };
+      initialRow.setDesc(explanations[initialMode]);
+    };
+    initialRow.addDropdown(d=>d.addOption("join",tr("Join existing repository","接入已有仓库")).addOption("create",tr("Create new remote repository","创建新的远端仓库")).addOption("merge",tr("Merge local and remote","合并本地与远端")).setValue(initialMode).onChange(value=>{initialMode=value as SyncConfig["initialSyncMode"];describeInitial();change();}));
+    describeInitial();
+    const initialGuide=guide(syncConnection,tr("Only applies until the first successful synchronization with this repository. The local vault name may differ; do not create another remote repository on additional devices.","仅在首次成功同步前生效。本地仓库名称可以不同；新设备不要新建另一份远端同步仓库。"));
+    initialGuide.addClass("compressed-sync-onboarding");
     let schedule:SyncSchedule=syncSchedule(this.draft);
     let scheduleSelect!:HTMLSelectElement;
     heading(syncSection,tr("2. Synchronization policy","2. 同步策略"));
@@ -268,7 +282,7 @@ export class SyncSettingsView {
     number(advanced,tr("Maximum single file (MiB)","单文件大小上限（MiB）"),"maxFileMiB",1,MAX_LIMIT_MIB,tr("Applies to synchronization and backup. Large files increase memory usage; the remote server may impose a smaller limit.","适用于同步与备份。大文件会增加内存占用，远端服务可能有更小的限制。"));
     number(showSync?detached:advanced,tr("Maximum uncompressed ZIP content (MiB)","ZIP 未压缩内容上限（MiB）"),"maxZipMiB",1,MAX_LIMIT_MIB,tr("Applies to import and export, not the total size of the snapshot repository.","适用于 ZIP 导入和导出，不限制整个快照仓库总大小。"));
     const currentConfig=():SyncConfig=>{
-      const draft={...this.draft,
+      const draft={...this.draft,initialSyncMode:showSync?initialMode:this.draft.initialSyncMode,
         syncBackend:syncBackend==="off"?this.draft.syncBackend:syncBackend as RemoteBackend,
         backupBackend:backupBackend==="off"?this.draft.backupBackend:backupBackend as RemoteBackend,
         url:syncBackend==="off"?"":this.draft.url,backupUrl:backupBackend==="off"?"":this.draft.backupUrl,
@@ -297,12 +311,12 @@ export class SyncSettingsView {
     };
     heading(configuration,showSync?tr("5. Activate synchronization","5. 启用同步"):tr("4. Activate backup","4. 启用备份"));
     const testRow=new Setting(configuration).setName(tr("Validate and save","验证并保存"))
-      .setDesc(showSync?tr("Changes take effect after saving. New connections are checked for authentication, encryption and atomic conditional writes. Automatic modes schedule the initial synchronization; manual mode requires the Sync now action.","保存后设置生效。新连接须通过认证、加密及原子条件写入验证。自动同步模式将执行首次同步；手动模式须执行「立即同步」。"):tr("Changes take effect after saving. Off-device destinations are verified before activation; local backup remains independent of synchronization.","保存后设置生效。启用异地备份前须验证目标连接；本地备份独立于同步功能。"));
+      .setDesc(showSync?tr("Changes take effect after saving. New connections are checked for authentication, encryption and atomic conditional writes. Create/join starts the first synchronization immediately, even in manual mode. Explicit merge follows the selected schedule.","保存后设置生效。新连接须通过认证、加密和原子条件写入验证。创建或接入仓库时，即使选择手动模式也会立即进行首次同步；合并模式遵循所选同步时机。"):tr("Changes take effect after saving. Off-device destinations are verified before activation; local backup remains independent of synchronization.","保存后设置生效。启用异地备份前须验证目标连接；本地备份独立于同步功能。"));
     this.button(testRow,tr("Save","保存"),()=>void this.run(async()=>{
       const c=currentConfig(),old=this.controller.settings;
       this.saving=true;configuration.inert=true;this.updateStatus();
       try{
-      if(c.url&&(c.url!==old.url||c.username!==old.username||c.syncBackend!==old.syncBackend||c.s3Region!==old.s3Region||c.s3AddressStyle!==old.s3AddressStyle||c.p2pTopology!==old.p2pTopology||c.p2pRole!==old.p2pRole||c.p2pStun!==old.p2pStun||c.p2pRelayOnly!==old.p2pRelayOnly||c.allowHttp!==old.allowHttp||password||passphrase||c.autoSync&&!old.autoSync||c.remoteHistoryKeep!==old.remoteHistoryKeep))
+      if(c.url&&(c.initialSyncMode!==old.initialSyncMode||c.url!==old.url||c.username!==old.username||c.syncBackend!==old.syncBackend||c.s3Region!==old.s3Region||c.s3AddressStyle!==old.s3AddressStyle||c.p2pTopology!==old.p2pTopology||c.p2pRole!==old.p2pRole||c.p2pStun!==old.p2pStun||c.p2pRelayOnly!==old.p2pRelayOnly||c.allowHttp!==old.allowHttp||password||passphrase||c.autoSync&&!old.autoSync||c.remoteHistoryKeep!==old.remoteHistoryKeep))
         {const result=await this.controller.testConfiguration(c,"sync",password,passphrase);if(result.rotated)password=result.password;}
       if(c.backupUrl&&(c.backupUrl!==old.backupUrl||c.backupUsername!==old.backupUsername||c.backupBackend!==old.backupBackend||c.backupS3Region!==old.backupS3Region||c.backupS3AddressStyle!==old.backupS3AddressStyle||c.backupP2pTopology!==old.backupP2pTopology||c.backupP2pRole!==old.backupP2pRole||c.backupP2pStun!==old.backupP2pStun||c.backupP2pRelayOnly!==old.backupP2pRelayOnly||c.allowHttp!==old.allowHttp||backupPassword||backupPhrase||c.archiveScheduled&&!old.archiveScheduled))
         {const result=await this.controller.testConfiguration(c,"backup",backupPassword,backupPhrase);if(result.rotated)backupPassword=result.password;}
@@ -321,10 +335,16 @@ export class SyncSettingsView {
       this.draft=this.controller.settings;connectionInputs[0]!.value=this.draft.url;connectionInputs[1]!.value=this.draft.backupUrl;this.unsaved=false;
       updateActionVisibility();this.renderBackups();this.updateStatus();
       new Notice(tr("Settings saved","设置已保存"));
+      if(showSync&&c.url&&c.initialSyncMode!=="merge"&&this.controller.initialSyncPending){
+        const report=await this.controller.sync(undefined,true);
+        if(report.joining||report.deferred.length||report.conflicts.length||report.errors.length){
+          new Notice(tr("Initial synchronization is incomplete. Review the pending items and retry; collaboration will wait for completion.","首次同步尚未完成，请处理待办后重试；完成前不会加入实时协作。"),8000);
+        }else new Notice(tr("Repository connected and initial synchronization complete.","仓库接入成功，首次同步已完成。"),6000);
+      }
       }finally{this.saving=false;configuration.inert=false;this.updateStatus();}
     }),true,true);
     const testSync=new Setting(syncConfiguration).setName(tr("Sync connection","同步连接"));
-    this.button(testSync,tr("Test connection","测试连接"),()=>void this.run(()=>this.controller.testConfiguration(currentConfig(),"sync",password,passphrase),result=>{if(result.rotated){password=result.password;change();}new Notice(tr("Connection and conditional writes verified.","连接及条件写入验证通过。"));}),false,true);
+    this.button(testSync,tr("Test connection","测试连接"),()=>void this.run(()=>this.controller.testConfiguration(currentConfig(),"sync",password,passphrase),result=>{if(result.rotated){password=result.password;change();}new Notice(tr("Connection and conditional writes verified.","连接及条件写入验证通过。")+"\n"+(result.existing?tr("Existing remote repository: ","已有远端仓库：")+result.files+tr(" files, "," 个文件，")+fmt(result.bytes):tr("Remote repository not initialized.","远端仓库尚未创建。")),8000);}),false,true);
     const testBackup=new Setting(backupConfiguration).setName(tr("Backup connection","备份连接"));
     this.button(testBackup,tr("Test backup connection","测试备份连接"),()=>void this.run(()=>this.controller.testConfiguration(currentConfig(),"backup",backupPassword,backupPhrase),result=>{if(result.rotated){backupPassword=result.password;change();}new Notice(tr("Backup connection verified.","备份连接验证通过。"));}),false,true);
     const testCollab=new Setting(syncConfiguration).setName(tr("Real-time service","实时协作服务"));
@@ -406,17 +426,18 @@ export class SyncSettingsView {
     const c=this.controller;this.status.empty();
     const report=this.section!=="backup"?c.report:undefined;
     const failed=!!c.error||!!report?.errors.length;
-    const pending=!!report?.conflicts.length||!!report?.deferred.length;
+    const pending=!!report?.conflicts.length||!!report?.deferred.length||this.section!=="backup"&&c.initialSyncPending;
     const disabled=this.section!=="backup"&&!c.settings.url;
     this.status.dataset.state=c.busy?"running":failed?"error":this.unsaved||pending?"pending":disabled?"disabled":"ready";
     const line=this.status.createDiv({cls:"compressed-sync-status-line"});
     line.createSpan({cls:"compressed-sync-status-dot","attr":{"aria-hidden":"true"}});
-    line.createSpan({cls:"compressed-sync-status-label",text:c.busy?c.message:failed?tr("Operation failed","任务异常"):this.unsaved?tr("Unsaved changes","待保存设置"):report?.conflicts.length?tr("Conflicts require resolution","存在待解决的冲突"):report?.deferred.length?tr("Changes pending","存在待同步的变更"):disabled?tr("Not configured","尚未配置"):tr("Ready","就绪")});
+    line.createSpan({cls:"compressed-sync-status-label",text:c.busy?c.message:failed?tr("Operation failed","任务异常"):this.unsaved?tr("Unsaved changes","待保存设置"):report?.conflicts.length?tr("Conflicts require resolution","存在待解决的冲突"):report?.deferred.length?tr("Changes pending","存在待同步的变更"):disabled?tr("Not configured","尚未配置"):this.section!=="backup"&&c.initialSyncPending?tr("Initial synchronization pending","等待首次同步"):tr("Ready","就绪")});
     const metrics=this.status.createDiv({cls:"compressed-sync-status-details"});
     if(this.section!=="backup"){
       const mode=syncSchedule(c.settings);
       metrics.createDiv({text:tr("Saved sync mode: ","已生效的同步方式：")+(!c.settings.url?tr("Disabled","关闭"):mode==="live"?tr("Near real time","近实时"):mode==="scheduled"?tr("Scheduled","定时"):tr("Manual","手动"))});
-      if(c.settings.url&&mode!=="manual"){
+      if(c.initialSyncPending)metrics.createDiv({text:tr("First synchronization has not completed. Open an empty local vault for a new device, or explicitly merge an existing vault.","首次同步尚未完成。新设备请使用空白本地仓库；已有资料时请明确选择合并。")});
+      if(c.settings.url&&(mode!=="manual"||c.lastCompletedSync)){
         metrics.createDiv({text:tr("Last remote check: ","上次远端检查：")+(c.lastRemoteCheck?date(c.lastRemoteCheck):tr("Not checked yet","尚未检查"))});
         metrics.createDiv({text:tr("Last completed sync: ","上次完成同步：")+(c.lastCompletedSync?date(c.lastCompletedSync):tr("Not synchronized yet","尚未同步"))});
       }

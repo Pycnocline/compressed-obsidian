@@ -98,6 +98,7 @@ export class SyncController extends Component{
     if(!this.config.url)return {phase:"off",label:tr("Not configured","未配置同步"),detail:""};
     if(this.fileSyncRunning)return {phase:"syncing",label:tr("Synchronizing files","正在同步文件"),detail:this.total?this.done+"/"+this.total:""};
     if(this.fileSyncError||this.report?.errors.length)return {phase:"error",label:tr("Synchronization error","同步错误"),detail:(this.fileSyncError||this.report?.errors[0]||"").slice(0,300)};
+    if(this.initialSyncPending)return {phase:"pending",label:tr("Initial synchronization pending","等待首次同步"),detail:last};
     if(this.report?.conflicts.length)return {phase:"conflict",label:tr("Conflicts require attention","存在待处理冲突"),detail:String(this.report.conflicts.length)};
     if(this.report?.deferred.length||this.engine.pendingChanges||!this.lastCompletedSync)return {phase:"pending",label:this.config.autoSync?tr("Waiting for synchronization","等待同步"):tr("Manual synchronization pending","等待手动同步"),detail:last};
     return {phase:"synced",label:tr("Last synchronization completed","上次同步已完成"),detail:last};
@@ -105,7 +106,19 @@ export class SyncController extends Component{
 
   subscribe(listener:()=>void){this.listeners.add(listener);return()=>this.listeners.delete(listener);}
   private emit(){for(const fn of this.listeners)fn();}
-  canCollaborate(path:string){return this.isCollaborating(path)||(!this.joining.has(path)&&this.config.collaborationMode!=="off"&&!!(this.config.collaborationMode==="server"?this.config.collaborationUrl:this.config.url)&&/\.md$/i.test(path)&&validKey("vault/"+path));}
+  private syncBaselineUrl(config=this.config){
+    const url=normalizeRemoteUrl(config.url,config.allowHttp);
+    return config.syncBackend==="p2p"&&config.p2pTopology==="replicated"?new URL("peer-meta/",url).href:url;
+  }
+  get initialSyncPending(){
+    if(!this.config.url)return false;
+    try{return this.engine.initialPending(this.syncBaselineUrl(),this.config.initialSyncMode);}catch{return true;}
+  }
+  private inspectInitialSync(){
+    if(!this.config.url)return;
+    void this.engine.inspect().then(()=>{if(!this.disposed){this.emit();this.scheduleAutoCollaboration();}}).catch(e=>{this.error=String(e);this.emit();});
+  }
+  canCollaborate(path:string){return this.isCollaborating(path)||(!this.initialSyncPending&&!this.joining.has(path)&&this.config.collaborationMode!=="off"&&!!(this.config.collaborationMode==="server"?this.config.collaborationUrl:this.config.url)&&/\.md$/i.test(path)&&validKey("vault/"+path));}
   isCollaborating(path:string){return this.collaboration.has(path);}
   collaborationPaused(path:string){return this.suspended.has(path);}
   collaborationFor(path:string){const session=this.collaboration.get(path);return session?.closing?undefined:session;}
@@ -138,6 +151,7 @@ export class SyncController extends Component{
       if(session.status==="error")return {state:"error",label:tr("Connection failed","协作连接失败"),detail:session.error};
       return {state:"connecting",label:tr("Joining collaboration","正在接入协作"),detail:diagnostic};
     }
+    if(this.initialSyncPending)return {state:"idle",label:tr("Waiting for initial sync","等待首次同步"),detail:tr("Complete the initial repository synchronization before joining collaboration.","请先完成仓库首次同步，再加入实时协作。")};
     if(this.config.collaborationMode==="off")return {state:"off",label:tr("Collaboration off","协作未启用"),detail:tr("Enable real-time collaboration in synchronization settings.","在同步设置中启用实时协作。")};
     if(this.joining.has(path))return {state:"connecting",label:tr("Joining collaboration","正在接入协作"),detail:""};
     if(this.suspended.has(path)||this.paused.has(path)&&view?.getMode()!=="source")return {state:"paused",label:tr("Collaboration paused","协作已暂停"),detail:tr("Local content is retained. Reopen in rich-text editing mode or choose Continue collaboration. You can also back up and resume normal file sync.","本地内容已保留。重新以富文本编辑模式打开，或选择继续协作；也可备份后恢复普通同步。")};
@@ -191,6 +205,8 @@ export class SyncController extends Component{
     return this.joinCollaboration(path,false);
   }
   private async joinCollaboration(path:string,automatic:boolean){
+    if(this.config.url)await this.engine.inspect();
+    if(this.initialSyncPending)throw Error(tr("Complete the initial synchronization first.","请先完成仓库首次同步。"));
     if(!this.canCollaborate(path))throw Error(tr("Configure a collaboration service first.","请先配置实时协作服务。"));
     this.joining.add(path);this.emit();
     const generation=this.collaborationGeneration;
@@ -321,7 +337,7 @@ export class SyncController extends Component{
     this.registerDomEvent(document,"visibilitychange",()=>{
       if(document.visibilityState==="visible"&&this.liveSync){this.nextPoll=Math.max(this.graceUntil,Date.now(),this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);this.reschedule();}
     });
-    this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);void this.startPeerHosts();this.scheduleAutoCollaboration();});
+    this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.inspectInitialSync();this.reschedule(true);void this.startPeerHosts();this.scheduleAutoCollaboration();});
   }
   onunload(){this.disposed=true;this.cancelled=true;clearTimeout(this.autoJoinTimer);this.collaborationGeneration++;if(this.timer!==undefined)clearTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();}
   configure(config:SyncConfig){
@@ -337,7 +353,7 @@ export class SyncController extends Component{
       for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.collaborationChanged();
     }
     if(old.url!==config.url||old.remoteHistoryKeep!==config.remoteHistoryKeep||old.syncBackend!==config.syncBackend)this.lastGcAttempt=0;
-    this.reschedule(true);this.emit();void this.startPeerHosts();this.scheduleAutoCollaboration();
+    this.inspectInitialSync();this.reschedule(true);this.emit();void this.startPeerHosts();this.scheduleAutoCollaboration();
   }
   private get archiveAutomatically(){return this.config.autoBackup&&this.config.archiveScheduled&&!!this.config.backupUrl;}
   private get liveSync(){return this.config.autoSync&&this.config.liveSync&&!!this.config.url;}
@@ -543,11 +559,11 @@ export class SyncController extends Component{
       return {status:result.status,headers:result.headers,arrayBuffer:result.arrayBuffer};
     }catch{throw Error("Remote network request failed");}
   };
-  async initializeCloudRepository(kind:CloudKind,url:string,secret:string,purpose:"sync"|"backup"){
+  async initializeCloudRepository(kind:CloudKind,url:string,secret:string,purpose:"sync"|"backup",existingOnly=false){
     return this.job(tr("Preparing cloud repository","准备云端仓库"),async()=>{
       const config=this.settings;
       if(!secret){const current=this.endpoint(config,purpose);if(current.backend!==kind||current.url!==cloudFolder(kind,url))throw Error("Enter OAuth credentials first");secret=(await this.credentials(config,purpose,true)).password;}
-      const id=await initializeCloud(kind,cloudFolder(kind,url),this.rawTransport,secret,value=>{secret=value;});return {id,secret};
+      const id=await initializeCloud(kind,cloudFolder(kind,url),this.rawTransport,secret,value=>{secret=value;},existingOnly);return {id,secret};
     });
   }
   async recoverCloudHistory(){
@@ -601,9 +617,17 @@ export class SyncController extends Component{
       const old=await this.credentials(config,purpose,true);
       const credentials={password:password||old.password,passphrase:passphrase||old.passphrase};
       if(credentials.passphrase.length<12)throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少需要 12 个字符。"));
-      const remote=await this.makeRemote(config,purpose,credentials,undefined,false);await remote.check();await remote.head();
+      const remote=await this.makeRemote(config,purpose,credentials,undefined,false);await remote.check();const head=await remote.head();
+      let initialPending=false;
+      if(purpose==="sync"){
+        await this.engine.inspect();
+        initialPending=this.engine.initialPending(remote.url,config.initialSyncMode);
+        if(initialPending&&config.initialSyncMode==="join"&&!head.etag)throw Error(tr("No existing remote repository. Check its address or initialize it on the original device.","远端同步仓库尚未创建。请检查地址，或先在原设备创建并上传。"));
+        if(initialPending&&config.initialSyncMode==="create"&&head.etag)throw Error(tr("The remote repository already exists. Choose Join existing repository or Merge local and remote.","该远端同步仓库已经存在，请选择接入已有仓库或合并本地与远端。"));
+      }
       if(purpose==="sync"&&(["selfhost","onedrive","gdrive","s3","webdav"].includes(config.syncBackend)||config.syncBackend==="p2p"&&config.p2pRole==="host")&&config.remoteHistoryKeep>0)await remote.checkGc();
-      return {password:credentials.password,passphrase:credentials.passphrase,rotated:credentials.password!==(password||old.password)};
+      const files=head.entries.filter(e=>e.path.startsWith("vault/")&&e.path!==INDEX_KEY);
+      return {password:credentials.password,passphrase:credentials.passphrase,rotated:credentials.password!==(password||old.password),initialPending,existing:!!head.etag,files:files.length,bytes:files.reduce((sum,e)=>sum+e.size,0)};
     });
   }
   async testCollaboration(config:SyncConfig,password="",passphrase="",syncPassword="",syncPhrase=""){
@@ -651,11 +675,14 @@ export class SyncController extends Component{
     const config=this.settings;
     return this.job(tr("Synchronizing","同步中"),async()=>{
       await this.loadPaused();const remote=await this.remote();if(this.cancelled||this.disposed)throw Error("Job cancelled");
+      await this.engine.inspect();
+      if(config.initialSyncMode==="join"&&this.engine.initialPending(remote.url,config.initialSyncMode)&&this.collaboration.size)throw Error(tr("Close active collaboration before joining a repository.","接入仓库前请结束当前实时协作。"));
+      const initialJoin=config.initialSyncMode==="join"&&this.engine.initialPending(remote.url,config.initialSyncMode);
       const scope={config:config.syncConfig,plugins:false,profiles:config.profilePlugins,profileData:config.profileData};
       const collaborative=(key:string)=>key.startsWith("vault/")&&this.isCollaborating(key.slice(6));
       const run=async(selected?:Resolution,full=false,delta=false)=>{
         for(let retry=0;;retry++){
-          try{return await this.engine.sync(remote,scope,selected,full,delta,config.mergeNotes,()=>false,key=>key.startsWith("vault/")&&this.paused.has(key.slice(6)));}
+          try{return await this.engine.sync(remote,scope,selected,full,delta,config.mergeNotes,()=>false,key=>key.startsWith("vault/")&&this.paused.has(key.slice(6)),config.initialSyncMode);}
           catch(error){if(selected||!(error instanceof RemoteChanged)||retry>=2)throw error;this.checkCancelled();delta=true;full=false;}
         }
       };
@@ -665,17 +692,17 @@ export class SyncController extends Component{
       if(report.followup&&!report.deferred.length&&!report.errors.length&&!report.conflicts.length){
         const next=await run(undefined,false,true);
         report.pushed+=next.pushed;report.pulled+=next.pulled;report.merged+=next.merged;
-        report.conflicts=next.conflicts;report.deferred=next.deferred;report.deferredDetails=next.deferredDetails;report.errors=next.errors;report.followup=next.followup;
+        report.conflicts=next.conflicts;report.deferred=next.deferred;report.deferredDetails=next.deferredDetails;report.errors=next.errors;report.followup=next.followup;report.joining=next.joining;
       }
-      if((["selfhost","onedrive","gdrive","s3","webdav"].includes(config.syncBackend)||config.syncBackend==="p2p"&&config.p2pRole==="host")&&config.remoteHistoryKeep>0&&!report.conflicts.length&&!report.deferred.length&&!report.errors.length&&Date.now()-this.lastGcAttempt>=86400000){
+      if(!initialJoin&&!report.joining&&(["selfhost","onedrive","gdrive","s3","webdav"].includes(config.syncBackend)||config.syncBackend==="p2p"&&config.p2pRole==="host")&&config.remoteHistoryKeep>0&&!report.conflicts.length&&!report.deferred.length&&!report.errors.length&&Date.now()-this.lastGcAttempt>=86400000){
         this.lastGcAttempt=Date.now();
         try{
           this.checkCancelled();this.message=tr("Cleaning remote history","清理远端历史");this.emit();
           await remote.garbageCollect(config.remoteHistoryKeep,()=>this.checkCancelled());
         }catch(error){if(error instanceof RemoteThrottle)throw error;if(!(error instanceof RemoteChanged))report.errors.push(tr("Remote cleanup failed: ","远端清理失败：")+String(error));}
       }
-      remote.acknowledgeAppliedVersion();
-      this.lastRemoteCheck=Date.now();this.lastCompletedSync=this.lastRemoteCheck;this.report=report;return report;
+      if(!report.joining)remote.acknowledgeAppliedVersion();
+      this.lastRemoteCheck=Date.now();if(!report.joining)this.lastCompletedSync=this.lastRemoteCheck;this.report=report;return report;
     },true);
   }
   async garbageCollect(){

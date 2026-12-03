@@ -231,11 +231,12 @@ function objects(kind:CloudKind,url:string,raw:Transport,secret:string,persist?:
   const oauth=new OAuthClient(kind,raw,secret,persist);
   return kind==="onedrive"?new GraphObjects(oauth,url):new GoogleObjects(oauth,url);
 }
-export async function initializeCloud(kind:CloudKind,url:string,raw:Transport,secret:string,persist?:(secret:string)=>void|Promise<void>){
+export async function initializeCloud(kind:CloudKind,url:string,raw:Transport,secret:string,persist?:(secret:string)=>void|Promise<void>,existingOnly=false){
   const api=objects(kind,url,raw,secret,persist);
   let found=(await api.list()).filter(i=>i.name.startsWith("cw-head-"));
   if(found.length>1)throw Error("Multiple repository pointers found. Use a dedicated folder with exactly one pointer.");
   if(!found.length){
+    if(existingOnly)throw Error("No existing cloud repository pointer. Initialize the original device first.");
     await api.create("cw-head-empty",textBytes("Compressed Obsidian repository pointer"));
     found=(await api.list()).filter(i=>i.name.startsWith("cw-head-"));
   }

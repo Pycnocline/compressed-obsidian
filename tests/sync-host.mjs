@@ -23,9 +23,9 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
-async function launch(name,mobile,initial=true){
-  const vault=join(root,name,"vault"),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
+async function step(name,fn){if(process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function launch(name,mobile,initial=true,vaultName="vault"){
+  const vault=join(root,name,vaultName),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
   for(const file of ["main.js","manifest.json","styles.css"])await copyFile(resolve("dist",file),join(dir,file));
   await writeFile(join(vault,".obsidian","community-plugins.json"),JSON.stringify([pid]));
@@ -77,7 +77,7 @@ const disk=(host,path)=>readFile(join(host.vault,path),"utf8");
 const close=(host,path)=>host.ev("app.workspace.iterateAllLeaves(l=>{if(l.getViewState()?.state?.file==="+JSON.stringify(path)+")l.detach()})");
 const assertClean=r=>{assert.deepEqual(r.conflicts,[],JSON.stringify(r));assert.deepEqual(r.deferred,[],JSON.stringify(r));};
 try{
-  server=createSyncServer({root:join(root,"remote"),enableGc:true,turn:process.env.TURN_TEST_URL?{urls:[process.env.TURN_TEST_URL],secret:process.env.TURN_TEST_SECRET}:undefined,accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared","peer-fixture","replicated-fixture"],gc:true},{username:"phone",password:"phone-fixture",vaults:["shared","peer-fixture","replicated-fixture"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
+  server=createSyncServer({root:join(root,"remote"),enableGc:true,turn:process.env.TURN_TEST_URL?{urls:[process.env.TURN_TEST_URL],secret:process.env.TURN_TEST_SECRET}:undefined,accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared","peer-fixture","replicated-fixture","onboard-fixture","onboard-empty"],gc:true},{username:"phone",password:"phone-fixture",vaults:["shared","peer-fixture","replicated-fixture","onboard-fixture","onboard-empty"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   const url="http://127.0.0.1:"+server.address().port+"/vault/shared/",phrase="synthetic shared sync passphrase";
   const a=await launch("desktop",false),b=await launch("phone",true);
@@ -1137,6 +1137,126 @@ try{
         await waitUI("!!"+status,"native Sync disabled restores replacement");
       }
       console.log("PASS new tab, note and daily placement "+(mobile?"phone":"desktop"));
+    }
+  });
+  await step("First connection creates once, then a clean mobile vault joins using the settings page",async()=>{
+    const origin=await launch("onboard-origin",false,false),receiver=await launch("onboard-receiver",true,false,"JoinedVault");
+    const address="http://127.0.0.1:"+server.address().port+"/vault/onboard-fixture/";
+    const page="app.setting.tabContentContainer.querySelector('.compressed-sync-settings[data-section=sync]')";
+    const row=name=>"[...("+page+").querySelectorAll('.setting-item')].find(e=>e.querySelector('.setting-item-name')?.textContent==="+JSON.stringify(name)+")";
+    const input=(host,name,value,selector="input")=>host.ev(expression("const e=("+row(name)+").querySelector("+JSON.stringify(selector)+");if(!e)throw Error('Missing setting "+name+"');e.value="+JSON.stringify(value)+";e.dispatchEvent(new Event("+JSON.stringify(selector==="select"?"change":"input")+",{bubbles:true}));"));
+    const button=name=>"[...("+page+").querySelectorAll('button')].find(e=>e.textContent==="+JSON.stringify(name)+")";
+    const setup=async(host,username,mode,where=address)=>{
+      await host.ev(expression("app.setting.open();await app.setting.openTabById('compressed-obsidian')"));
+      const entry="[...app.setting.tabContentContainer.querySelectorAll('.setting-item.mod-navigable')].find(e=>e.querySelector('.setting-item-name')?.textContent==='Synchronization')";
+      await wait(()=>host.ev("!!("+entry+")"),"new-device sync settings entry");
+      await host.ev("("+entry+").click()");
+      await wait(()=>host.ev("!!"+page),"new-device settings",6000).catch(async e=>{console.log("ONBOARD UI",await host.ev("JSON.stringify({content:app.setting.tabContentContainer?.innerText?.slice(0,5000),body:document.body.innerText.slice(0,1000),pages:[...document.querySelectorAll('.compressed-sync-settings')].map(x=>x.outerHTML.slice(0,600)),active:app.setting.activeTab?.id})"));throw e;});
+      await input(host,"Synchronization method","selfhost","select");
+      assert.equal(await host.ev("("+row("First connection")+").querySelector('select').value"),"join","new-device default is safe download");
+      await input(host,"First connection",mode,"select");
+      await input(host,"Repository URL",where);
+      await input(host,"Username",username);
+      await input(host,"Password",username+"-fixture");
+      await input(host,"Encryption passphrase",phrase);
+      await input(host,"When to sync","manual","select");
+      await input(host,"Collaboration service","sync","select");
+      await host.ev(expression("const e=("+row("Allow insecure HTTP")+").querySelector('.checkbox-container');if(!e.classList.contains('is-enabled'))e.click()"));
+    };
+    const save=host=>host.ev("("+button("Save")+").click()");
+    const finished=host=>wait(()=>host.ev("!!"+controller+".settings.url&&!"+controller+".initialSyncPending&&!!"+controller+".lastCompletedSync&&!"+controller+".busy"),"first sync completed from settings",45000);
+    try{
+      const made=await origin.ev(expression("const s="+store+";await s.ready;const c=s.createCollection('Onboarding collection','folder');const f=await s.createNote('First connection note','collection:'+c.id,'Initial body\\n');s.addMembers(c.id,[s.resourceFor(f).id]);await app.vault.createBinary('Onboarding.bin',new Uint8Array([7,11,19]).buffer);await s.flush();return {path:f.path,id:s.resourceFor(f).id}"));
+      await setup(origin,"desktop","create");await save(origin);await finished(origin);
+      assert.equal(await origin.ev(controller+".report.pushed"),3);
+      assert.equal(await origin.ev(controller+".settings.initialSyncMode"),"create");
+      await origin.ev("app.setting.close()");
+      const initialHead=await origin.ev(expression("return (await (await "+controller+".remote()).head()).etag"));
+      // An additional device should not initialize a misspelled/empty collection.
+      await setup(receiver,"phone","join",address.replace("onboard-fixture","onboard-empty"));
+      await save(receiver);
+      await wait(()=>receiver.ev("!"+controller+".busy&&"+controller+".error.includes('No existing remote repository')"),"wrong empty endpoint rejected");
+      assert.equal(await receiver.ev(controller+".settings.url"),"");
+      await input(receiver,"Repository URL",address);
+      // Validate that create mode refuses to use an existing repository.
+      await input(receiver,"First connection","create","select");await save(receiver);
+      await wait(()=>receiver.ev("!"+controller+".busy&&"+controller+".error.includes('already exists')"),"existing repository cannot be recreated");
+      assert.equal(await receiver.ev(controller+".settings.url"),"");
+      await input(receiver,"First connection","join","select");await save(receiver);await finished(receiver);
+      assert.equal(await receiver.ev(controller+".report.pushed"),0);
+      assert.equal(await receiver.ev(controller+".settings.initialSyncMode"),"join");
+      assert.equal(await disk(receiver,made.path),await disk(origin,made.path));
+      assert.deepEqual([...await readFile(join(receiver.vault,"Onboarding.bin"))],[7,11,19]);
+      assert.equal(await receiver.ev(store+".resourceAt("+JSON.stringify(made.path)+")?.id"),made.id);
+      assert(await receiver.ev("[..."+store+".collections.values()].some(c=>c.title==='Onboarding collection'&&c.members.includes("+JSON.stringify(made.id)+"))"));
+      assert.equal(await origin.ev(expression("return (await (await "+controller+".remote()).head()).etag")),initialHead);
+      await receiver.ev("app.setting.close()");
+      // Same resource, different local vault names: both clients join the
+      // exact same logical room after completing first sync.
+      const room=controller+".collaborationFor("+JSON.stringify(made.path)+")";
+      for(const host of [origin,receiver]){
+        await host.ev(expression("const l=app.workspace.getLeaf(false);await l.openFile(app.vault.getFileByPath("+JSON.stringify(made.path)+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(l,{focus:false});"));
+        await wait(()=>host.ev(room+"?.adopted&&"+room+"?.confirmed"),"new device enters collaboration");
+      }
+      for(const host of [origin,receiver])await wait(()=>host.ev(room+"?.members.length===2"),"two initial-device room members");
+      const rich="document.querySelector('.workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content')";
+      await receiver.ev(expression("const ed=("+rich+").__lexicalEditor;ed.update(()=>{const n=ed.getEditorState()._nodeMap.get('root').getLastChild().getLastChild();n.spliceText(n.getTextContentSize(),0,' JOINED-PHONE',true);},{discrete:true})"));
+      await wait(async()=> (await disk(origin,made.path)).includes("JOINED-PHONE")&&(await disk(origin,made.path))===(await disk(receiver,made.path)),"new device live edit converges");
+      for(const host of [origin,receiver]){
+        await close(host,made.path);
+        await wait(()=>host.ev("!"+room),"new-device room closed");
+        await settings(host,{collaborationMode:"off"});
+      }
+      assertClean(await sync(receiver));assertClean(await sync(origin));
+      console.log("PASS first connection settings, empty address rejection, exact index and attachment transfer, initial head unchanged, new-device room");
+    }finally{
+      for(const host of [origin,receiver]){host.ws?.close();try{process.kill(-host.child.pid,"SIGTERM");}catch{}}
+    }
+  });
+  await step("Theme compatibility preserves native palette and editor geometry on desktop and phone",async()=>{
+    const fixtures=[{name:"Default",css:""},{name:"Geometry stress fixture",css:
+      "body.theme-dark{--background-primary:#203040;--background-primary-alt:#263648;--background-secondary:#182838;--text-normal:#e5edf5;--font-text-size:19px;--line-height-normal:1.7;--background-modifier-border:#657585;--table-border-color:#657585;--file-line-width:620px;}"+
+      "body.theme-light{--background-primary:#f3e8da;--background-secondary:#e8dccd;--text-normal:#352b24;--font-text-size:19px;--line-height-normal:1.7;--background-modifier-border:#ad9785;--table-border-color:#ad9785;}"+
+      "body .markdown-rendered{max-width:46ch;padding:18px;min-width:260px;}body .view-header button{min-height:56px;margin:5px;transform:translateY(2px);}body .markdown-rendered table{width:max-content;min-width:600px;}body .markdown-rendered button{min-height:48px;margin:5px;}"}];
+    if(process.env.CW_THEME_DIR)for(const name of ["Minimal","AnuPpuccin"]){
+      const dir=join(process.env.CW_THEME_DIR,name),manifest=JSON.parse(await readFile(join(dir,"manifest.json"),"utf8"));
+      fixtures.push({name:manifest.name+" "+manifest.version,css:await readFile(join(dir,"theme.css"),"utf8"),manifest});
+    }
+    for(const [host,mobile] of [[a,false],[b,true]]){
+      await settings(host,{collaborationMode:"off"});
+      await host.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:'header'});"));
+      const note="Theme compatibility.md",source="# Theme heading\n\nTheme paragraph with **bold** and [link](https://example.com).\n\n- List entry\n\n| First | Second | Third | Fourth | Fifth |\n| --- | --- | --- | --- | --- |\n| A | B | C | D | E |\n\n```javascript\nconst longLine = 'abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz';\n```\n\nLast visible paragraph\n";
+      await host.ev(expression("await app.vault.create("+JSON.stringify(note)+","+JSON.stringify(source)+");const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+JSON.stringify(note)+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});"));
+      const root="document.querySelector('.workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content')";
+      await wait(()=>host.ev("("+root+")?.isContentEditable&&!!("+root+").querySelector('table[class*=_tableEditor_]')&&!!("+root+").querySelector('.compressed-code-block')"),"theme fixture rich body");
+      const initial=await host.ev("({theme:document.body.classList.contains('theme-dark')?'dark':'light',customCss:app.customCss?.theme})");
+      try{
+        for(const fixture of fixtures){
+          await host.ev(expression("document.getElementById('cw-theme-fixture')?.remove();const style=document.createElement('style');style.id='cw-theme-fixture';style.textContent="+JSON.stringify(fixture.css)+";document.head.append(style);"));
+          for(const mode of ["light","dark"]){
+            await host.ev("document.body.classList.toggle('theme-light',"+(mode==="light")+");document.body.classList.toggle('theme-dark',"+(mode==="dark")+");");
+            await sleep(250);
+            const metrics=await host.ev(`(()=>{const e=(${root}),p=e.closest('.compressed-note-page'),s=e.closest('.compressed-note-scroll'),t=document.querySelector('.workspace-leaf.mod-active .compressed-toolbar-slot:not([hidden]) .compressed-toolbar'),button=t?.querySelector('button'),table=e.querySelector('table[class*=_tableEditor_]'),cell=table.querySelector('td:not([data-tool-cell])'),nested=e.querySelector('[class*=_nestedEditor_]'),code=e.querySelector('.compressed-code-block'),h=e.querySelector('h1'),last=[...e.querySelectorAll('p')].find(p=>p.textContent.includes('Last visible paragraph'));const r=x=>x?.getBoundingClientRect(),c=x=>getComputedStyle(x);const probe=document.createElement('span');probe.style.cssText='position:absolute;visibility:hidden;color:var(--text-normal);background:var(--background-primary);font-size:var(--font-text-size);border:1px solid var(--table-border-color,var(--background-modifier-border))';e.append(probe);const expected={color:c(probe).color,bg:c(probe).backgroundColor,size:c(probe).fontSize,border:c(probe).borderTopColor};probe.remove();const palette=document.createElement('span');palette.style.cssText='position:absolute;visibility:hidden;background:var(--basePageBg);';e.append(palette);const pageColor=c(palette).backgroundColor;palette.remove();return {visible:e.isContentEditable&&r(e).width>0&&r(e).height>0,body:{w:r(e).width,scroll:e.scrollWidth,client:e.clientWidth,pad:c(e).padding,color:c(e).color,size:c(e).fontSize,display:c(e).display,max:c(e).maxWidth},page:{w:r(p).width,scroll:s.scrollWidth,client:s.clientWidth},expected,pageColor,heading:c(h).fontSize,table:{width:r(table).width,display:c(table).display,layout:c(table).tableLayout,border:cell?c(cell).borderTopColor:null},code:{width:r(code).width,bg:c(code).backgroundColor},toolbar:t&&{width:r(t).width,height:r(t).height,buttonHeight:r(button).height,buttonMin:c(button).minHeight,margin:c(button).margin,transform:c(button).transform,scroll:t.scrollWidth,client:t.clientWidth},last:!!last};})()`);
+            console.log("THEME",fixture.name,mode,mobile?"phone":"desktop",JSON.stringify(metrics));
+            assert.equal(metrics.table.border,metrics.expected.border,"table border uses theme token");
+            assert(metrics.visible&&metrics.last,"note visible under "+fixture.name);
+            assert.equal(metrics.body.color,metrics.expected.color,"native theme text color");
+            assert.equal(metrics.body.size,metrics.expected.size,"native theme font size");
+            assert.equal(metrics.pageColor,metrics.expected.bg,"nested editor and popover background follows native theme");
+            assert.equal(metrics.body.pad,"0px","theme must not add a second layer of editor padding");
+            assert(metrics.page.scroll<=metrics.page.client+3,"theme must not widen the document scrollport");
+            assert(metrics.table.width<=metrics.body.w+3,"editable table stays inside the note");
+            assert(metrics.code.width<=metrics.body.w+3,"code block stays inside the note");
+            assert(metrics.toolbar&&metrics.toolbar.width>0&&metrics.toolbar.height>0,"toolbar visible");
+            assert(metrics.toolbar.buttonHeight>=(mobile?40:16)&&metrics.toolbar.buttonHeight<=(mobile?52:40),"toolbar button geometry");
+            assert.equal(metrics.toolbar.margin,"0px");
+            assert.equal(metrics.toolbar.transform,"none");
+          }
+        }
+      }finally{
+        await host.ev("document.getElementById('cw-theme-fixture')?.remove();document.body.classList.toggle('theme-dark',"+(initial.theme==="dark")+");document.body.classList.toggle('theme-light',"+(initial.theme==="light")+");");
+      }
+      await close(host,note);
     }
   });
   console.log("PASS "+count+" real-host synchronization checks (desktop and emulated phone).");

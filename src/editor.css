@@ -90,6 +90,9 @@
 .compressed-editor-host .mdxeditor,
 .compressed-editor-host .mdxeditor-popup-container,
 .compressed-toolbar {
+  --basePageBg: var(--background-primary);
+  --font-body: var(--font-text);
+  --font-mono: var(--font-monospace);
   --baseBase: var(--background-primary);
   --baseBgSubtle: var(--background-primary-alt);
   --baseBg: var(--background-secondary);
@@ -994,4 +997,52 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 
 .is-mobile .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content[contenteditable=true] {
   -webkit-user-select:text; user-select:text; -webkit-touch-callout:default;
+}
+
+/* Theme typography and palette are inherited, but editor geometry belongs
+ * to the editor. Reading-view selectors must not resize the editing root,
+ * table widgets or controls in the native header. */
+body .compressed-editor-host .compressed-editor-surface .compressed-note-content {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  color: var(--text-normal);
+  caret-color: var(--text-normal);
+  background: transparent;
+}
+body .compressed-editor-host .compressed-note-content [data-lexical-decorator="true"]:has(table[class*="_tableEditor_"]) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+body .compressed-editor-host .compressed-note-content table[class*="_tableEditor_"] {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  margin-inline: 0;
+  table-layout: fixed;
+}
+body .compressed-editor-host .compressed-note-content table[class*="_tableEditor_"] :is(td, th):not([data-tool-cell="true"]):not([class*="_toolCell_"]) {
+  min-width: 0;
+  border-color: var(--table-border-color, var(--background-modifier-border));
+  overflow-wrap: anywhere;
+}
+body .compressed-toolbar-slot .compressed-toolbar button {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  min-height: var(--compressed-toolbar-button-size);
+  height: var(--compressed-toolbar-button-size);
+  max-height: var(--compressed-toolbar-button-size);
+  margin: 0;
+  transform: none;
+}
+.compressed-sync-settings .setting-item-control select {
+  max-width: 100%;
+  min-width: 0;
 }

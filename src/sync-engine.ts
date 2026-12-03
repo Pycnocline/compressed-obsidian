@@ -1,10 +1,10 @@
-import {entriesByPath,INDEX_KEY,defaultLimits,limitBytes,zipInputLimit,type CapacityLimits,MAX_ENTRIES,planMoves,reconcile,sameEntry,sha256,validKey,allowedConfig,validateEntries,readSnapshot,textBytes,decodeText,isVaultNote,legacyIdentity,type Change,type Entry,type Snapshot,type Stamp} from "./sync-model.ts";
+import {entriesByPath,INDEX_KEY,defaultLimits,limitBytes,zipInputLimit,type CapacityLimits,MAX_ENTRIES,planMoves,reconcile,sameEntry,sha256,validKey,allowedConfig,validateEntries,readSnapshot,textBytes,decodeText,isVaultNote,legacyIdentity,type Change,type Entry,type Snapshot,type Stamp,type InitialSyncMode} from "./sync-model.ts";
 import {emptyCheckpoint,SnapshotRepository,type Checkpoint,type Baseline} from "./sync-storage.ts";
 import {readIndex,emptyIndex} from "./workspace-model.ts";
 import {mergeWorkspaceIndex} from "./sync-index.ts";
 import {pluginKey} from "./sync-plugin-model.ts";
 import {mergeNoteText} from "./sync-text.ts";
-import {RemoteChanged,RemoteThrottle,WebDavRepository} from "./sync-remote.ts";
+import {RemoteChanged,RemoteThrottle,WebDavRepository,type RemoteState} from "./sync-remote.ts";
 export type Scope={config:boolean;plugins:boolean;profiles?:string[];profileData?:boolean};
 export type FileStamp={path:string;mtime:number;size:number;id?:string};
 export type Mutation={path:string;expected?:Entry;target?:Entry;data?:ArrayBuffer;indexBase?:ArrayBuffer;mergeIndex?:boolean;collaborate?:boolean;refreshOpen?:boolean};
@@ -21,7 +21,7 @@ export interface Source {
 export type Progress=(message:string,done?:number,total?:number)=>void;
 export type DeferredReason="collaboration"|"related-collaboration"|"rename"|"index"|"profile"|"open-or-changed";
 export type DeferredDetail={path:string;reason:DeferredReason;direction:"upload"|"download"|"conflict";related?:string;structural:boolean};
-export type SyncReport={pushed:number;pulled:number;conflicts:Change[];deferred:string[];deferredDetails?:DeferredDetail[];errors:string[];merged:number;followup:boolean};
+export type SyncReport={joining?:boolean;pushed:number;pulled:number;conflicts:Change[];deferred:string[];deferredDetails?:DeferredDetail[];errors:string[];merged:number;followup:boolean};
 const structuralChange=(c:Change)=>!!c.local!==!!c.remote||!!c.local&&!!c.remote&&!!c.local.id&&!!c.remote.id&&c.local.id!==c.remote.id;
 const defer=(report:SyncReport,c:Change,reason:DeferredReason,related?:string)=>{
   if(report.deferred.includes(c.path))return;
@@ -261,14 +261,130 @@ export class SyncEngine {
     const hash=await sha256(item.bytes);await this.storage.put(hash,item.bytes);
     await this.protectSync([{path,hash,size:item.size}]);
   });}
-  async sync(remote:WebDavRepository,scope:Scope,resolution?:Resolution,force=false,incremental=false,mergeNotes=true,collaborative:(key:string)=>boolean=()=>false,paused:(key:string)=>boolean=()=>false):Promise<SyncReport>{return this.run(async()=>{
-    const local=await this.capture({...scope,plugins:false},force,incremental),state=this.state!;
+  initialPending(url:string,mode:InitialSyncMode){
+    const baseline=this.state?.baselines.find(b=>b.url===url);
+    return !!baseline?.joining||mode!=="merge"&&!baseline;
+  }
+  /** A first-time receiver never publishes a partially downloaded vault.
+   * The durable joining checkpoint is distinct from a common ancestor.
+   * Reuse verified imported files on retry, without trusting local edits. */
+  private async receiveInitial(remote:WebDavRepository,scope:Scope,head:RemoteState,local:Entry[],baseline:Baseline|undefined,paused:(key:string)=>boolean):Promise<SyncReport>{
+    if(!head.etag)throw Error("No existing remote repository. Check its address or choose Create new repository on the original device.");
+    if(baseline&&baseline.salt!==head.salt)throw Error("Remote repository changed during initial download");
+    const incoming=entriesByPath(head.entries.filter(e=>included(e.path,scope)));
+    const previous=entriesByPath(baseline?.entries??[]),current=entriesByPath(local);
+    const report:SyncReport={joining:true,pushed:0,pulled:0,conflicts:[],deferred:[],errors:[],merged:0,followup:false};
+    // The receiving vault may be empty or already hold identical copies.
+    // Never publish or replace unrelated local notes/attachments. Explicit
+    // merge is the alternative, not an implicit fallback.
+    for(const entry of local){
+      if(!entry.path.startsWith("vault/")||entry.path===INDEX_KEY)continue;
+      if(sameEntry(entry,incoming.get(entry.path))||sameEntry(entry,previous.get(entry.path)))continue;
+      throw Error("Initial download stopped: local file differs or is not in the remote repository: "+entry.path+". Use a new empty local vault, or explicitly choose Merge local and remote.");
+    }
+    if(current.has(INDEX_KEY)&&!incoming.has(INDEX_KEY)){
+      const index=readIndex(decodeText(await this.storage.get(current.get(INDEX_KEY)!)));
+      if(index.resources.length||index.collections.length||index.scopes.length)throw Error("The local workspace has metadata not present remotely. Use an empty local vault or explicit merge.");
+    }
+    const affected=new Set([...incoming.values()].filter(e=>!sameEntry(e,current.get(e.path))).map(e=>e.path));
+    const gone=[...previous.values()].filter(e=>included(e.path,scope)&&!incoming.has(e.path));
+    const removed=gone.filter(e=>current.has(e.path)&&sameEntry(e,current.get(e.path)));
+    if(gone.some(e=>current.has(e.path)&&!sameEntry(e,current.get(e.path))))throw Error("A previously received file was changed locally; initial download stopped to preserve it.");
+    if(gone.some(e=>e.path===INDEX_KEY))throw Error("Remote workspace index disappeared during initial download");
+    const removedPaths=new Set(removed.map(e=>e.path));
+    const safety=local.filter(e=>affected.has(e.path)||removedPaths.has(e.path));
+    const resulting=new Map(current);
+    for(const entry of removed)resulting.delete(entry.path);
+    for(const entry of incoming.values())resulting.set(entry.path,entry);
+    // Existing copied notes may have provisional identity metadata; verify
+    // against the authoritative incoming identity and resulting namespace.
+    validateEntries([...resulting.values()]);
+    const cache=new Map(this.state!.cache);
+    const acknowledge=(entry:Entry)=>{
+      previous.set(entry.path,entry);
+      const stamp=cache.get(entry.path);
+      cache.set(entry.path,{mtime:stamp&&stamp.hash===entry.hash&&stamp.size===entry.size?stamp.mtime:-1,size:entry.size,hash:entry.hash,...(entry.id?{id:entry.id}:{})});
+    };
+    const persist=async(joining:boolean)=>{
+      const b:Baseline={url:remote.url,salt:head.salt,entries:validateEntries([...previous.values()]),...(joining?{joining:true as const}:{})};
+      const others=this.state!.baselines.filter(x=>x.url!==remote.url);
+      if(others.length>=16)throw Error("Too many remote repositories configured");
+      this.state={...this.state!,cache:[...cache],baselines:[...others,b],...(joining?{}:{lastSync:Date.now()})};
+      await this.save();
+    };
+    // Validate the workspace index before downloading anything else.
+    const index=incoming.get(INDEX_KEY);
+    if(index){const bytes=await remote.getBlob(index,head.salt);readIndex(decodeText(bytes));await this.storage.put(index.hash,bytes);}
+    if(safety.length)await this.protectSync(safety);
+    for(const entry of gone)if(!current.has(entry.path)){previous.delete(entry.path);cache.delete(entry.path);}
+    await persist(true);
+    const blockedIds=new Set<string>();
+    for(const entry of removed){
+      this.check();
+      if(paused(entry.path)){if(entry.id)blockedIds.add(entry.id);defer(report,{path:entry.path,local:current.get(entry.path),action:"pull"},"collaboration");continue;}
+      try{
+        if(await this.source.apply({path:entry.path,expected:current.get(entry.path)})){previous.delete(entry.path);cache.delete(entry.path);this.mark(entry.path);report.pulled++;}
+        else {if(entry.id)blockedIds.add(entry.id);defer(report,{path:entry.path,local:current.get(entry.path),action:"pull"},"open-or-changed");}
+      }catch(e){if(entry.id)blockedIds.add(entry.id);if(e instanceof RemoteThrottle)throw e;report.errors.push(entry.path+": "+String(e));}
+    }
+    const total=incoming.size+removed.length;let done=removed.length;
+    for(const entry of [...incoming.values()].sort((a,b)=>applyOrder(a.path)-applyOrder(b.path))){
+      this.check();const old=current.get(entry.path);
+      if(sameEntry(old,entry)){acknowledge(entry);done++;continue;}
+      const change:Change={path:entry.path,local:old,remote:entry,action:"pull"};
+      if(entry.id&&blockedIds.has(entry.id)){defer(report,change,"rename");done++;continue;}
+      if(paused(entry.path)){defer(report,change,"collaboration");done++;continue;}
+      if(entry.path===INDEX_KEY&&(report.deferred.length||report.errors.length)){defer(report,change,"index",report.deferred[0]);done++;continue;}
+      const profile=pluginKey(entry.path);
+      if(profile?.kind==="metadata"&&(report.deferred.includes("profiles/"+profile.id+"/settings.json")||report.errors.some(e=>e.startsWith("profiles/"+profile.id+"/settings.json:")))){defer(report,change,"profile","profiles/"+profile.id+"/settings.json");done++;continue;}
+      try{
+        const data=await remote.getBlob(entry,head.salt);await this.storage.put(entry.hash,data);this.check();
+        // The selected remote organization replaces the receiver's index,
+        // but only if the current local version still matches the scan.
+        if(await this.source.apply({path:entry.path,expected:old,target:entry,data,refreshOpen:true})){
+          acknowledge(entry);this.mark(entry.path);report.pulled++;
+        }else defer(report,change,"open-or-changed");
+      }catch(e){if(e instanceof RemoteThrottle)throw e;report.errors.push(entry.path+": "+String(e));}
+      this.progress("Downloading existing repository",++done,total);
+      if(done%16===0)await persist(true);
+    }
+    await persist(true);
+    if(!report.deferred.length&&!report.errors.length){
+      // Do not acknowledge a remote revision that changed while downloading.
+      // The next pass uses the imported baseline and safely receives its delta.
+      const received=await this.capture({...scope,plugins:false},true,false),receivedByPath=entriesByPath(received);
+      for(const entry of received){
+        if(entry.path.startsWith("vault/")&&entry.path!==INDEX_KEY&&!sameEntry(entry,incoming.get(entry.path)))throw Error("Local files changed during initial download. Finish the download without editing, or explicitly choose merge.");
+      }
+      for(const entry of incoming.values()){
+        if(!sameEntry(entry,receivedByPath.get(entry.path))){
+          defer(report,{path:entry.path,local:receivedByPath.get(entry.path),remote:entry,action:"pull"},"open-or-changed");
+        }
+      }
+      if(report.deferred.length)return report;
+      // capture may refresh stamps; preserve authoritative remote identity.
+      for(const [path,stamp] of this.state!.cache)cache.set(path,stamp);
+      for(const entry of incoming.values())acknowledge(entry);
+      const latest=await remote.head();
+      if(latest.salt!==head.salt||!latest.etag)throw Error("Remote repository disappeared during initial download");
+      if(latest.etag!==head.etag){report.followup=true;return report;}
+      await persist(false);report.joining=false;
+    }
+    return report;
+  }
+  async sync(remote:WebDavRepository,scope:Scope,resolution?:Resolution,force=false,incremental=false,mergeNotes=true,collaborative:(key:string)=>boolean=()=>false,paused:(key:string)=>boolean=()=>false,initialMode:InitialSyncMode="merge"):Promise<SyncReport>{return this.run(async()=>{
+    const local=await this.capture({...scope,plugins:false},force||initialMode==="join"&&this.initialPending(remote.url,initialMode),incremental),state=this.state!;
     const localIndex=local.find(e=>e.path===INDEX_KEY);
     if(localIndex)readIndex(new TextDecoder("utf-8",{fatal:true}).decode(await this.storage.get(localIndex)));
     await remote.check();this.check();
     const head=await remote.head();this.assertSizes(head.entries.filter(e=>included(e.path,scope)));const baseline=state.baselines.find(b=>b.url===remote.url);
     if(baseline&&(!head.etag||baseline.salt!==head.salt))throw Error("Known remote repository is missing or replaced; refusing to recreate it. Use a new collection URL or restore the remote repository.");
     if(!baseline&&state.baselines.length>=16)throw Error("Too many remote repositories configured");
+    if(initialMode==="create"&&(!baseline||baseline.joining)&&head.etag)throw Error("Remote repository already exists. Choose Join existing repository or Merge local and remote.");
+    if(initialMode==="join"&&(!baseline||baseline.joining)){
+      if(resolution)throw Error("Complete the initial download before resolving ordinary sync conflicts");
+      return this.receiveInitial(remote,scope,head,local,baseline,paused);
+    }
     const base=entriesByPath(baseline?.entries??[]),l=entriesByPath(local),target=entriesByPath(head.entries);
     const allActions=reconcile(local,head.entries,baseline?.entries??[],path=>included(path,scope));
     const report:SyncReport={pushed:0,pulled:0,conflicts:[],deferred:[],errors:[],merged:0,followup:false};
@@ -438,7 +554,7 @@ export class SyncEngine {
       const others=this.state!.baselines.filter(x=>x.url!==remote.url);
       if(others.length>=16)throw Error("Too many remote repositories configured");
       const previous=this.state!.baselines.find(x=>x.url===remote.url),previousCache=new Map(this.state!.cache);
-      if(!previous||previous.salt!==b.salt||!sameEntries(previous.entries,b.entries)||cache.size!==previousCache.size||[...cache].some(([k,v])=>!sameStamp(previousCache.get(k),v))){
+      if(!previous||previous.joining||previous.salt!==b.salt||!sameEntries(previous.entries,b.entries)||cache.size!==previousCache.size||[...cache].some(([k,v])=>!sameStamp(previousCache.get(k),v))){
         this.state={...this.state!,cache:[...cache],baselines:[...others,b]};await this.save();
       }
     };

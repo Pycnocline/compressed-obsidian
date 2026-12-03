@@ -100,6 +100,14 @@ class DriveFixture{
 }
 const phrase="fixture only cloud encryption passphrase",secret="fixture-token";
 for(const kind of ["onedrive","gdrive"] as const){
+  test(kind+" joining only discovers an existing cloud pointer",async()=>{
+    const fixture=new DriveFixture(kind);
+    await assert.rejects(initializeCloud(kind,fixture.url,fixture.request,secret,undefined,true),/No existing cloud repository pointer/);
+    assert.equal(fixture.items.size,0,"new device must not initialize an empty remote folder");
+    const anchor=await initializeCloud(kind,fixture.url,fixture.request,secret);
+    assert.equal(await initializeCloud(kind,fixture.url,fixture.request,secret,undefined,true),anchor);
+    assert.equal(fixture.items.size,1);
+  });
   test(kind+" dedicated API encrypted multipart sync, CAS, immutable history, GC and backup",async()=>{
     const fixture=new DriveFixture(kind),anchor=await initializeCloud(kind,fixture.url,fixture.request,secret);
     assert.equal(await initializeCloud(kind,fixture.url,fixture.request,secret),anchor);
