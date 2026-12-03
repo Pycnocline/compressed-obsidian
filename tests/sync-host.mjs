@@ -78,7 +78,7 @@ const disk=(host,path)=>readFile(join(host.vault,path),"utf8");
 const close=(host,path)=>host.ev("app.workspace.iterateAllLeaves(l=>{if(l.getViewState()?.state?.file==="+JSON.stringify(path)+")l.detach()})");
 const assertClean=r=>{assert.deepEqual(r.conflicts,[],JSON.stringify(r));assert.deepEqual(r.deferred,[],JSON.stringify(r));};
 try{
-  server=createSyncServer({root:join(root,"remote"),enableGc:true,turn:process.env.TURN_TEST_URL?{urls:[process.env.TURN_TEST_URL],secret:process.env.TURN_TEST_SECRET}:undefined,accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared","peer-fixture","replicated-fixture","onboard-fixture","onboard-empty"],gc:true},{username:"phone",password:"phone-fixture",vaults:["shared","peer-fixture","replicated-fixture","onboard-fixture","onboard-empty"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
+  server=createSyncServer({root:join(root,"remote"),enableGc:true,turn:process.env.TURN_TEST_URL?{urls:[process.env.TURN_TEST_URL],secret:process.env.TURN_TEST_SECRET}:undefined,accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared","peer-fixture","replicated-fixture","onboard-fixture","onboard-empty","agent-fixture"],gc:true},{username:"phone",password:"phone-fixture",vaults:["shared","peer-fixture","replicated-fixture","onboard-fixture","onboard-empty","agent-fixture"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   const url="http://127.0.0.1:"+server.address().port+"/vault/shared/",phrase="synthetic shared sync passphrase";
   const a=await launch("desktop",false),b=await launch("phone",true);
@@ -1429,6 +1429,10 @@ try{
     }
   });
   await step("Agent collaboration right sidebar applies reviewed changes into the active CRDT room",async()=>{
+    // Previous tests intentionally diverge their physical fixtures. Use independent
+    // vaults and a repository namespace for the agent collaboration integration.
+    const a=await launch("agent-desktop",false,false),b=await launch("agent-phone",true,false);
+    const url="http://127.0.0.1:"+server.address().port+"/vault/agent-fixture/";
     const token="fixture-agent-secret-"+ "x".repeat(32),namespace="agent-fixture";
     const {server:runner,close:closeRunner}=createAgentServer({token,root:join(root,"agent-runner"),profiles:{fixture:{name:"Fixture ACP",command:process.execPath,args:[resolve("tests/acp-fixture.mjs")]}}});
     await new Promise(r=>runner.listen(0,"127.0.0.1",r));
@@ -1447,7 +1451,9 @@ try{
     const review=async(host,label)=>{await host.ev(expression("const c="+q(".cw-agent-change")+";c.open=true;document.activeElement?.blur()"));await click(host,label,".cw-agent-change ");};
     try{
       for(const h of [a,b]){
-        await settings(h,{url,syncBackend:"selfhost",collaborationMode:"off",autoSync:false,liveSync:false,initialSyncMode:"merge"});
+        const username=h===a?"desktop":"phone";
+        await settings(h,{url,username,allowHttp:true,syncBackend:"selfhost",collaborationMode:"off",autoSync:false,liveSync:false,initialSyncMode:"merge"});
+        await h.ev(controller+".setCredentials("+JSON.stringify(username+"-fixture")+","+JSON.stringify(phrase)+")");
         await h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,agent:{location:'remote',endpoint:"+JSON.stringify(endpoint)+",namespace:"+JSON.stringify(namespace)+"}});app.secretStorage.setSecret("+JSON.stringify(key)+","+JSON.stringify(token)+")"));
       }
       await a.ev(expression("await app.vault.create("+JSON.stringify(note)+","+JSON.stringify(base)+");await "+store+".flush()"));
