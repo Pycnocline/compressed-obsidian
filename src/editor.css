@@ -1083,7 +1083,7 @@ body .compressed-toolbar-slot .compressed-toolbar button {
 
 /* Native agent sidedock: use Obsidian button/dropdown/search components,
  * native colors/typography and flat content groups instead of custom cards. */
-.cw-agent-host{display:flex!important;flex-direction:column;min-width:0;min-height:0;overflow:hidden!important;padding:var(--cw-agent-header-inset,0px) 0 0!important;background:transparent}
+.cw-agent-host{display:flex!important;flex-direction:column;min-width:0;min-height:0;overflow:hidden!important;padding:var(--cw-agent-header-inset,0px) 0 var(--cw-agent-status-inset,0px)!important;background:transparent}
 .cw-agent-root{display:flex;flex-direction:column;flex:1 1 0;min-height:0;min-width:0;overflow:hidden;font:var(--font-ui-small)/1.45 var(--font-interface);color:var(--text-normal)}
 .cw-agent-connection,.cw-agent-sessionbar,.cw-agent-context,.cw-agent-reviews,.cw-agent-footer{flex:none;min-width:0;padding:6px 10px;border-bottom:1px solid var(--background-modifier-border)}
 .cw-agent-root [hidden]{display:none!important}

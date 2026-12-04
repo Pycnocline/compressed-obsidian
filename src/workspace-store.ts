@@ -429,7 +429,9 @@ export class WorkspaceStore extends Component {
   view(scope:string):ViewConfig{return this.collection(scope)?.view||this.scopes.get(scope)?.view||defaultView();}
   setView(scope:string,patch:Partial<ViewConfig>){
     this.requireWritable();
-    const view={...this.view(scope),...patch};
+    const previous=this.view(scope);
+    if(Object.entries(patch).every(([key,value])=>Object.is(previous[key as keyof ViewConfig],value)))return;
+    const view={...previous,...patch};
     const c=this.collection(scope);
     if(c){this.updateCollection(c.id,{view});return;}
     const item:ScopeRecord={id:scope,view,updated:this.tick()};

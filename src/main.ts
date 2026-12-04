@@ -1,4 +1,5 @@
 import {AgentWorkspace} from "./agent-workspace";
+import {NoteCountBridge} from "./note-count-bridge";
 import {AgentVault} from "./agent-vault";
 import {Dashboard} from "./dashboard";
 import {NoteCreation} from "./note-creation";
@@ -31,6 +32,8 @@ export default class CompressedObsidian extends Plugin {
   private dashboard?:Dashboard;
   private noteCreation?:NoteCreation;
   private agentWorkspace?:AgentWorkspace;
+  private agentRibbon?:HTMLElement;
+  private noteCount?:NoteCountBridge;
 
   async onload(): Promise<void> {
     // The host can load plugin CSS after onload has started. Guard title
@@ -49,15 +52,19 @@ export default class CompressedObsidian extends Plugin {
     this.dashboard=this.addChild(new Dashboard(this.app,this.workspaceController,noteCreation,()=>this.editorSettings,patch=>this.updateSettings({...this.editorSettings,...patch})));
 
     const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
-    this.agentWorkspace=this.addChild(new AgentWorkspace(this,this.app,()=>this.editorSettings.agent,new AgentVault(this.app,path=>syncController.agentEditAccess(path),(view,previous,next)=>[...this.editors].find(e=>e.owner===view)?.applyAgentEdit(previous,next)??false),()=>this.editorSettings.sync.url));
+    this.agentWorkspace=this.addChild(new AgentWorkspace(this,this.app,()=>this.editorSettings.agent,new AgentVault(this.app,path=>syncController.agentEditAccess(path),(view,previous,next)=>[...this.editors].find(e=>e.owner===view)?.applyAgentEdit(previous,next)??false),()=>this.editorSettings.sync.url,this.editorSettings.agentEnabled));
     const openAgent=()=>this.agentWorkspace?.open().catch(e=>{new Notice(String(e),8000);});
-    this.addCommand({id:"open-agent-workspace",name:tr("Open agent collaboration (Claude Code / Codex)","打开智能体协作（Claude Code / Codex）"),callback:()=>{void openAgent();}});
-    this.addRibbonIcon("bot",tr("Agent collaboration (Claude Code / Codex)","智能体协作（Claude Code / Codex）"),()=>{void openAgent();});
+    this.addCommand({id:"open-agent-workspace",name:tr("Open agent collaboration (Claude Code / Codex)","打开智能体协作（Claude Code / Codex）"),checkCallback:checking=>{
+      if(!this.editorSettings.agentEnabled)return false;
+      if(!checking)void openAgent();return true;
+    }});
+    this.updateAgentRibbon();
+    this.noteCount=this.addChild(new NoteCountBridge(this.app,()=>[...this.editors].find(editor=>editor.owner===this.app.workspace.getActiveViewOfType(MarkdownView)&&editor.richActive)));
     this.collaborationIndicator=new CollaborationIndicator(this.app,this.addStatusBarItem(),()=>this.editorSettings,syncController);
     this.register(()=>this.collaborationIndicator?.dispose());
     this.app.workspace.onLayoutReady(()=>this.collaborationIndicator?.refresh());
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
-    this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false,path=>this.syncController?.collaborationFor(path),()=>this.syncController?.scheduleAutoCollaboration()));
+    this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false,path=>this.syncController?.collaborationFor(path),()=>{this.syncController?.scheduleAutoCollaboration();this.noteCount?.schedule();}));
     const settingsTab = new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings), (container,section) => {
       const view = new SyncSettingsView(this.app, syncController, () => this.editorSettings, settings => this.updateSettings(settings), container,section,()=>settingsTab.openSyncSettings(this.manifest.id,"issues"));
       view.mount();
@@ -167,8 +174,14 @@ export default class CompressedObsidian extends Plugin {
 
   private readonly refreshEditors = (): void => {
     for (const editor of this.editors) editor.schedule();
-    this.collaborationIndicator?.refresh();
+    this.collaborationIndicator?.refresh();this.noteCount?.schedule();
   };
+
+  private updateAgentRibbon(){
+    if(this.editorSettings.agentEnabled){
+      if(!this.agentRibbon)this.agentRibbon=this.addRibbonIcon("bot",tr("Agent collaboration (Claude Code / Codex)","智能体协作（Claude Code / Codex）"),()=>{void this.agentWorkspace?.open().catch(e=>new Notice(String(e),8000));});
+    }else{this.agentRibbon?.remove();this.agentRibbon=undefined;}
+  }
 
   private async openExport(file: TFile): Promise<void> {
     const { openResourceExport } = await import("./export-note");
@@ -183,7 +196,7 @@ export default class CompressedObsidian extends Plugin {
     this.documentViews?.setEnabled(settings.documentViewsEnabled);
     this.linkService?.setHideLinkExtension(settings.hideLinkExtension);
     this.syncController?.configure(settings.sync);
-    this.agentWorkspace?.settingsChanged();
+    this.agentWorkspace?.setEnabled(settings.agentEnabled);this.agentWorkspace?.settingsChanged();this.updateAgentRibbon();
     this.refreshEditors();
     const write = this.settingsWrite.then(async () => {
       await this.saveData(settings);
@@ -201,7 +214,7 @@ export default class CompressedObsidian extends Plugin {
         this.documentViews?.setEnabled(this.savedSettings.documentViewsEnabled);
         this.linkService?.setHideLinkExtension(this.savedSettings.hideLinkExtension);
         this.syncController?.configure(this.savedSettings.sync);
-        this.agentWorkspace?.settingsChanged();
+        this.agentWorkspace?.setEnabled(this.savedSettings.agentEnabled);this.agentWorkspace?.settingsChanged();this.updateAgentRibbon();
         this.refreshEditors();
       }
       throw error;

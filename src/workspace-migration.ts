@@ -14,7 +14,7 @@ type Move={oldPath:string;newPath:string;id:string;title:string;hash?:string;dup
 type Write={oldPath:string;newPath:string;beforeHash:string;afterHash:string;before:string;text:string};
 type JournalEntry={oldPath:string;newPath:string;beforeHash:string;afterHash:string;duplicateOf?:string;backup:string};
 interface Journal {version:1;id:string;stage:"backup"|"moving"|"complete"|"restored";entries:JournalEntry[];indexBefore:string;indexAfter?:string}
-export interface MigrationPlan {id:string;original:Resource[];folders:string[];moves:Move[];writes:Write[];retained:string[];unresolved:string[];duplicates:number}
+export interface MigrationPlan {id:string;original:Resource[];folders:string[];moves:Move[];writes:Write[];retained:string[];unresolved:string[];duplicates:number;canvasWarnings:string[]}
 const hashText=(text:string)=>contentHash(encode.encode(text).buffer);
 const filePath=(path:string)=>path.includes("/")?path.slice(0,path.lastIndexOf("/")):"";
 const decoded=(s:string)=>{try{return decodeURIComponent(s);}catch{return s;}};
@@ -28,6 +28,34 @@ function relativeLink(from:string,to:string){
 }
 export interface LinkTarget {path:string;title:string;extension:string}
 type Resolver=(target:string)=>LinkTarget|undefined;
+type CanvasNode={type:string;file?:string;text?:string;background?:string;[key:string]:unknown};
+type CanvasDocument={nodes:CanvasNode[];edges?:unknown[];[key:string]:unknown};
+function readMigrationCanvas(source:string):CanvasDocument{
+  const value=JSON.parse(source);
+  if(!value||typeof value!=="object"||Array.isArray(value)||!Array.isArray(value.nodes)||value.edges!==undefined&&!Array.isArray(value.edges))throw Error("Invalid canvas structure");
+  for(const node of value.nodes){
+    if(!node||typeof node!=="object"||!["text","file","link","group"].includes(node.type))throw Error("Unsupported canvas node");
+    if(node.type==="file"&&typeof node.file!=="string"||node.type==="text"&&typeof node.text!=="string"||node.background!==undefined&&typeof node.background!=="string")throw Error("Invalid canvas node");
+  }
+  return value;
+}
+function rewriteMigrationCanvas(source:string,oldPath:string,newPath:string,resolve:Resolver,relocations:Map<string,string>,unresolved:Set<string>){
+  const canvas=readMigrationCanvas(source);let changed=false;
+  for(const node of canvas.nodes){
+    // Canvas file nodes and group background images are vault-relative paths.
+    for(const field of ["file","background"] as const){
+      const raw=node[field];if(typeof raw!=="string"||!raw||external.test(raw))continue;
+      const dest=relocations.get(raw)||relocations.get(decoded(raw))||(resolve(decoded(raw))?relocations.get(resolve(decoded(raw))!.path):undefined);
+      if(dest&&dest!==raw){node[field]=dest;changed=true;}
+    }
+    if(node.type==="text"&&typeof node.text==="string"){
+      const text=rewriteMigrationMarkdown(node.text,oldPath,newPath,resolve,relocations,unresolved);
+      if(text!==node.text){node.text=text;changed=true;}
+    }
+  }
+  return changed?JSON.stringify(canvas,null,2)+"\n":source;
+}
+
 /** Rewrite only parsed Markdown links, not code spans/fences or arbitrary
  * prose. Resolve every link against the pre-migration vault. */
 export function rewriteMigrationMarkdown(source:string,oldPath:string,newPath:string,resolve:Resolver,relocations:Map<string,string>,unresolved:Set<string>,note?:{id:string;title:string}):string{
@@ -107,7 +135,7 @@ export async function prepareMigration(store:WorkspaceStore,physical:boolean,pro
   const app=store.app,files=app.vault.getFiles().filter(f=>!isMetadata(f.path));
   const original=files.filter(f=>!f.path.startsWith(WORKSPACE_ROOT+"/")).map(f=>store.resourceFor(f));
   const folders=[...new Set([...store.physicalFolders().filter(p=>!p.startsWith(".")),...original.flatMap(r=>{const parts=filePath(r.path).split("/").filter(Boolean);return parts.map((_,i)=>parts.slice(0,i+1).join("/"));})])].sort((a,b)=>a.split("/").length-b.split("/").length||a.localeCompare(b));
-  const plan:MigrationPlan={id:newId(),original,folders,moves:[],writes:[],retained:[],unresolved:[],duplicates:0};
+  const plan:MigrationPlan={id:newId(),original,folders,moves:[],writes:[],retained:[],unresolved:[],duplicates:0,canvasWarnings:[]};
   if(!physical)return plan;
   const relocations=new Map<string,string>(),reserved=new Set(files.map(f=>f.path)),byHash=new Map<string,string>();
   // Third-party structured/text formats can contain paths with unknown
@@ -135,6 +163,37 @@ export async function prepareMigration(store:WorkspaceStore,physical:boolean,pro
       }
     }
   }
+  const canvasSources=new Map<string,string>(),retainedCanvases=new Set<string>();
+  const retainCanvas=(path:string,source:string|undefined,error:unknown)=>{
+    if(retainedCanvases.has(path))return;
+    retainedCanvases.add(path);protectedPaths.add(path);
+    plan.canvasWarnings.push(path+": "+(error instanceof Error?error.message:String(error)));
+    // Unknown or damaged Canvas data is never rewritten. Conservatively
+    // retain files it may refer to, including extensionless wiki-link names.
+    // An unreadable Canvas cannot be inspected at all: preserve all paths.
+    if(source===undefined){for(const r of original)protectedPaths.add(r.path);return;}
+    let decodedSource=source;
+    try{decodedSource=JSON.stringify(JSON.parse(source));}catch{}
+    const haystack=(source+"\n"+decodedSource+"\n"+decoded(source)).toLocaleLowerCase();
+    for(const r of original){
+      const path=r.path.toLocaleLowerCase(),name=basename(path),stem=name.replace(/\.md$/i,"");
+      if(haystack.includes(path)||haystack.includes(name)||stem!==name&&haystack.includes(stem)||haystack.includes(JSON.stringify(path).slice(1,-1)))protectedPaths.add(r.path);
+    }
+  };
+  for(const file of files.filter(f=>f.extension==="canvas")){
+    let source:string|undefined;
+    try{
+      source=await app.vault.read(file);readMigrationCanvas(source);
+      if(await hashText(source)!==await contentHash(await app.vault.readBinary(file)))throw Error("Unsupported text encoding");
+      canvasSources.set(file.path,source);
+    }catch(error){retainCanvas(file.path,source,error);}
+  }
+  // Rebuild the plan if a valid-looking Canvas cannot be rewritten safely.
+  // Each retry protects at least one new Canvas and all its known references.
+  // No files have been modified at this stage.
+  while(true){
+  plan.moves=[];plan.writes=[];plan.retained=[];plan.duplicates=0;
+  relocations.clear();reserved.clear();for(const f of files)reserved.add(f.path);byHash.clear();
   // Reuse managed binary files only after checking their actual contents.
   for(const file of files.filter(f=>f.path.startsWith(ASSET_ROOT+"/")&&safeBinary.test(f.extension))){
     const hash=await contentHash(await app.vault.readBinary(file));byHash.set(hash+":"+file.extension.toLowerCase(),file.path);
@@ -155,11 +214,13 @@ export async function prepareMigration(store:WorkspaceStore,physical:boolean,pro
     plan.moves.push({oldPath:file.path,newPath,id:r.id,title:r.title||file.basename,hash:file.extension==="md"||file.extension==="canvas"?undefined:hash,duplicateOf,beforeHash:hash});
   }
   const moved=new Map(plan.moves.map(m=>[m.oldPath,m])),unresolved=new Set<string>();
+  let retry=false;
   // References in all notes, including existing managed notes, must be
   // rewritten before retiring duplicates. Canvas file nodes are also covered.
   for(const [i,file] of files.filter(f=>f.extension==="md"||f.extension==="canvas"||f.extension==="link").entries()){
     progress(tr("Checking links ","正在检查链接 ")+(i+1));
-    const before=await app.vault.read(file),target=relocations.get(file.path)||file.path;
+    if(retainedCanvases.has(file.path))continue;
+    const before=file.extension==="canvas"?canvasSources.get(file.path)!:await app.vault.read(file),target=relocations.get(file.path)||file.path;
     const resolve:Resolver=raw=>{
       const dest=app.metadataCache.getFirstLinkpathDest(raw,file.path)||app.vault.getFileByPath(raw);
       return dest?{path:dest.path,title:store.titleFor(dest),extension:dest.extension}:undefined;
@@ -173,18 +234,14 @@ export async function prepareMigration(store:WorkspaceStore,physical:boolean,pro
         if(cover!==doc.cover||target.kind==="file"&&doc.target.kind==="file"&&target.path!==doc.target.path)after=serializeShortcut(target,cover);
       }catch{/* Retain invalid legacy files unchanged for the repair action. */}
     }else{
-      const canvas=JSON.parse(before) as {nodes?:{type?:string;file?:string;text?:string}[]};
-      if(!Array.isArray(canvas.nodes))throw Error("Invalid canvas: "+file.path);
-      let changed=false;
-      for(const node of canvas.nodes){
-        if(node.type==="file"&&node.file&&relocations.has(node.file)){node.file=relocations.get(node.file)!;changed=true;}
-        if(node.type==="text"&&typeof node.text==="string"){const text=rewriteMigrationMarkdown(node.text,file.path,target,resolve,relocations,unresolved);if(text!==node.text){node.text=text;changed=true;}}
-      }
-      if(changed)after=JSON.stringify(canvas,null,2)+"\n";
+      try{after=rewriteMigrationCanvas(before,file.path,target,resolve,relocations,unresolved);}
+      catch(error){retainCanvas(file.path,before,error);retry=true;break;}
     }
     if(after!==before){const beforeHash=await hashText(before);if(move&&beforeHash!==move.beforeHash)throw Error("Unsupported text encoding: "+file.path);plan.writes.push({oldPath:file.path,newPath:target,beforeHash,afterHash:await hashText(after),before,text:after});}
   }
+  if(retry)continue;
   plan.unresolved=[...unresolved];return plan;
+  }
 }
 async function adapterFolder(app:App,path:string){
   let current="";for(const part of path.split("/")){current=current?current+"/"+part:part;if(!await app.vault.adapter.exists(current))await app.vault.adapter.mkdir(current);}
@@ -315,6 +372,11 @@ export class MigrationPanel extends InlinePanel {
     this.contentEl.createEl("p",{text:tr("Resources: ","资源：")+plan.original.length+" · "+tr("Folders: ","目录：")+plan.folders.length});
     this.contentEl.createEl("p",{text:tr("Moves: ","迁移：")+plan.moves.length+" · "+tr("Duplicates: ","重复附件：")+plan.duplicates+" · "+tr("Link updates: ","引用更新：")+plan.writes.length});
     if(plan.retained.length)this.contentEl.createEl("p",{cls:"cw-warning",text:tr("Keep original paths for unsupported/link-bearing files: ","以下未支持或可能包含路径的文件保留原路径：")+plan.retained.slice(0,8).join(", ")+(plan.retained.length>8?" …":"")});
+    if(plan.canvasWarnings.length){
+      const details=this.contentEl.createEl("details",{cls:"cw-warning"});
+      details.createEl("summary",{text:tr("Canvas files retained without modification: ","以下 Canvas 文件保留原路径与内容：")+plan.canvasWarnings.length});
+      const items=details.createEl("ul");for(const warning of plan.canvasWarnings)items.createEl("li",{text:warning});
+    }
     if(plan.unresolved.length)this.contentEl.createEl("p",{cls:"cw-warning",text:tr("Existing unresolved references will remain unresolved: ","现有未解析引用会保留：")+plan.unresolved.slice(0,5).join(", ")});
     if(plan.moves.length){this.contentEl.createEl("p",{cls:"setting-item-description",text:tr("Markdown and Canvas references are rewritten. Third-party plugin settings, raw HTML and external paths are not guaranteed. A recovery copy is stored in the hidden local folder ","会改写 Markdown 和 Canvas 引用。第三方插件配置、原始 HTML 和外部路径不保证更新。恢复备份存储在本地隐藏目录 ")+RECOVERY+"/"+plan.id});}
     let confirmed=!plan.moves.length;

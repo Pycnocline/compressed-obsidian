@@ -11,6 +11,7 @@ export interface EditorSettings {
   enabled: boolean;
   sync:SyncConfig;
   agent:AgentSettings;
+  agentEnabled:boolean;
   workspaceEnabled: boolean;
   dashboardEnabled:boolean;
   dashboardCards:DashboardCard[];
@@ -39,6 +40,7 @@ export const defaults: EditorSettings = {
   enabled: true,
   sync:{...syncDefaults},
   agent:{...defaultAgentSettings},
+  agentEnabled:false,
   workspaceEnabled: true,
   dashboardEnabled:true,
   dashboardCards:readCards(defaultCards),
@@ -74,6 +76,7 @@ export function loadSettings(data: unknown): EditorSettings {
     const values = data as Record<string, unknown>;
     settings.sync=readSyncConfig(values.sync);
     settings.agent=readAgentSettings(values.agent);
+    if(typeof values.agentEnabled==="boolean")settings.agentEnabled=values.agentEnabled;
     if(values.officePreviewMode==="server"||values.officePreviewMode==="basic")settings.officePreviewMode=values.officePreviewMode;
     if(typeof values.officePreviewServer==="string"){try{settings.officePreviewServer=officeServerUrl(values.officePreviewServer);}catch{/* Invalid legacy setting is never used for uploads. */}}
     for (const key of options.map(([key]) => key)) {
@@ -248,7 +251,8 @@ export class EditorSettingsTab extends PluginSettingTab {
 
   private agentGroups():Group[]{
     return [{type:"group",heading:tr("Agent runner","智能体运行端"),items:[
-      {name:tr("Open agent collaboration","打开智能体协作"),desc:tr("Open the Claude Code / Codex panel in the right sidebar.","在右侧栏打开 Claude Code / Codex 智能体面板。"),render:setting=>setting.addButton(b=>b.setButtonText(tr("Open","打开")).onClick(async()=>{(this.app as App&{setting?:{close():void}}).setting?.close();await this.openAgent();}))},
+      {name:tr("Enable agent collaboration","启用智能体协作"),desc:tr("Disabled by default. Enabling opens the right sidebar; disabling closes it and stops the local runtime.","默认关闭。启用后打开右侧面板；关闭后收起面板并停止本机运行端。"),render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().agentEnabled).onChange(async agentEnabled=>{await this.persist({...this.readSettings(),agentEnabled});this.refreshSettings();}))},
+      {name:tr("Open agent collaboration","打开智能体协作"),desc:tr("Open the Claude Code / Codex panel in the right sidebar.","在右侧栏打开 Claude Code / Codex 智能体面板。"),render:setting=>setting.addButton(b=>b.setButtonText(tr("Open","打开")).setDisabled(!this.readSettings().agentEnabled).onClick(async()=>{(this.app as App&{setting?:{close():void}}).setting?.close();await this.openAgent();}))},
       {name:tr("Runner location","运行位置"),desc:tr("On-device agent runs in Obsidian on desktop and mobile with a model API. Desktop ACP runs the original CLI; remote ACP is optional.","本机智能体在电脑和手机 Obsidian 内运行，使用模型 API。桌面 ACP 运行原版 CLI；远程 ACP 为可选模式。"),render:setting=>setting.addDropdown(d=>d.addOption("native",tr("On-device agent","本机智能体（全平台）")).addOption("local",tr("Desktop CLI (ACP)","桌面 CLI（ACP）")).addOption("remote",tr("Remote runner","远程运行端")).setValue(this.readSettings().agent.location==="local"&&(Platform.isMobile||document.body.classList.contains("is-mobile"))?"native":this.readSettings().agent.location).onChange(value=>this.persist({...this.readSettings(),agent:{...this.readSettings().agent,location:value==="remote"?"remote":value==="native"?"native":"local"}})))},
       {name:tr("Model API provider","模型 API 类型"),desc:tr("For the on-device agent. API billing is separate from CLI subscriptions.","本机智能体使用。模型 API 计费与 CLI 订阅独立。"),render:setting=>setting.addDropdown(d=>d.addOption("openai","OpenAI / Compatible").addOption("anthropic","Anthropic Claude").setValue(nativeSettings(this.readSettings().agent.native).provider).onChange(async value=>{
         const provider=value==="anthropic"?"anthropic":"openai";

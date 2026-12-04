@@ -66,17 +66,20 @@ export class AgentTransport{
   private native?:NativeAgentRuntime;
   private nativeKey="";
   private nativeApiKey="";
+  private disposed=false;
   readonly local=new LocalAgentRunner();
   constructor(private readonly app:App,private readonly readNote:(ref:AgentNoteRef)=>Promise<AgentNote>,private readonly syncUrl:()=>string){}
   get connected(){return !!this.connection;}
   get inProcess(){return !!this.connection&&this.connection.url==="native";}
   disconnect(){this.connection=undefined;}
   resetNative(){this.native?.dispose();this.native=undefined;this.nativeApiKey="";this.nativeKey="";}
-  dispose(){this.disconnect();this.resetNative();this.local.dispose();}
+  dispose(){this.disposed=true;this.disconnect();this.resetNative();this.local.dispose();}
   async connect(config:AgentSettings){
+    if(this.disposed)throw Error("Agent transport disposed");
     this.disconnect();
     if(config.location==="native"||config.location==="local"&&!this.local.available){
       const native=nativeSettings(config.native),key=this.app.secretStorage?.getSecret(await nativeSecretId(native))||"";
+      if(this.disposed)throw Error("Agent transport disposed");
       if(!native.model||!key)throw Error(tr("Configure a model and API key in Agent collaboration settings.","请在智能体协作设置中配置模型和 API 密钥。"));
       const identity=JSON.stringify(native);
       if(!this.native||this.nativeKey!==identity||this.nativeApiKey!==key){
@@ -99,6 +102,7 @@ export class AgentTransport{
       if(typeof localIdentity!=="string"||!validAgentNamespace(localIdentity)){localIdentity=crypto.randomUUID();this.app.saveLocalStorage("cw-agent-vault-identity",localIdentity);}
       const namespace=validAgentNamespace(config.namespace)?config.namespace:await automaticAgentNamespace(this.syncUrl(),localIdentity);
       const token=this.app.secretStorage?.getSecret(await agentSecretId(url))||"";
+      if(this.disposed)throw Error("Agent transport disposed");
       if(!validAgentToken(token))throw Error(tr("Save the runner access token in settings.","请在设置中保存运行端访问令牌。"));
       this.connection={url,token,namespace};
     }

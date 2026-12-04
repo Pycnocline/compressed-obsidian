@@ -25,7 +25,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.AGENT_ONLY==="1"&&!name.startsWith("Agent collaboration")||process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.WORKSPACE_FIX_ONLY==="1"&&!name.startsWith("Workspace migration and IME")||process.env.AGENT_ONLY==="1"&&!name.startsWith("Agent collaboration")||process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true,vaultName="vault"){
   const vault=join(root,name,vaultName),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -1429,6 +1429,127 @@ try{
       await close(host,dir+"/Layout.docx");await update({officePreviewMode:"basic",officePreviewServer:""});
     }
   });
+  await step("Workspace migration and IME preserve Canvas files, composition and caret",async()=>{
+    for(const mobile of [false,true]){
+      const h=await launch(mobile?"ime-phone":"ime-desktop",mobile,false);
+      try{
+        await h.ev(expression("const s="+store+";await s.ready;const project=s.createCollection('IME project','folder');window.__imeScope='collection:'+project.id;await s.createNote('中文搜索',window.__imeScope,'Chinese note');await s.createNote('ABCD',window.__imeScope,'Latin note');await s.flush();await "+appPlugin+".workspaceController.open();app.workspace.getLeavesOfType('compressed-workspace')[0].view.navigateTo(window.__imeScope);"));
+        const search="document.querySelector('.cw-search input')";
+        await wait(()=>h.ev("!!"+search),"workspace search input");
+        await h.ev("(()=>{const s="+store+",original=s.setView.bind(s);window.__imeWrites=[];s.setView=(scope,patch)=>{if(Object.hasOwn(patch,'filter'))window.__imeWrites.push(patch.filter);return original(scope,patch)};window.__imeInput="+search+";window.__imeInput.focus()})()");
+        // CDP's composition path exercises Chromium native IME behavior
+        // rather than manually assigning a React controlled input value.
+        await h.send("Input.imeSetComposition",{text:"zhong",selectionStart:5,selectionEnd:5});
+        await sleep(200);
+        assert.equal(await h.ev(store+".view(window.__imeScope).filter"),"","interim pinyin must not filter");
+        await h.send("Input.imeSetComposition",{text:"zhongwen",selectionStart:8,selectionEnd:8});
+        await sleep(200);
+        assert.deepEqual(await h.ev("window.__imeWrites"),[]);
+        await h.send("Input.insertText",{text:"中文"});
+        await wait(()=>h.ev(store+".view(window.__imeScope).filter==='中文'"),"Chinese composition committed");
+        assert.deepEqual(await h.ev("window.__imeWrites"),["中文"],"commit once");
+        assert(await h.ev(search+"===window.__imeInput&&"+search+".value==='中文'"));
+        // The host can also emit an input immediately after compositionend.
+        await h.ev(search+".dispatchEvent(new InputEvent('input',{bubbles:true,data:'中文',isComposing:false}))");
+        assert.deepEqual(await h.ev("window.__imeWrites"),["中文"]);
+        await h.ev(search+".select()");
+        await h.send("Input.insertText",{text:"ABCD"});
+        await wait(()=>h.ev(store+".view(window.__imeScope).filter==='ABCD'"),"Latin search");
+        await h.ev(search+".setSelectionRange(2,2)");
+        await h.send("Input.insertText",{text:"X"});
+        await wait(()=>h.ev(store+".view(window.__imeScope).filter==='ABXCD'"),"middle insertion");
+        await sleep(800);
+        assert.deepEqual(await h.ev("["+search+".value,"+search+".selectionStart,"+search+".selectionEnd,"+search+"===window.__imeInput]"),["ABXCD",3,3,true]);
+        await h.ev(search+".setSelectionRange(1,3)");
+        await h.send("Input.insertText",{text:"Y"});
+        await wait(()=>h.ev(store+".view(window.__imeScope).filter==='AYCD'"),"middle replacement");
+        await sleep(500);
+        assert.equal(await h.ev(search+".selectionStart"),2);
+        await h.ev("document.querySelector('.cw-search button').click()");
+        await wait(()=>h.ev(store+".view(window.__imeScope).filter===''&&"+search+".value===''"),"clear search");
+        console.log("PASS native IME composition and middle caret",mobile?"phone":"desktop");
+        if(mobile)continue;
+        const empty="",legacy="{}",broken='{"nodes":[{"type":"file","file":"Legacy/Guarded.md"}',unknown=JSON.stringify({nodes:[{type:"custom",file:"Legacy/Guarded.md"}],edges:[]});
+        const graph=JSON.stringify({nodes:[{id:"f",type:"file",file:"Legacy/Move.md",x:0,y:0,width:120,height:100},{id:"g",type:"group",background:"Legacy/Background.png",x:0,y:0,width:400,height:200},{id:"t",type:"text",text:"[[Legacy/Move]]",x:0,y:0,width:100,height:100}],edges:[],extra:"preserved"});
+        const fixtures={"Empty.canvas":empty,"Legacy.canvas":legacy,"Broken.canvas":broken,"Unknown.canvas":unknown,"Graph.canvas":graph,"Move.md":"Move body\n","Guarded.md":"Guarded body\n"};
+        await h.ev(expression("await app.vault.createFolder('Legacy');for(const [name,content] of Object.entries("+JSON.stringify(fixtures)+"))await app.vault.create('Legacy/'+name,content);await app.vault.createBinary('Legacy/Background.png',new Uint8Array([137,80,78,71,13,10,26,10]).buffer);"));
+        await wait(()=>h.ev("app.metadataCache.getFileCache(app.vault.getFileByPath('Legacy/Move.md'))!==null"),"legacy cache");
+        const ids=await h.ev("['Move.md','Graph.canvas','Background.png'].map(p=>"+store+".resourceAt('Legacy/'+p).id)");
+        await h.ev("app.commands.executeCommandById('compressed-obsidian:migrate-vault')");
+        const button=text=>"[...document.querySelectorAll('.cw-action-page button')].find(b=>b.textContent==="+JSON.stringify(text)+")";
+        await wait(()=>h.ev("!!("+button("Scan and preview")+")"),"migration page");
+        await h.ev("("+button("Scan and preview")+")"+".click()");
+        await wait(()=>h.ev("!!("+button("Start migration")+")"),"Canvas migration preview").catch(async e=>{console.log("migration diagnostic",await h.ev("document.querySelector('.cw-action-page')?.textContent"),await h.ev("[...document.querySelectorAll('.notice')].map(n=>n.textContent)"));throw e;});
+        assert(await h.ev("document.querySelector('.cw-action-page').textContent.includes('Canvas files retained without modification: 4')"));
+        await h.ev("document.querySelector('.cw-action-page .checkbox-container').click()");
+        await h.ev("("+button("Start migration")+")"+".click()");
+        await wait(()=>h.ev("!document.querySelector('.cw-action-page')"),"migration complete",60000);
+        const paths=await h.ev(JSON.stringify(ids)+".map(id=>"+store+".resources.get(id).path)");
+        assert(paths.every(p=>p.startsWith("Compressed Workspace/")));
+        const migrated=JSON.parse(await disk(h,paths[1]));
+        assert.equal(migrated.nodes[0].file,paths[0]);assert.equal(migrated.nodes[1].background,paths[2]);assert(migrated.nodes[2].text.includes(paths[0].replace(/\.md$/,"")));assert.equal(migrated.extra,"preserved");
+        for(const name of ["Empty.canvas","Legacy.canvas","Broken.canvas","Unknown.canvas","Guarded.md"])assert.equal(await disk(h,"Legacy/"+name),fixtures[name]);
+        await h.ev("app.commands.executeCommandById('compressed-obsidian:migrate-vault')");
+        await wait(()=>h.ev("!!("+button("Restore")+")"),"migration restore");
+        await h.ev("("+button("Restore")+")"+".click()");
+        await h.ev("("+button("Confirm rollback")+")"+".click()");
+        await wait(()=>h.ev("!document.querySelector('.cw-action-page')"),"Canvas rollback",60000);
+        for(const [name,content] of Object.entries(fixtures))assert.equal(await disk(h,"Legacy/"+name),content);
+        console.log("PASS Canvas empty, legacy, malformed, custom, normal references and rollback");
+      }finally{h.ws?.close();try{process.kill(-h.child.pid,"SIGTERM");}catch{}}
+    }
+  });
+  await step("Agent collaboration disabled by default, native counts and layout persistence",async()=>{
+    for(const mobile of [false,true]){
+      const h=await launch(mobile?"preferences-phone":"preferences-desktop",mobile,false),hub=appPlugin+".agentWorkspace";
+      const agentEnabled=enabled=>h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,agentEnabled:"+enabled+"})"));
+      assert(await h.ev("!"+appPlugin+".editorSettings.agentEnabled&&app.workspace.getLeavesOfType('compressed-agent-workspace').length===0"));
+      await agentEnabled(true);
+      await wait(()=>h.ev("app.workspace.getLeavesOfType('compressed-agent-workspace').length===1"),"agent enabled");
+      await h.ev(expression("await app.plugins.disablePluginAndSave('compressed-obsidian');await app.plugins.enablePluginAndSave('compressed-obsidian')"));
+      await wait(()=>h.ev(appPlugin+".editorSettings.agentEnabled&&app.workspace.getLeavesOfType('compressed-agent-workspace').length===1"),"explicit enable persisted");
+      await agentEnabled(false);
+      await wait(()=>h.ev("app.workspace.getLeavesOfType('compressed-agent-workspace').length===0&&!"+hub+".connected"),"agent disabled");
+      assert(await h.ev("!document.querySelector('.cw-agent-root')"));
+      // A stale saved layout from 0.16.0 can explicitly restore a view.
+      await h.ev(expression("const l=app.workspace.getRightLeaf(false);await l.setViewState({type:'compressed-agent-workspace',active:false});"));
+      await wait(()=>h.ev("app.workspace.getLeavesOfType('compressed-agent-workspace').length===0&&!document.querySelector('.cw-agent-root')"),"disabled legacy agent leaf cleaned");
+      // Select each layout via its actual menu, hot-reload the plugin and
+      // ensure the restored leaf uses the durable device-local preference.
+      const layout="document.querySelector('.cw-workspace')";
+      for(const [mode,label] of [["double","Two columns"],["single","Single column"],["auto","Automatic layout"]]){
+        await h.ev(expression("await "+appPlugin+".workspaceController.open()"));
+        await wait(()=>h.ev("!!"+layout),"workspace view");
+        const pane=await h.ev("document.querySelector('.cw-workspace').classList.contains('cw-wide')||!document.querySelector('.cw-workspace').classList.contains('cw-show-list')?'nav':'list'");
+        const selector=".cw-"+pane+"-pane .cw-pane-heading button[data-cw-action-id=layout]";
+        if(await h.ev("!!document.querySelector("+JSON.stringify(selector)+")?.getBoundingClientRect().width"))await h.ev("document.querySelector("+JSON.stringify(selector)+").click()");
+        else{
+          await h.ev("document.querySelector('[data-cw-header-more="+pane+"]').click()");
+          const item="document.querySelector('.menu .menu-item-title [data-cw-action-id=layout]')";
+          await wait(()=>h.ev("!!"+item),"layout overflow item");await h.ev(item+".closest('.menu-item').click()");
+        }
+        const option="[...document.querySelectorAll('.menu-item-title')].find(e=>e.textContent==="+JSON.stringify(label)+")";
+        await wait(()=>h.ev("!!("+option+")"),"layout menu "+mode);
+        await h.ev("("+option+").click()");
+        await wait(()=>h.ev(layout+".dataset.layoutMode==="+JSON.stringify(mode)+"&&app.loadLocalStorage('compressed-workspace-layout')==="+JSON.stringify(mode)),"layout saved "+mode);
+        await h.ev(expression("await app.plugins.disablePluginAndSave('compressed-obsidian');await app.plugins.enablePluginAndSave('compressed-obsidian')"));
+        await wait(()=>h.ev("app.workspace.getLeavesOfType('compressed-workspace').length===1&&"+layout+"?.dataset.layoutMode==="+JSON.stringify(mode)),"layout restored "+mode);
+        assert(await h.ev("app.workspace.getLeavesOfType('compressed-agent-workspace').length===0"));
+      }
+      const markdown="---\ntitle: Metadata\n---\n\n**Hello** world\n\n你好世界 👨‍👩‍👧‍👦 e\u0301\n";
+      await h.ev(expression("const f=await app.vault.create('Count.md',"+JSON.stringify(markdown)+");const l=app.workspace.getLeaf(false);await l.openFile(f,{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(l,{focus:false});"));
+      const rich="document.querySelector('.compressed-editor-active .compressed-note-content')",counter="app.internalPlugins.plugins['word-count'].instance";
+      await wait(()=>h.ev("!!"+rich),"count rich editor");
+      await wait(()=>h.ev(counter+".charCount===19"),"rich count uses visible graphemes, excludes formatting and newlines").catch(async e=>{console.log("Count diagnostics",await h.ev("JSON.stringify({count:"+counter+".charCount,rich:"+rich+"?.innerText,markdown:"+appPlugin+".editors.values().next().value?.countMarkdown})"));throw e;});
+      await h.ev("(()=>{const e="+rich+",w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode()){if(n.textContent.includes('Hello')){e.focus();const r=document.createRange();r.setStart(n,0);r.setEnd(n,5);getSelection().removeAllRanges();getSelection().addRange(r);break;}}})()");
+      await wait(()=>h.ev(counter+".charCount===5&&"+counter+".wordCount===1"),"rich selection counted");
+      await h.ev("getSelection().removeAllRanges()");
+      await wait(()=>h.ev(counter+".charCount===19"),"selection cleared");
+      await h.ev(expression("const e="+rich+",ed=e.__lexicalEditor;ed.update(()=>{const r=ed.getEditorState()._nodeMap.get('root');r.getChildren().forEach(n=>n.remove());},{discrete:true})"));
+      await wait(()=>h.ev(counter+".charCount===0&&"+counter+".wordCount===0"),"empty note counts zero");
+      console.log("PASS default-disabled agent, layout reload and real rich-editor counts",mobile?"phone":"desktop");
+    }
+  });
   await step("Agent collaboration native execution and startup workspace regression",async()=>{
     const token="fixture-model-key-not-a-real-secret",seen=[];
     const repos=await a.ev(controller+".listSelfHostRepositories("+controller+".settings,'sync')");
@@ -1478,7 +1599,7 @@ try{
         assert(!left.includes("empty"),JSON.stringify(left));assert.deepEqual(left.filter(x=>x!=="compressed-workspace"),before);
         assert(!titleFrames.some(f=>f.guard&&f.visibility!=="hidden"&&/[a-f0-9-]{36}/i.test(f.text)),JSON.stringify(titleFrames.filter(f=>f.guard).slice(0,10)));
         await wait(()=>h.ev("app.workspace.getLeavesOfType('markdown').some(l=>l.view.file?.path===window.__nativeCurrent&&l.view.getDisplayText()==='Native current')"),"logical title after index ready");
-        await h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,agent:{location:'native',endpoint:'',namespace:'',native:{provider:'openai',endpoint:"+JSON.stringify(endpoint)+",model:'fixture-native'}}});app.secretStorage.setSecret("+JSON.stringify(key)+","+JSON.stringify(token)+");const s="+store+";s.setScope(window.__nativeScope);const l=app.workspace.getLeavesOfType('markdown').find(l=>l.view.file?.path===window.__nativeCurrent);app.workspace.setActiveLeaf(l,{focus:false});app.commands.executeCommandById('compressed-obsidian:open-agent-workspace');"));
+        await h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,agentEnabled:true,agent:{location:'native',endpoint:'',namespace:'',native:{provider:'openai',endpoint:"+JSON.stringify(endpoint)+",model:'fixture-native'}}});app.secretStorage.setSecret("+JSON.stringify(key)+","+JSON.stringify(token)+");const s="+store+";s.setScope(window.__nativeScope);const l=app.workspace.getLeavesOfType('markdown').find(l=>l.view.file?.path===window.__nativeCurrent);app.workspace.setActiveLeaf(l,{focus:false});app.commands.executeCommandById('compressed-obsidian:open-agent-workspace');"));
         await wait(()=>h.ev("!!"+q("textarea")),"native agent right sidebar");
         await click("Connect");
         await wait(()=>h.ev(hub+".transport.inProcess&&"+hub+".state?.status==='ready'"),"native runtime automatic session");
@@ -1498,9 +1619,10 @@ try{
           await h.ev(expression("document.getElementById('cw-agent-test-theme')?.remove();const style=document.createElement('style');style.id='cw-agent-test-theme';style.textContent="+JSON.stringify(theme.css)+";document.head.append(style);"));
           await h.ev("document.body.classList.toggle('theme-dark',"+dark+");document.body.classList.toggle('theme-light',"+(!dark)+")");
           await sleep(180);
-          const m=await h.ev("(()=>{const root=document.querySelector('.cw-agent-root'),h=root.closest('.view-content'),header=h.parentElement.querySelector('.view-header'),p=root.querySelector('textarea'),r=e=>e.getBoundingClientRect(),button=root.querySelector('button.mod-cta');return {root:r(root).toJSON(),prompt:r(p).toJSON(),header:header?r(header).toJSON():null,button:!!button,dropdown:!!root.querySelector('select.dropdown'),overflow:root.scrollWidth-root.clientWidth}})()");
+          const m=await h.ev("(()=>{const root=document.querySelector('.cw-agent-root'),h=root.closest('.view-content'),header=h.parentElement.querySelector('.view-header'),p=root.querySelector('textarea'),r=e=>e.getBoundingClientRect(),button=root.querySelector('button.mod-cta');return {root:r(root).toJSON(),prompt:r(p).toJSON(),header:header?r(header).toJSON():null,button:!!button,send:button?r(button).toJSON():null,status:document.querySelector('.status-bar')?r(document.querySelector('.status-bar')).toJSON():null,dropdown:!!root.querySelector('select.dropdown'),overflow:root.scrollWidth-root.clientWidth}})()");
           assert(m.root.height>0&&m.prompt.height>0&&m.prompt.bottom<=m.root.bottom+2&&m.button&&m.dropdown&&m.overflow<=2,JSON.stringify(m));
           if(m.header&&m.header.height>0)assert(m.root.top>=m.header.bottom-2,JSON.stringify(m));
+          if(!mobile&&m.status?.height&&m.send?.right>m.status.left)assert(m.send.bottom<=m.status.top+1,"status bar covers agent send: "+JSON.stringify(m));
           console.log("PASS native agent theme",theme.name,dark?"dark":"light",mobile?"phone":"desktop");
         }
         console.log("PASS native model tool loop, inferred project, scoped reads, reviewed edits, title guard, left-tab cleanup and native controls",mobile?"phone":"desktop");
@@ -1516,6 +1638,19 @@ try{
     const visiblePanel="("+rightPanel+")&&!app.workspace.rightSplit.collapsed&&!!document.querySelector('.cw-agent-root textarea')";
     const command="compressed-obsidian:open-agent-workspace";
     for(const h of [a,b]){
+      assert(await h.ev("!"+appPlugin+".editorSettings.agentEnabled&&app.workspace.getLeavesOfType('compressed-agent-workspace').length===0"),"agent default disabled");
+      // A disabled command cannot open a sidebar.
+      await h.ev(expression("app.commands.executeCommandById("+JSON.stringify(command)+")"));
+      assert(await h.ev("app.workspace.getLeavesOfType('compressed-agent-workspace').length===0"));
+      await h.ev(expression("app.setting.open();await app.setting.openTabById('compressed-obsidian')"));
+      const category="[...app.setting.tabContentContainer.querySelectorAll('.setting-item.mod-navigable')].find(e=>e.querySelector('.setting-item-name')?.textContent==='Agent collaboration')";
+      await wait(()=>h.ev("!!("+category+")"),"agent category");
+      await h.ev("("+category+").click()");
+      const toggle="[...app.setting.tabContentContainer.querySelectorAll('.setting-item')].find(e=>e.querySelector('.setting-item-name')?.textContent==='Enable agent collaboration')?.querySelector('.checkbox-container')";
+      await wait(()=>h.ev("!!("+toggle+")"),"agent enable toggle");
+      await h.ev("("+toggle+").click()");
+      await wait(()=>h.ev(appPlugin+".editorSettings.agentEnabled"),"enable saved");
+      await h.ev("app.setting.close()");
       await wait(()=>h.ev(rightPanel),"automatically created right sidebar "+(h===a?"desktop":"phone"));
       if(h===a)await wait(()=>h.ev(visiblePanel),"desktop sidebar automatically revealed");
       assert(await h.ev("!!app.commands.commands["+JSON.stringify(command)+"]"),"command registered without runner, note or settings");
@@ -1532,7 +1667,6 @@ try{
       await wait(()=>h.ev(visiblePanel),"command palette reveals right sidebar");
       await h.ev("app.workspace.rightSplit.collapse()");
       await h.ev(expression("app.setting.open();await app.setting.openTabById('compressed-obsidian')"));
-      const category="[...app.setting.tabContentContainer.querySelectorAll('.setting-item.mod-navigable')].find(e=>e.querySelector('.setting-item-name')?.textContent==='Agent collaboration')";
       await wait(()=>h.ev("!!("+category+")"),"agent settings navigation");
       await h.ev("("+category+").click()");
       const entry="[...app.setting.tabContentContainer.querySelectorAll('.setting-item')].find(e=>e.querySelector('.setting-item-name')?.textContent==='Open agent collaboration')";

@@ -34,6 +34,33 @@ const collectionIcon=(c:CollectionRecord)=>c.icon||(c.kind==="project"?"briefcas
 function IconButton({icon,label,onClick,disabled=false,extra="",expanded}: {icon:string;label:string;onClick:()=>void;disabled?:boolean;extra?:string;expanded?:boolean}){
   return <button type="button" className={"clickable-icon cw-icon "+extra} aria-label={label} aria-expanded={expanded} title={label} disabled={disabled} onClick={onClick}><EditorIcon name={icon}/></button>;
 }
+/** Keep the native input DOM in control of its caret and IME composition.
+ * The store only receives committed text, never interim phonetic input. */
+function ResourceSearch({value,commit,disabled}:{value:string;commit:(value:string)=>void;disabled:boolean}){
+  const input=useRef<HTMLInputElement>(null),composing=useRef(false),applied=useRef(value);
+  useLayoutEffect(()=>{
+    if(composing.current)return;
+    applied.current=value;
+    const el=input.current;
+    if(el&&el.value!==value){
+      const start=el.selectionStart,end=el.selectionEnd,direction=el.selectionDirection;
+      el.value=value;
+      if(el.ownerDocument.activeElement===el&&start!==null&&end!==null)el.setSelectionRange(Math.min(start,value.length),Math.min(end,value.length),direction??undefined);
+    }
+  },[value]);
+  const apply=(next:string)=>{
+    if(disabled||next===applied.current)return;
+    applied.current=next;commit(next);
+  };
+  return <div className="cw-search"><EditorIcon name="search"/>
+    <input ref={input} type="text" aria-label={tr("Search resources","搜索资源")} placeholder={tr("Search resources","搜索资源")} defaultValue={value} disabled={disabled}
+      onCompositionStart={()=>{composing.current=true;}}
+      onCompositionEnd={e=>{composing.current=false;apply(e.currentTarget.value);}}
+      onInput={e=>{if(!composing.current&&!(e.nativeEvent as InputEvent).isComposing)apply(e.currentTarget.value);}}
+      onKeyDown={e=>e.stopPropagation()} onKeyUp={e=>e.stopPropagation()}/>
+    {value&&<IconButton icon="x" label={tr("Clear search","清除搜索")} disabled={disabled} onClick={()=>{composing.current=false;if(input.current)input.current.value="";apply("");}}/>}
+  </div>;
+}
 /** Obsidian's floating menu on touch may adjust scroll during touchend,
  * before Chromium dispatches the compatibility mouse click. Keep the
  * intended item identity from touchstart, while leaving scrolling native. */
@@ -75,6 +102,8 @@ function addMenu(menu:Menu,title:string,icon:string,action:()=>unknown|Promise<u
   menu.addItem(item=>item.setTitle(title).setIcon(icon).setWarning(icon==="trash-2"||icon==="trash").setDisabled(disabled).onClick(()=>runWorkspace(action)));
 }
 type LayoutMode="auto"|"single"|"double";
+const LAYOUT_KEY="compressed-workspace-layout";
+const validLayout=(value:unknown):value is LayoutMode=>value==="auto"||value==="single"||value==="double";
 const layoutLabels:Record<LayoutMode,[string,string]>={auto:["Automatic layout","自动布局"],single:["Single column","单栏"],double:["Two columns","双栏"]};
 const layoutIcons:Record<LayoutMode,string>={auto:"columns-2",single:"panel-top",double:"panel-left"};
 const viewIcons:Record<ViewMode,string>={tree:"list-tree",list:"list",summary:"align-left",cards:"layout-grid",gallery:"images",table:"table",board:"kanban",timeline:"calendar-clock",canvas:"workflow"};
@@ -466,7 +495,7 @@ export class ResourceWorkspaceView extends ItemView {
   private initialScope=ROOT_SCOPE;
   private initialPane:"nav"|"list"="nav";
   private initialLayout:LayoutMode="auto";
-  constructor(leaf:WorkspaceLeaf,readonly store:WorkspaceStore){super(leaf);}
+  constructor(leaf:WorkspaceLeaf,readonly store:WorkspaceStore){super(leaf);const saved=this.app.loadLocalStorage(LAYOUT_KEY);if(validLayout(saved))this.initialLayout=saved;}
   getViewType(){return WORKSPACE_VIEW;}
   getDisplayText(){return tr("Resource workspace","资源工作台");}
   getIcon(){return "folders";}
@@ -475,7 +504,9 @@ export class ResourceWorkspaceView extends ItemView {
     const value=state as {scope?:unknown;pane?:unknown;layout?:unknown}|undefined;
     if(typeof value?.scope==="string")this.initialScope=value.scope;
     if(value?.pane==="list"||value?.pane==="nav")this.initialPane=value.pane;
-    if(value?.layout==="auto"||value?.layout==="single"||value?.layout==="double")this.initialLayout=value.layout;
+    const saved=this.app.loadLocalStorage(LAYOUT_KEY);
+    if(validLayout(saved))this.initialLayout=saved;
+    else if(validLayout(value?.layout)){this.initialLayout=value.layout;this.app.saveLocalStorage(LAYOUT_KEY,this.initialLayout);}
     await super.setState(state,result);this.render();
   }
   async onOpen(){this.contentEl.addClass("compressed-workspace-host");this.render();}
@@ -486,7 +517,7 @@ export class ResourceWorkspaceView extends ItemView {
   private render(){
     this.root??=createRoot(this.contentEl);
     this.root.render(<WorkspacePanel key={this.navigationRevision} store={this.store} leaf={this.leaf} initialScope={this.initialScope} initialPane={this.initialPane} initialLayout={this.initialLayout}
-      onLayout={mode=>{this.initialLayout=mode;void this.app.workspace.requestSaveLayout();}}
+      onLayout={mode=>{this.initialLayout=mode;this.app.saveLocalStorage(LAYOUT_KEY,mode);void this.app.workspace.requestSaveLayout();}}
       onNavigate={(scope,pane)=>{if(this.initialScope!==scope||this.initialPane!==pane){this.initialScope=scope;this.initialPane=pane;void this.app.workspace.requestSaveLayout();}}}/>);
   }
 }
@@ -945,7 +976,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
       {c?.kind==="project"&&<ProjectOverview key={c.id} store={store} project={c} open={r=>runWorkspace(()=>openFile(r))}/>}
       {c?.home&&store.resources.get(c.home)?.available&&!store.resources.get(c.home)?.archived&&<button className="cw-home" onClick={()=>runWorkspace(()=>openFile(store.resources.get(c.home!)!))}><EditorIcon name="home"/><span>{store.resources.get(c.home)?.title}</span></button>}
       {c?.related.length? <div className="cw-related">{c.related.map(id=>store.collections.get(id)).filter((x):x is CollectionRecord=>!!x&&!x.deleted).map(other=><button key={other.id} style={{color:other.color}} onClick={()=>navigate(COLLECTION_SCOPE+other.id,"list",true,true)}><EditorIcon name={collectionIcon(other)}/>{other.title}</button>)}</div>:null}
-      {!physicalScope&&<div className="cw-search"><EditorIcon name="search"/><input type="text" aria-label={tr("Search resources","搜索资源")} placeholder={tr("Search resources","搜索资源")} value={view.filter} onChange={e=>update({filter:e.currentTarget.value})}/>{view.filter&&<IconButton icon="x" label={tr("Clear search","清除搜索")} onClick={()=>update({filter:""})}/>}</div>}
+      {!physicalScope&&<ResourceSearch key={scope} value={view.filter} commit={filter=>update({filter})} disabled={store.storageBlocked}/>}
       </div>
       {physicalScope?<PhysicalDirectory key={scope} store={store} revision={revision} initialPath={scope.slice(PHYSICAL_SCOPE.length)} open={(file,created)=>runWorkspace(async()=>{
         // Even internal metadata files remain visible in the physical tree.

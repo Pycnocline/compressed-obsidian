@@ -162,6 +162,12 @@ export class NoteEditor {
   }
 
   get richActive(){return this.host.classList.contains("compressed-editor-active");}
+  get countMarkdown(){return this.cm.state.doc.toString();}
+  get countSelection(){
+    const surface=this.activeSurface?.element.querySelector<HTMLElement>(".compressed-note-content");
+    const selection=surface?.ownerDocument.getSelection();
+    return surface&&selection&&!selection.isCollapsed&&selection.anchorNode&&selection.focusNode&&surface.contains(selection.anchorNode)&&surface.contains(selection.focusNode)?selection.toString():"";
+  }
   get owner(): MarkdownView | undefined {
     const info = this.cm.state.field(editorInfoField, false);
     return info instanceof MarkdownView ? info : undefined;

@@ -4,7 +4,7 @@ Compressed Obsidian 支持三种执行模式：插件内本机智能体、桌面
 
 ## 本机智能体（手机与电脑）
 
-无需 Node.js、CLI 或 Agent Server。设置 → 智能体协作 → 运行位置 → 本机智能体（全平台），配置 OpenAI/兼容 Chat Completions API 或 Anthropic Claude Messages API、API 基础地址、支持工具调用的模型 ID 及 API 密钥。API 密钥存入当前设备的 Secret Storage，模型订阅和 API 计费独立。
+默认关闭智能体协作。在设置 → 智能体协作中开启总开关后，选择运行位置。无需 Node.js、CLI 或 Agent Server。设置 → 智能体协作 → 运行位置 → 本机智能体（全平台），配置 OpenAI/兼容 Chat Completions API 或 Anthropic Claude Messages API、API 基础地址、支持工具调用的模型 ID 及 API 密钥。API 密钥存入当前设备的 Secret Storage，模型订阅和 API 计费独立。
 
 连接后自动创建或恢复本机内存会话。默认按当前笔记与当前虚拟项目自动确定上下文；可以切换当前笔记、项目或手动附加模式。模型通过 list_notes/read_note 按需读取授权范围的笔记，通过 replace_text/create_note 提出修改。笔记正文仅在工具读取后或明确附加选区时发送至已配置模型 API；未共享的项目外笔记不进入上下文。所有修改经差异审查后通过现有编辑器/同步机制应用。已读取的笔记保留在该会话；如需隔离不同任务，创建新会话。
 

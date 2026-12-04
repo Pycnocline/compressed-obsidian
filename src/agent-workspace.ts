@@ -23,7 +23,7 @@ function action(parent:HTMLElement,name:string,icon:string,run:()=>void,cls="cw-
 }
 type Selection={ref:AgentNoteRef;text:string};
 export class AgentWorkspace extends Component{
-  readonly transport:AgentTransport;
+  transport:AgentTransport;
   readonly vault:AgentVault;
   private readonly listeners=new Set<()=>void>();
   private timer?:ReturnType<typeof setTimeout>;private disposed=false;private polling=false;private generation=0;private nextList=0;
@@ -33,9 +33,23 @@ export class AgentWorkspace extends Component{
   private configKey:string;
   contextMode:"auto"|"current"|"project"|"manual"="auto";
   private opening?:Promise<WorkspaceLeaf|undefined>;
-  constructor(plugin:Plugin,readonly app:App,private config:()=>AgentSettings,vault:AgentVault,syncUrl:()=>string){
-    super();this.vault=vault;this.transport=new AgentTransport(app,async ref=>{const f=(await vault.snapshot([ref]))[0];if(!f)throw Error("Note is unavailable");return f;},syncUrl);this.configKey=JSON.stringify(config());
+  constructor(plugin:Plugin,readonly app:App,private config:()=>AgentSettings,vault:AgentVault,private readonly syncUrl:()=>string,private enabled:boolean){
+    super();this.vault=vault;this.transport=this.makeTransport();this.configKey=JSON.stringify(config());
     plugin.registerView(AGENT_VIEW,leaf=>new AgentWorkspaceView(leaf,this));
+  }
+  private makeTransport(){return new AgentTransport(this.app,async ref=>{const f=(await this.vault.snapshot([ref]))[0];if(!f)throw Error("Note is unavailable");return f;},this.syncUrl);}
+  setEnabled(enabled:boolean){
+    if(this.disposed||enabled===this.enabled)return;
+    this.enabled=enabled;
+    if(!enabled){
+      this.disconnect();this.transport.dispose();this.transport=this.makeTransport();
+      this.current=undefined;this.selection=undefined;
+      this.app.workspace.detachLeavesOfType(AGENT_VIEW);
+      this.app.workspace.requestSaveLayout();
+    }else{
+      const file=this.app.workspace.getActiveFile();if(file)this.track(file);
+      this.app.workspace.onLayoutReady(()=>{if(this.enabled&&!this.disposed)void this.ensurePanel().catch(error=>new Notice(errorText(error)));});
+    }
   }
   onload(){
     this.registerEvent(this.app.workspace.on("file-open",file=>{if(file)this.track(file);else if(!this.app.workspace.getActiveFile()){this.current=undefined;this.selection=undefined;this.emit();}}));
@@ -44,11 +58,12 @@ export class AgentWorkspace extends Component{
     const store=workspaceStore(this.app);if(store)this.register(store.subscribe(()=>{if(this.listeners.size)this.emit();}));
     this.app.workspace.onLayoutReady(()=>{
       if(this.disposed)return;
+      if(!this.enabled){this.app.workspace.detachLeavesOfType(AGENT_VIEW);return;}
       const file=this.app.workspace.getActiveFile();if(file)this.track(file);
       // Let the existing left-workspace initialization finish first. Restore
       // an existing tab without forcing a previously collapsed sidebar open.
       requestAnimationFrame(()=>{
-        if(this.disposed)return;
+        if(this.disposed||!this.enabled)return;
         void this.ensurePanel().catch(error=>console.warn("Compressed Obsidian: could not initialize agent sidebar",error));
       });
     });
@@ -67,12 +82,13 @@ export class AgentWorkspace extends Component{
   }
   private emit(){if(!this.disposed)for(const fn of this.listeners)fn();}
   private track(file:TFile){
+    if(!this.enabled)return;
     if(!this.vault.allowed(file)){this.current=undefined;this.selection=undefined;this.emit();return;}
     if(this.current?.path===file.path)return;
     this.current=this.vault.reference(file);this.selection=undefined;this.emit();
   }
   private readonly trackSelection=()=>{
-    if(!this.listeners.size)return;
+    if(!this.enabled||!this.listeners.size)return;
     const view=this.app.workspace.getActiveViewOfType(MarkdownView);
     if(!view?.file||!this.vault.allowed(view.file))return;
     const selected=view.containerEl.ownerDocument.getSelection();
@@ -85,7 +101,7 @@ export class AgentWorkspace extends Component{
   private ensurePanel():Promise<WorkspaceLeaf|undefined>{
     if(this.opening)return this.opening;
     const operation=async()=>{
-      if(this.disposed||!this.app.workspace.layoutReady)return;
+      if(this.disposed||!this.enabled||!this.app.workspace.layoutReady)return;
       const workspace=this.app.workspace;
       const existing=workspace.getLeavesOfType(AGENT_VIEW)[0];
       if(existing)return existing;
@@ -93,9 +109,9 @@ export class AgentWorkspace extends Component{
       if(!leaf)throw Error(tr("The right sidebar is unavailable.","右侧栏不可用。"));
       try{
         await leaf.setViewState({type:AGENT_VIEW,active:false});
-        if(this.disposed){leaf.detach();return;}
+        if(this.disposed||!this.enabled){leaf.detach();return;}
         await workspace.revealLeaf(leaf);
-        if(this.disposed)return;
+        if(this.disposed||!this.enabled){leaf.detach();return;}
         await leaf.loadIfDeferred();
         return leaf;
       }catch(error){if(!this.disposed)leaf.detach();throw error;}
@@ -105,17 +121,18 @@ export class AgentWorkspace extends Component{
     return pending;
   }
   async open(){
-    if(this.disposed)return;
+    if(this.disposed||!this.enabled)return;
     const file=this.app.workspace.getActiveFile();if(file)this.track(file);
     if(!this.app.workspace.layoutReady){
       this.app.workspace.onLayoutReady(()=>{if(!this.disposed)void this.open().catch(e=>new Notice(errorText(e)));});
       return;
     }
     const leaf=await this.ensurePanel();
-    if(!leaf||this.disposed)return;
+    if(!leaf||this.disposed||!this.enabled)return;
     await this.app.workspace.revealLeaf(leaf);
     await leaf.loadIfDeferred();
   }
+  get isEnabled(){return this.enabled&&!this.disposed;}
   get connected(){return this.transport.connected;}
   get location(){const mode=this.config().location;return mode==="local"&&!this.localAvailable?"native":mode;}
   get nativeMode(){return this.location==="native";}
@@ -124,7 +141,7 @@ export class AgentWorkspace extends Component{
     this.generation++;clearTimeout(this.timer);this.transport.disconnect();this.state=undefined;this.selected="";this.sessions=[];this.providers=[];this.provider="";this.draft="";this.attached.clear();this.selectionAttached=undefined;this.busy=false;this.emit();
   }
   async connect(){
-    if(this.busy)return;
+    if(!this.enabled||this.busy)return;
     this.disconnect();const generation=this.generation;this.busy=true;this.error="";this.emit();
     try{
       const providers=await this.transport.connect(this.config());
@@ -139,7 +156,7 @@ export class AgentWorkspace extends Component{
   }
   private schedule(delay=600){
     clearTimeout(this.timer);
-    if(this.disposed||!this.connected||!this.listeners.size)return;
+    if(this.disposed||!this.enabled||!this.connected||!this.listeners.size)return;
     this.timer=setTimeout(()=>void this.poll(),delay);
   }
   private async refreshList(){
@@ -177,7 +194,7 @@ export class AgentWorkspace extends Component{
     this.selected=id;this.state=undefined;this.error="";this.attached.clear();this.selectionAttached=undefined;this.draft="";this.emit();this.schedule(0);
   }
   private async run(fn:()=>Promise<void>){
-    if(this.busy||this.disposed)return;
+    if(this.busy||this.disposed||!this.enabled)return;
     const generation=this.generation;this.busy=true;this.error="";this.emit();
     try{await fn();}catch(error){if(generation===this.generation)this.error=errorText(error);}
     finally{if(generation===this.generation){this.busy=false;this.emit();this.schedule(0);}}
@@ -242,6 +259,7 @@ export class AgentWorkspace extends Component{
     return files.filter(file=>!q||file.path.toLocaleLowerCase().includes(q)||(store?.titleFor(file)||file.basename).toLocaleLowerCase().includes(q)).slice(0,100).map(file=>({file,title:store?.titleFor(file)||file.basename}));
   }
   async send(){
+    const transport=this.transport,generation=this.generation;
     const id=this.selected,state=this.state,prompt=this.draft.trim();if(!id||state?.id!==id||state.status!=="ready"||!prompt)return;
     await this.run(async()=>{
       const refs=new Map<string,AgentNoteRef>();
@@ -253,9 +271,11 @@ export class AgentWorkspace extends Component{
       // explicitly selected; automatic mode sends just the current note.
       if(!this.transport.inProcess&&this.contextMode==="project")for(const ref of catalog)refs.set(ref.resourceId||ref.path,ref);
       const snapshot=await this.vault.snapshot([...refs.values()]);
+      if(!this.enabled||this.generation!==generation)return;
       const selected=this.selectionAttached??(this.contextMode!=="manual"?this.selection:undefined);
       const message=prompt+(selected?"\n\n[Explicitly shared selection from "+selected.ref.title+" ("+selected.ref.path+")]\n"+selected.text:"");
-      await this.transport.prompt(id,message,snapshot,catalog);
+      await transport.prompt(id,message,snapshot,catalog);
+      if(!this.enabled||this.generation!==generation)return;
       this.draft="";this.attached.clear();this.selectionAttached=undefined;
       this.state={...state,status:"running"};
     });
@@ -264,20 +284,23 @@ export class AgentWorkspace extends Component{
   async permission(requestId:string,option:string|null){if(this.selected)await this.run(async()=>{await this.transport.permission(this.selected,requestId,option);if(this.state)this.state={...this.state,permissions:this.state.permissions.filter(p=>p.id!==requestId)};});}
   async setConfig(id:string,value:string){if(this.selected)await this.run(async()=>{await this.transport.config(this.selected,id,value);});}
   async review(change:AgentChange,accept:boolean){
+    const transport=this.transport,generation=this.generation;
     const id=this.selected;if(!id)return;
     await this.run(async()=>{
-      const current=await this.transport.state(id,0);
+      const current=await transport.state(id,0);
+      if(!this.enabled||this.generation!==generation)return;
       if("unchanged" in current||current.status==="starting"||current.status==="stopping"||!accept&&current.status==="running")throw Error(tr("Wait for the current operation before reviewing changes.","请等待当前操作完成后审查修改。"));
       const latest=current.changes.find(c=>c.id===change.id&&c.path===change.path&&c.resourceId===change.resourceId&&c.base===change.base&&c.next===change.next);if(!latest)throw Error(tr("The proposed change has changed. Refresh and review again.","待审查的修改已变化，请刷新后重新核对。"));
       if(accept){
-        const {lease}=await this.transport.claim(id,latest.id);
+        const {lease}=await transport.claim(id,latest.id);
+        if(!this.enabled||this.generation!==generation){await transport.finishClaim(id,lease,false).catch(()=>{});return;}
         let result;
         try{result=await this.vault.apply(latest);}
-        catch(error){await this.transport.finishClaim(id,lease,false).catch(()=>{});throw error;}
-        try{await this.transport.finishClaim(id,lease,true);}
+        catch(error){await transport.finishClaim(id,lease,false).catch(()=>{});throw error;}
+        try{await transport.finishClaim(id,lease,true);}
         catch(error){throw Error(tr("Applied to the note, but runner acknowledgement failed. Check the note before retrying: ","已应用至笔记，但运行端确认失败。重试前请核对笔记：")+errorText(error));}
         new Notice(result.merged?tr("Agent change merged with your independent edits.","已合并智能体修改与本地独立修改。"):tr("Agent change applied.","已应用智能体修改。"));
-      }else await this.transport.review(id,latest.id,false);
+      }else await transport.review(id,latest.id,false);
       if(this.state)this.state={...this.state,changes:this.state.changes.filter(c=>c.id!==latest.id)};
     });
   }
@@ -288,7 +311,7 @@ export class AgentWorkspace extends Component{
 }
 
 class AgentWorkspaceView extends ItemView{
-  private unsubscribe?:()=>void;private layoutObserver?:ResizeObserver;
+  private unsubscribe?:()=>void;private layoutObserver?:ResizeObserver;private statusObserver?:MutationObserver;private statusBar?:HTMLElement;private layoutFrame?:number;private stopLayout?:()=>void;
   private root!:HTMLElement;private connection!:HTMLElement;private sessionBar!:HTMLElement;private context!:HTMLDetailsElement;private feed!:HTMLElement;private reviews!:HTMLElement;private footer!:HTMLElement;private prompt!:HTMLTextAreaElement;private send!:HTMLButtonElement;private stop!:HTMLButtonElement;
   private sessionKey="";private contextKey="";private feedKey="";private reviewKey="";private connectionKey="";private query="";
   private notePicker?:HTMLSelectElement;private previousDraft="";
@@ -298,12 +321,35 @@ class AgentWorkspaceView extends ItemView{
   getDisplayText(){return tr("Agent collaboration","智能体协作");}
   getIcon(){return "bot";}
   async onOpen(){
+    // Saved layouts from releases without an enable switch can restore
+    // the agent leaf before the layout-ready cleanup has run.
+    if(!this.hub.isEnabled){
+      this.contentEl.empty();
+      this.contentEl.ownerDocument.defaultView?.requestAnimationFrame(()=>{
+        if(!this.hub.isEnabled&&this.leaf.view===this)this.leaf.detach();
+      });
+      return;
+    }
     this.sessionKey=this.contextKey=this.feedKey=this.reviewKey=this.connectionKey="";
     this.contentEl.empty();this.contentEl.addClass("cw-agent-host");
     this.root=this.contentEl.createDiv({cls:"cw-agent-root"});
+    const doc=this.contentEl.ownerDocument,win=doc.defaultView!;
     const header=this.containerEl.querySelector<HTMLElement>(".view-header");
-    const layout=()=>{const r=this.contentEl.getBoundingClientRect(),h=header?.getBoundingClientRect();this.contentEl.style.setProperty("--cw-agent-header-inset",Math.max(0,h&&h.height>0?h.bottom-r.top:0)+"px");};
-    this.layoutObserver=new ResizeObserver(layout);this.layoutObserver.observe(this.contentEl);if(header)this.layoutObserver.observe(header);layout();
+    const measure=()=>{
+      this.layoutFrame=undefined;
+      const status=doc.querySelector<HTMLElement>(".status-bar");
+      if(status!==this.statusBar){if(this.statusBar)this.layoutObserver?.unobserve(this.statusBar);this.statusBar=status??undefined;if(status)this.layoutObserver?.observe(status);}
+      const r=this.contentEl.getBoundingClientRect(),h=header?.getBoundingClientRect(),b=status?.getBoundingClientRect();
+      const top=Math.max(0,h&&h.height>0?h.bottom-r.top:0);
+      const bottom=!doc.body.classList.contains("is-mobile")&&b&&b.height>0&&b.width>0&&r.right>b.left&&r.left<b.right&&r.bottom>b.top&&r.top<b.bottom?Math.max(0,r.bottom-b.top):0;
+      this.contentEl.style.setProperty("--cw-agent-header-inset",top+"px");
+      this.contentEl.style.setProperty("--cw-agent-status-inset",bottom+"px");
+    };
+    const layout=()=>{if(this.layoutFrame===undefined)this.layoutFrame=win.requestAnimationFrame(measure);};
+    this.layoutObserver=new ResizeObserver(layout);this.layoutObserver.observe(this.contentEl);if(header)this.layoutObserver.observe(header);
+    this.statusObserver=new MutationObserver(layout);this.statusObserver.observe(doc.body,{attributes:true,attributeFilter:["class"]});
+    const status=doc.querySelector(".status-bar");if(status)this.statusObserver.observe(status,{attributes:true,childList:true,subtree:true,attributeFilter:["class","style","hidden"]});
+    win.addEventListener("resize",layout);this.stopLayout=()=>win.removeEventListener("resize",layout);measure();
     this.connection=this.root.createDiv({cls:"cw-agent-connection"});this.sessionBar=this.root.createDiv({cls:"cw-agent-sessionbar"});
     this.context=this.root.createEl("details",{cls:"cw-agent-context"});this.context.open=!this.hub.nativeMode;
     this.feed=this.root.createDiv({cls:"cw-agent-feed",attr:{role:"log","aria-live":"off"}});
@@ -319,7 +365,7 @@ class AgentWorkspaceView extends ItemView{
     this.unsubscribe=this.hub.subscribe(this.render);
     this.render();
   }
-  async onClose(){this.layoutObserver?.disconnect();this.unsubscribe?.();this.unsubscribe=undefined;this.contentEl.empty();}
+  async onClose(){this.layoutObserver?.disconnect();this.statusObserver?.disconnect();this.stopLayout?.();if(this.layoutFrame!==undefined)this.contentEl.ownerDocument.defaultView?.cancelAnimationFrame(this.layoutFrame);this.layoutFrame=undefined;this.unsubscribe?.();this.unsubscribe=undefined;this.contentEl.empty();}
   private readonly render=()=>{
     const h=this.hub,s=h.state,ready=h.connected&&s?.status==="ready"&&!h.busy;
     if(this.previousDraft!==h.draft&&this.prompt.value!==h.draft)this.prompt.value=h.draft;
