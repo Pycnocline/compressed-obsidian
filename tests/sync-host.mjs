@@ -912,7 +912,7 @@ try{
       const tableKey=await a.ev("(()=>{const state=("+rich+").__lexicalEditor.getEditorState();return state.read(()=>state._nodeMap.get('root').getChildren().find(n=>n.getType()==='table').getKey())})()");
       await b.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:'keyboard'})"));
       await settings(b,{collaborationMode:"server",collaborationUrl:"http://127.0.0.1:"+relay.address().port+"/vault/shared/",collaborationUsername:"phone"});
-      await b.ev(controller+".setCredentials('phone-fixture','synthetic shared sync passphrase','collaboration')");
+      await b.ev(controller+".setCredentials('phone-fixture',"+JSON.stringify(phrase)+",'collaboration')");
       await open(b);
       await wait(()=>readySeen,"delay actual ready message");
       const point=await wait(()=>b.ev("(()=>{const e="+rich+",p=[...e.querySelectorAll('p')].find(p=>p.textContent.includes('Alpha phone'));const r=p.getBoundingClientRect();const x=r.left+12,y=r.top+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:false})()"),"phone tap on visible local body");
@@ -997,7 +997,7 @@ try{
       await wait(async()=>{const x=await state();return x.visible&&x.editable&&x.text.includes("Keep this original body");},"initial visible local body");
       const endpoint="http://127.0.0.1:"+fixture.address().port+"/vault/editor-recovery/";
       await settings(host,{syncBackend:"selfhost",collaborationMode:"server",collaborationUrl:endpoint,collaborationUsername:"phone",collaborationName:"Recovery fixture",allowHttp:true});
-      await host.ev(controller+".setCredentials('phone-fixture','synthetic shared sync passphrase','collaboration')");
+      await host.ev(controller+".setCredentials('phone-fixture',"+JSON.stringify(phrase)+",'collaboration')");
       // A real stalled socket formerly replaced the entire note with a
       // permanently blank, read-only editor. Observe every sample, not just
       // eventual recovery. The native CM buffer and file remain untouched.
