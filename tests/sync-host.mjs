@@ -559,7 +559,7 @@ try{
   });
   await step("Desktop workspace and editor toolbar centers and row heights are aligned",async()=>{
     await a.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath('Start.md'),{state:{mode:'source',source:false}});await "+appPlugin+".workspaceController.open();app.workspace.setActiveLeaf(leaf,{focus:false})"));
-    const geometry=await wait(()=>a.ev(`(()=>{const t=document.querySelector(".workspace-leaf.mod-active .compressed-toolbar"),h=[...document.querySelectorAll(".cw-pane-heading")].find(e=>e.getClientRects().length);if(!t||!h)return false;const l=h.getBoundingClientRect(),r=t.getBoundingClientRect(),row=t.closest(".view-header")||t.parentElement;return {left:l.toJSON(),right:r.toJSON(),rightRow:row.getBoundingClientRect().toJSON(),font:getComputedStyle(h.querySelector("strong")).fontSize};})()`),"workspace and editor visible");
+    const geometry=await wait(()=>a.ev(`(()=>{const t=document.querySelector(".workspace-leaf.mod-active .compressed-toolbar"),h=[...document.querySelectorAll(".cw-pane-heading")].find(e=>e.getClientRects().length);if(!t||!h)return false;const l=h.getBoundingClientRect(),r=t.getBoundingClientRect(),row=t.closest(".view-header")||t.parentElement;return {left:l.toJSON(),right:r.toJSON(),rightRow:row.getBoundingClientRect().toJSON(),font:getComputedStyle(h).fontSize};})()`),"workspace and editor visible");
     console.log("Workspace toolbar geometry",JSON.stringify(geometry));
     assert(Math.abs((geometry.left.top+geometry.left.bottom)/2-(geometry.right.top+geometry.right.bottom)/2)<=2,JSON.stringify(geometry));
     assert(Math.abs(geometry.left.height-geometry.rightRow.height)<=2,JSON.stringify(geometry));
