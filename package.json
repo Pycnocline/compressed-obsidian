@@ -12,6 +12,7 @@
     "agent:server": "node agent-server/server.mjs",
     "test:admin-host": "node tests/sync-admin-host.mjs",
     "test:sync-host": "node tests/sync-host.mjs",
+    "test:turn-host": "node tests/turn-host.mjs",
     "test:s3": "node --experimental-transform-types --disable-warning=ExperimentalWarning tests/s3-integration.mjs"
   },
   "dependencies": {
