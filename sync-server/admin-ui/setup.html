@@ -2,6 +2,6 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Compressed Sync · 首次设置</title><link rel="stylesheet" href="/admin/style.css"><script src="/admin/setup.js" defer></script></head>
 <body><header><div><span class="eyebrow">COMPRESSED SYNC</span><h1>创建管理员账户</h1><p>首次设置同步服务</p></div></header><main><section class="setup-panel"><p>请选择管理员用户名和密码。此操作只执行一次，不影响已有同步仓库和账号。</p><form id="setup-form">
 <label>管理员用户名<input id="username" required autocomplete="username" maxlength="128"></label>
-<label>管理员密码<input id="password" required type="password" minlength="16" maxlength="1024" autocomplete="new-password"></label>
-<label>确认密码<input id="confirm" required type="password" minlength="16" maxlength="1024" autocomplete="new-password"></label>
-<p class="muted">密码至少 16 个字符。管理员与同步账户相互独立。</p><p id="setup-error" role="alert" class="error"></p><button id="submit" type="submit" class="primary">创建管理员</button></form><div id="complete" hidden><h2>管理员已创建</h2><p>请使用刚刚设置的账号密码登录。</p><a href="/admin/">进入管理后台</a></div></section></main></body></html>
+<label>管理员密码<input id="password" required type="password" maxlength="1024" autocomplete="new-password"></label>
+<label>确认密码<input id="confirm" required type="password" maxlength="1024" autocomplete="new-password"></label>
+<p class="muted">管理员与同步账户相互独立。</p><p id="setup-error" role="alert" class="error"></p><button id="submit" type="submit" class="primary">创建管理员</button></form><div id="complete" hidden><h2>管理员已创建</h2><p>请使用刚刚设置的账号密码登录。</p><a href="/admin/">进入管理后台</a></div></section></main></body></html>

@@ -41,8 +41,8 @@ function editVault(v){
 function editAccount(u){
  const choices=[];
  show(u?"编辑账户":"创建账户",()=>({route:"account",data:{username:username.value.trim(),password:password.value,enabled:enabled.checked,gc:gc.checked,vaults:choices.filter(x=>x.input.checked).map(x=>x.id)}}));
- const username=field("用户名",u?.username||"","text",!!u),password=field(u?"新密码（留空保持原密码）":"密码（至少 16 字符）","","password");
- password.autocomplete="new-password";password.minLength=16;password.required=!u;username.required=true;
+ const username=field("用户名",u?.username||"","text",!!u),password=field(u?"新密码（留空保持原密码）":"密码","","password");
+ password.autocomplete="new-password";password.maxLength=1024;password.required=!u;username.required=true;
  const enabled=check("启用账户",u?.enabled??true),gc=check("允许 GC 清理",u?.gc??false);gc.disabled=!state.gcEnabled;
  const group=node("fieldset");group.append(node("legend","可访问仓库"));$("fields").append(group);
  for(const v of state.vaults)choices.push({id:v.id,input:check(v.name+" ("+v.id+")",u?.vaults.includes(v.id)??false,group)});

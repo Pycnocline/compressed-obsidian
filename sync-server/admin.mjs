@@ -20,7 +20,7 @@ const sameOrigin=(origin,host)=>{try{return new URL(origin).host===host&&["http:
 const fail=(message,status=400)=>Object.assign(Error(message),{status});
 const empty=()=>({version:1,vaults:[],users:[]});
 const validLabel=v=>typeof v==="string"&&v.trim().length>0&&v.length<=160&&!/[\x00-\x1f]/.test(v);
-const validPassword=v=>typeof v==="string"&&v.length>=16&&v.length<=1024&&!/[\x00-\x1f]/.test(v);
+const validPassword=v=>typeof v==="string"&&v.length>0&&v.length<=1024&&!/[\x00-\x1f]/.test(v);
 const validHash=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 function validate(data,staticUsers){
   if(data?.version!==1||!Array.isArray(data.vaults)||data.vaults.length>256||!Array.isArray(data.users)||data.users.length>256)throw Error("Invalid administration registry");
@@ -67,7 +67,7 @@ async function stats(root,id){
 export function createAdministration({root,staticUsers,admin,enableGc}){
   const enabled=!!admin;
   const setupMode=admin?.setup===true;
-  if(enabled&&!setupMode&&(!validUser(admin.username)||!validPassword(admin.password)))throw Error("Admin username and password (at least 16 characters) required");
+  if(enabled&&!setupMode&&(!validUser(admin.username)||!validPassword(admin.password)))throw Error("Admin username and non-empty password required");
   if(enabled&&!setupMode&&staticUsers.some(u=>u.username===admin.username))throw Error("Use a separate administration account");
   const file=join(root,".admin-registry.json");
   let data=empty(),generation=0,queue=Promise.resolve(),revoke=()=>{},verifying=0;
@@ -145,7 +145,7 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
       if(!sameOriginWrite(req)){json(res,403,{error:"Same-origin initialization request required"});return true;}
       const input=await readBody(req);
       if(!input||typeof input!=="object"||Array.isArray(input)){json(res,400,{error:"Invalid initialization request"});return true;}
-      if(!validUser(input.username)||input.username!==input.username.trim()||!validPassword(input.password)){json(res,400,{error:"Enter a valid username and password of at least 16 characters"});return true;}
+      if(!validUser(input.username)||input.username!==input.username.trim()||!validPassword(input.password)){json(res,400,{error:"Enter a valid username and non-empty password"});return true;}
       await serialized(async()=>{
         if(data.admin)throw fail("Administration is already initialized",409);
         if(staticUsers.some(u=>u.username===input.username)||data.users.some(u=>u.username===input.username))throw fail("Choose a username different from sync accounts");
@@ -198,7 +198,7 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
           if(!Array.isArray(input.vaults)||input.vaults.length>256||input.vaults.some(v=>!validVault(v))||new Set(input.vaults).size!==input.vaults.length||typeof input.enabled!=="boolean"||typeof input.gc!=="boolean")throw fail("Invalid account permissions");
           const available=new Set((await repositories()).map(v=>v.id));
           if(input.vaults.some(v=>!available.has(v)))throw fail("Choose existing repositories");
-          if(!previous&&!validPassword(input.password)||input.password!==undefined&&input.password!==""&&!validPassword(input.password))throw fail("Password must contain at least 16 characters");
+          if(!previous&&!validPassword(input.password)||input.password!==undefined&&input.password!==""&&!validPassword(input.password))throw fail("Password must not be empty or contain control characters (maximum 1024 characters)");
           if(!previous&&next.users.length>=256)throw fail("Managed account limit reached");
           const item={username:input.username,vaults:input.vaults,enabled:input.enabled,gc:input.gc&&enableGc,salt:previous?.salt,hash:previous?.hash};
           if(input.password){item.salt=randomBytes(32).toString("hex");item.hash=(await derive(input.password,Buffer.from(item.salt,"hex"),32)).toString("hex");}
