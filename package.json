@@ -1,6 +1,6 @@
 {
   "name": "compressed-obsidian",
-  "version": "0.16.14",
+  "version": "0.16.15",
   "private": true,
   "type": "module",
   "scripts": {
@@ -16,6 +16,7 @@
     "test:s3": "node --experimental-transform-types --disable-warning=ExperimentalWarning tests/s3-integration.mjs"
   },
   "dependencies": {
+    "@codemirror/commands": "6.11.2",
     "@codemirror/language-data": "6.5.2",
     "@lexical/react": "0.48.0",
     "@lexical/rich-text": "0.48.0",

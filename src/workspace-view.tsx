@@ -254,13 +254,14 @@ function ResourceTile({store,r,mode,view,onOpen,depth=0,expanded,onExpand,edit,c
   const selected=view.selected===r.id;
   const detail=mode==="summary"||mode==="cards";
   const image=mode==="gallery"||mode==="cards"||(mode==="summary"&&view.showImages&&(r.kind==="image"||store.children(r.id).some(x=>x.kind==="image")));
-  const children=r.kind==="note"?store.children(r.id).filter(x=>!x.archived).length:0;
+  const attachments=r.kind==="note"?store.children(r.id).filter(x=>!x.archived):[];
+  const children=attachments.length;
   const hasMeta=view.showDate||!!r.tasks?.total||view.showTags&&r.tags.length>0;
   const attachmentMarker=mode==="list"&&children>0;
-  const attachmentLabel=children+" "+tr(children===1?"attachment":"attachments","个附件");
+  const attachmentLabel=[children+" "+tr(children===1?"attachment":"attachments","个附件"),...attachments.map(a=>store.displayTitle(a))].join("\n");
   // The marker uses only Obsidian's tooltip; the note title is a separate
   // sibling so neither the native title nor another tooltip is inherited.
-  const attachmentTip=useCallback((el:HTMLSpanElement|null)=>{if(el)setTooltip(el,attachmentLabel,{placement:"top"});},[attachmentLabel]);
+  const attachmentTip=useCallback((el:HTMLSpanElement|null)=>{if(el)setTooltip(el,attachmentLabel,{placement:"top",classes:["cw-attachment-tooltip"]});},[attachmentLabel]);
   return <div className={"cw-resource cw-resource-"+mode+(selected?" is-active":"")} data-resource-id={r.id} data-resource-kind={r.kind} {...tagDropHandlers(store,r.kind==="note"?r.id:undefined)}
     style={{"--cw-depth":depth,"--cw-custom-color":r.color,"--cw-custom-background":r.backgroundColor,"--cw-title-lines":view.titleLines,"--cw-preview-lines":view.previewLines} as CSSProperties} draggable={!Platform.isMobile}
     onDragStart={event=>{event.dataTransfer.setData(dragType,r.id);if(sourceCollection)event.dataTransfer.setData(memberDragType,sourceCollection);event.dataTransfer.effectAllowed="all";}}>

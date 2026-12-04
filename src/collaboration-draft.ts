@@ -90,6 +90,8 @@ export type DraftBridge={
   markdown:()=>string;
   patch:(expected:string,next:string,mirror:boolean)=>string|undefined;
   canMirror:()=>boolean;
+  sourceSelection?:(source:string)=>{anchor:number;head:number}|undefined;
+  restoreSourceSelection?:(source:string,range:{anchor:number;head:number})=>boolean;
 };
 /** The supplied importer uses the exact MDXEditor visitors already registered
  * for this note. Parse into a detached container before touching any live

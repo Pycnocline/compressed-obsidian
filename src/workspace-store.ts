@@ -571,7 +571,7 @@ export class WorkspaceStore extends Component {
     if(scope!==ARCHIVED_SCOPE&&["tree","list","summary"].includes(view.mode)&&view.kind==="all"&&!view.filter){
       const visibleNotes=new Set(visibleResources(base,view).filter(r=>r.kind==="note").map(r=>r.id));
       const nested=(r:Resource)=>[...this.parents.get(r.id)||[],...r.derivedFrom||[]].some(id=>visibleNotes.has(id));
-      if(view.mode==="tree")candidates=base.filter(r=>r.kind==="note"||!nested(r));
+      if(view.mode==="tree"||view.mode==="list"&&scope!==RECENT_SCOPE&&scope!==SHORTCUT_SCOPE)candidates=base.filter(r=>r.kind==="note"||!nested(r));
       else if(c&&view.mode==="summary"){
         const explicit=new Set(collectionResources(c,this.all).map(r=>r.id));
         candidates=base.filter(r=>r.kind==="note"||explicit.has(r.id)||!nested(r));

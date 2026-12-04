@@ -25,7 +25,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.MOBILE_SEARCH_ONLY==="1"&&!name.startsWith("Logical search and mobile tags")||process.env.WORKSPACE_HIERARCHY_ONLY==="1"&&!name.startsWith("Workspace hierarchy")||process.env.WORKSPACE_FIX_ONLY==="1"&&!name.startsWith("Workspace migration and IME")||process.env.AGENT_ONLY==="1"&&!name.startsWith("Agent collaboration")||process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.TOOLBAR_ONLY==="1"&&!name.startsWith("Registered toolbar commands")||process.env.MOBILE_SEARCH_ONLY==="1"&&!name.startsWith("Logical search and mobile tags")||process.env.WORKSPACE_HIERARCHY_ONLY==="1"&&!name.startsWith("Workspace hierarchy")||process.env.WORKSPACE_FIX_ONLY==="1"&&!name.startsWith("Workspace migration and IME")||process.env.AGENT_ONLY==="1"&&!name.startsWith("Agent collaboration")||process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true,vaultName="vault"){
   const vault=join(root,name,vaultName),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -1668,6 +1668,77 @@ try{
       await close(host,dir+"/Layout.docx");await update({officePreviewMode:"basic",officePreviewServer:""});
     }
   });
+  await step("Registered toolbar commands use the native registry and rich-text selection",async()=>{
+    const fixtureId="cw-toolbar-fixture",manifest={id:fixtureId,name:"Toolbar fixture",version:"1.0.0",minAppVersion:"1.8.7",author:"Test",description:"Host-only fixture",isDesktopOnly:false};
+    const fixtureCode='module.exports=class extends require("obsidian").Plugin{onload(){this.addCommand({id:"global",name:"Global test",icon:"star",callback:()=>window.__cwGlobal=(window.__cwGlobal||0)+1});this.addCommand({id:"replace",name:"Replace selection",icon:"pencil",editorCallback:(editor,view)=>{window.__cwSelection={value:editor.getSelection(),cursor:editor.getCursor("from"),ctx:view.editor===editor,file:view.file.path};editor.replaceSelection("REPLACED");}});this.addCommand({id:"checked",name:"Checked command",icon:"check",editorCheckCallback:(checking,editor)=>{if(!editor.somethingSelected())return false;if(!checking)editor.replaceSelection("CHECKED");return true;}});this.addCommand({id:"async",name:"Async command",icon:"clock",editorCallback:async editor=>{await new Promise(r=>setTimeout(r,80));editor.replaceSelection("ASYNC");}});}}';
+    const ids=["global","replace","checked","async"].map(x=>fixtureId+":"+x);
+    for(const [h,mobile] of [[a,false],[b,true]]){
+      const path="Toolbar fixture.md",file=JSON.stringify(path),body="Alpha beta gamma.\n\n**bold** and beta again.\n";
+      await h.ev(expression("const dir=app.vault.configDir+'/plugins/"+fixtureId+"',a=app.vault.adapter;await a.mkdir(dir);await a.write(dir+'/manifest.json',"+JSON.stringify(JSON.stringify(manifest))+");await a.write(dir+'/main.js',"+JSON.stringify(fixtureCode)+");await app.plugins.loadManifest(dir);await app.plugins.enablePluginAndSave("+JSON.stringify(fixtureId)+");window.__cwOldToolbar=app.vault.getConfig('mobileToolbarCommands');app.vault.setConfig('mobileToolbarCommands',[...window.__cwOldToolbar,..."+JSON.stringify(ids)+"]);const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:'header'});await app.vault.create("+file+","+JSON.stringify(body)+");const l=app.workspace.getLeaf(false);await l.openFile(app.vault.getFileByPath("+file+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(l,{focus:false})"));
+      const rich="document.querySelector('.workspace-leaf.mod-active .compressed-note-content')";
+      const btn=id=>"document.querySelector('.workspace-leaf.mod-active [data-cw-command-id=\""+fixtureId+":"+id+"\"]')";
+      // On some phone layouts the toolbar lives in the native view header,
+      // not the editor's root; both locations are within the active leaf.
+      await wait(()=>h.ev("!!"+rich+"?.__lexicalEditor&&!!"+btn("global")),"third-party command rendered");
+      assert(await h.ev(btn("global")+".querySelector('svg').classList.contains('lucide-star')"));
+      await h.ev(btn("global")+".click()");assert.equal(await h.ev("window.__cwGlobal"),1);
+      const select=async(index,from,to)=>{
+        await h.ev(expression("const root="+rich+",e=root.__lexicalEditor;root.focus();e.update(()=>{const t=e.getEditorState()._nodeMap.get('root').getAllTextNodes()["+index+"];t.select("+from+","+to+")},{discrete:true})"));
+      };
+      await select(0,6,10);
+      await h.ev(btn("replace")+".click()");
+      await wait(async()=> (await disk(h,path)).includes("Alpha REPLACED gamma."),"replace selected first occurrence").catch(async e=>{console.log("toolbar diagnostics",await h.ev("JSON.stringify({selection:window.__cwSelection,notice:[...document.querySelectorAll('.notice')].map(x=>x.textContent),body:"+rich+"?.textContent})"));throw e;});
+      assert.deepEqual(await h.ev("window.__cwSelection"),{value:"beta",cursor:{line:0,ch:6},ctx:true,file:path});
+      assert((await disk(h,path)).includes("**bold** and beta again."));
+      // Native editorCheckCallback and awaited callbacks use the same bridge.
+      await select(0,6,14);await h.ev(btn("checked")+".click()");
+      await wait(async()=> (await disk(h,path)).includes("Alpha CHECKED gamma."),"editor check callback");
+      await select(0,6,13);await h.ev(btn("async")+".click()");
+      await wait(async()=> (await disk(h,path)).includes("Alpha ASYNC gamma."),"async callback");
+      // Read-mode transition does not leak or duplicate the replacement strip.
+      await h.ev(expression("const l=app.workspace.activeLeaf,s=l.getViewState();await l.setViewState({...s,state:{...s.state,mode:'preview'}})"));
+      await wait(()=>h.ev("!"+btn("global")),"read mode retains native chrome");
+      await h.ev(expression("const l=app.workspace.activeLeaf,s=l.getViewState();await l.setViewState({...s,state:{...s.state,mode:'source',source:false}})"));
+      await wait(()=>h.ev("!!"+btn("global")),"returns to rich toolbar");
+      if(mobile){
+        await h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:'keyboard'})"));
+        await h.ev(rich+".focus()");
+        await wait(()=>h.ev("!!"+btn("global")+"?.closest('.compressed-toolbar-keyboard')"),"registered commands in keyboard toolbar");
+      }
+      // Commands disappear when removed from the native configuration or unloaded.
+      await h.ev("app.vault.setConfig('mobileToolbarCommands',app.vault.getConfig('mobileToolbarCommands').filter(id=>id!=="+JSON.stringify(ids[0])+"))");
+      await wait(()=>h.ev("!"+btn("global")),"native configuration removal reflected");
+      await h.ev(expression("await app.plugins.disablePluginAndSave("+JSON.stringify(fixtureId)+");app.vault.setConfig('mobileToolbarCommands',window.__cwOldToolbar)"));
+      await wait(()=>h.ev("!"+btn("replace")),"unloaded plugin command disappears");
+      await close(h,path);
+    }
+    // The command adapter must write to the adopted Lexical/Yjs room, not
+    // just the local Markdown mirror.
+    const path="Toolbar collaboration fixture.md",name=JSON.stringify(path),body="Alpha beta gamma.\n\n**bold** and beta again.\n";
+    const rich="document.querySelector('.workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content')";
+    const session=controller+".collaborationFor("+name+")";
+    const btn=id=>"document.querySelector('.workspace-leaf.mod-active [data-cw-command-id=\\\""+fixtureId+":"+id+"\\\"]')";
+    try{
+      for(const [host,username] of [[a,"desktop"],[b,"phone"]]){
+        await settings(host,{syncBackend:"selfhost",url,username,allowHttp:true,collaborationMode:"off",autoSync:false,liveSync:false,collaborationName:"Toolbar "+username});
+        await host.ev(controller+".setCredentials("+JSON.stringify(username+"-fixture")+","+JSON.stringify(phrase)+")");
+        await host.ev(expression("await app.plugins.enablePluginAndSave("+JSON.stringify(fixtureId)+");app.vault.setConfig('mobileToolbarCommands',[...window.__cwOldToolbar,..."+JSON.stringify(ids)+"]);const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:'header'});await app.vault.create("+name+","+JSON.stringify(body)+")"));
+        await settings(host,{collaborationMode:"sync"});
+        await host.ev(expression("const l=app.workspace.getLeaf(false);await l.openFile(app.vault.getFileByPath("+name+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(l,{focus:false});document.activeElement?.blur()"));
+        await wait(()=>host.ev(session+"?.adopted&&"+session+"?.confirmed&&!!"+btn("replace")),"toolbar room adopted "+username);
+        await host.ev("window.__cwToolbarSession="+session+";true");
+      }
+      await a.ev(expression("const root="+rich+",e=root.__lexicalEditor;root.focus();e.update(()=>e.getEditorState()._nodeMap.get('root').getAllTextNodes()[0].select(6,10),{discrete:true})"));
+      await a.ev(btn("replace")+".click()");
+      await wait(async()=>{const x=await disk(a,path),y=await disk(b,path);return x===y&&x.includes("Alpha REPLACED gamma.")&&x.includes("**bold** and beta again.");},"toolbar CRDT propagation",20000);
+      for(const host of [a,b])assert(await host.ev("window.__cwToolbarSession==="+session+"&&"+session+"?.editable"),"command keeps adopted room");
+    }finally{
+      for(const host of [a,b]){
+        await close(host,path);await settings(host,{collaborationMode:"off"});
+        await host.ev(expression("await app.plugins.disablePluginAndSave("+JSON.stringify(fixtureId)+");app.vault.setConfig('mobileToolbarCommands',window.__cwOldToolbar)"));
+      }
+    }
+  });
   await step("Workspace hierarchy, keyboard, compact list, tags and hard breaks",async()=>{
     for(const mobile of [false,true]){
       const h=await launch(mobile?"hierarchy-phone":"hierarchy-desktop",mobile,false);
@@ -1682,8 +1753,9 @@ try{
         await wait(()=>h.ev("!!"+q(res(fixture.id))+"&&!!"+q(res(fixture.aid))),"compact notes rendered");
         const dims=await h.ev("(()=>{const a="+q(res(fixture.id))+",b="+q(res(fixture.aid))+";return {a:a.getBoundingClientRect().height,b:b.getBoundingClientRect().height,marker:!!b.querySelector('.cw-attachment-marker'),toggle:!!b.querySelector('[aria-label=\"Referenced attachments\"]')}})()");
         assert.equal(dims.a,dims.b);assert(dims.marker&&!dims.toggle,JSON.stringify(dims));
+        assert(await h.ev("!document.querySelector('.cw-resource-list[data-resource-kind=other]')"),"compact list does not duplicate referenced attachments");
         const marker=res(fixture.aid)+" .cw-attachment-marker";
-        assert(await h.ev("(()=>{const m="+q(marker)+";return m.getAttribute('aria-label')==='1 attachment'&&!m.closest('[title]')&&!m.querySelector('[title]')&&m.parentElement.querySelector('.cw-resource-title').title==='Attached note'})()"),"attachment has exactly one tooltip source and title is limited to the note text");
+        assert(await h.ev("(()=>{const m="+q(marker)+";return m.getAttribute('aria-label')==='1 attachment\\nAttached.txt'&&!m.closest('[title]')&&!m.querySelector('[title]')&&m.parentElement.querySelector('.cw-resource-title').title==='Attached note'})()"),"attachment has exactly one tooltip source and title is limited to the note text");
         if(!mobile){
           await h.send("Page.bringToFront");await h.ev(q(marker)+".scrollIntoView({block:'center'})");
           await sleep(250);
@@ -1694,8 +1766,8 @@ try{
           await sleep(150);
           await h.send("Input.dispatchMouseEvent",{type:"mouseMoved",x:point.x,y:point.y});
           const tips=()=>h.ev("[...document.querySelectorAll('.tooltip')].filter(e=>e.getBoundingClientRect().width>0&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).opacity!=='0').map(e=>e.textContent.trim())");
-          await wait(async()=>JSON.stringify(await tips())===JSON.stringify(["1 attachment"]),"single attachment tooltip",8000);
-          await sleep(700);assert.deepEqual(await tips(),["1 attachment"]);
+          await wait(async()=>JSON.stringify(await tips())===JSON.stringify(["1 attachment\nAttached.txt"]),"single attachment tooltip",8000);
+          await sleep(700);assert.deepEqual(await tips(),["1 attachment\nAttached.txt"]);
           await h.send("Input.dispatchMouseEvent",{type:"mouseMoved",x:5,y:5});
         }
         await nav();

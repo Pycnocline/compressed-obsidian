@@ -33,6 +33,12 @@ import {makeDraftBridge,type DraftBridge} from "./collaboration-draft";
 // @ts-expect-error runtime export omitted from the declaration bundle
 import {importMarkdownToLexical,mdastExtensions$} from "@mdxeditor/editor";
 import {markdown$,importVisitors$,syntaxExtensions$,jsxComponentDescriptors$,jsxKindMismatchPolicy$,directiveDescriptors$,codeBlockEditorDescriptors$,defaultCodeBlockLanguage$} from "@mdxeditor/editor";
+import {captureToolbarSelection,restoreToolbarSelection} from "./toolbar-selection";
+import {RegisteredToolbarCommands} from "./toolbar-commands";
+import {exportVisitors$,jsxIsAvailable$} from "@mdxeditor/editor";
+// Runtime exports of the pinned MDXEditor version, omitted from its API declarations.
+// @ts-expect-error runtime export omitted from the declaration bundle
+import {exportMarkdownFromLexical,toMarkdownExtensions$,toMarkdownOptions$} from "@mdxeditor/editor";
 import {collaborativeRichPlugin} from "./collaboration-binding";
 import type {CollaborationSession} from "./collaboration-session";
 
@@ -84,7 +90,7 @@ const hardBreakPlugin=realmPlugin({
   });}
 });
 
-const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:(bridge:DraftBridge)=>void }>({
+const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:(bridge:DraftBridge)=>void;runCommand:(id:string)=>void }>({
   init(realm, options) {
     if (!options) return;
     realm.pubIn({
@@ -98,12 +104,20 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
             directiveDescriptors:realm.getValue(directiveDescriptors$),codeBlockEditorDescriptors:realm.getValue(codeBlockEditorDescriptors$),
             defaultCodeBlockLanguage:realm.getValue(defaultCodeBlockLanguage$)
           }));
+          const exportMarkdown=(visitors=realm.getValue(exportVisitors$))=>exportMarkdownFromLexical({
+            root:$getRoot(),visitors,jsxComponentDescriptors:realm.getValue(jsxComponentDescriptors$),
+            jsxIsAvailable:realm.getValue(jsxIsAvailable$),toMarkdownExtensions:realm.getValue(toMarkdownExtensions$),
+            toMarkdownOptions:realm.getValue(toMarkdownOptions$)
+          }).trim();
+          bridge.sourceSelection=source=>realm.getValue(activeEditor$)&&realm.getValue(activeEditor$)!==editor?undefined:
+            captureToolbarSelection(editor,realm.getValue(currentSelection$),exportMarkdown,realm.getValue(exportVisitors$),source);
+          bridge.restoreSourceSelection=(source,range)=>restoreToolbarSelection(editor,exportMarkdown,realm.getValue(exportVisitors$),source,range);
           queueMicrotask(()=>options.onReady(bridge));
         }
       }),
       [addTopAreaChild$]: () => createPortal(
         <ToolbarRoot className="mdxeditor-toolbar compressed-toolbar" aria-labelledby={options.toolbarLabelId}>
-          <Toolbar getEditor={() => realm.getValue(activeEditor$) ?? realm.getValue(rootEditor$)} getSelection={() => realm.getValue(currentSelection$)} />
+          <Toolbar getEditor={() => realm.getValue(activeEditor$) ?? realm.getValue(rootEditor$)} getSelection={() => realm.getValue(currentSelection$)} runCommand={options.runCommand} />
         </ToolbarRoot>,
         options.toolbar,
       ),
@@ -273,7 +287,7 @@ function focusInsertedBlock(editor: LexicalEditor, key: string) {
 function ToolbarButton({title,onClick,disabled=false,children,className}:{title:string;onClick:()=>void;disabled?:boolean;children:ReactNode;className?:string}){
   return <ToolbarActionButton type="button" className={className} data-toolbar-item aria-label={title} disabled={disabled} onMouseDown={e=>e.preventDefault()} onClick={onClick}>{children}</ToolbarActionButton>;
 }
-function Toolbar({ getEditor, getSelection }: { getEditor: () => LexicalEditor | null; getSelection: () => RangeSelection | null }) {
+function Toolbar({ getEditor, getSelection,runCommand }: { getEditor: () => LexicalEditor | null; getSelection: () => RangeSelection | null; runCommand:(id:string)=>void }) {
   const note = useContext(NoteContext);
   const insert = usePublisher(insertMarkdown$);
   const blockType = useCellValue(currentBlockType$);
@@ -372,6 +386,7 @@ function Toolbar({ getEditor, getSelection }: { getEditor: () => LexicalEditor |
       <ToolbarButton title={tr("Insert Code Block","插入代码块")} disabled={inTable||inCode||readOnly} onClick={()=>insertBlock("code")}><EditorIcon name="square-code"/></ToolbarButton>
       <InsertThematicBreak />
       <InsertFrontmatter />
+      {note&&<><Separator/><RegisteredToolbarCommands app={note.app} view={note.view} run={runCommand} readOnly={readOnly}/></>}
     </>
   );
 }
@@ -407,13 +422,14 @@ interface RichEditorProps {
   contentLabelId: string;
   toolbarLabelId: string;
   onEditTags:()=>void;
+  onToolbarCommand:(id:string)=>void;
   onChange: (markdown: string, initial: boolean) => void;
   onError: (error: unknown) => void;
   onReady:(bridge:DraftBridge)=>void;
   collaboration?:CollaborationSession;
 }
 
-export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, toolbarLabelId, onEditTags, onChange, onError, onReady, collaboration }: RichEditorProps) {
+export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, toolbarLabelId, onEditTags, onToolbarCommand, onChange, onError, onReady, collaboration }: RichEditorProps) {
   useEffect(()=>{
     const doc=toolbarHost.ownerDocument,win=doc.defaultView;
     if(!win)return;
@@ -491,7 +507,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
       portableImagePlugin(),hardBreakPlugin(),
       codeBlockPlugin({codeBlockEditorDescriptors:[{match:()=>true,priority:0,Editor:NativeCodeBlock}]}),
       markdownShortcutPlugin(),
-      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId,onReady }),
+      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId,onReady,runCommand:onToolbarCommand }),
       ...(collaboration?[collaborativeRichPlugin({session:collaboration,source,overlay,onError,onProjection:markdown=>onChange(markdown,false)})]:[]),
     ];
   }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, toolbarLabelId, view,collaboration,source]);

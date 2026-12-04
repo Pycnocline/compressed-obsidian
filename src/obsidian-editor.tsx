@@ -7,6 +7,8 @@ import { nativeReason, textChange, type NativeReason } from "./compatibility";
 import { preserveFormatting } from "./markdown-format";
 import { editorChanges } from "./sync-text";
 import { RichEditor } from "./rich-editor";
+import {ToolbarCommandEditor} from "./toolbar-command-editor";
+import {registeredCommand,executeRegisteredGlobalCommand} from "./toolbar-commands";
 import {canonicalDraft,mergeDraft,type DraftBridge} from "./collaboration-draft";
 import type {CollaborationSession} from "./collaboration-session";
 import { tr, type EditorSettings } from "./settings";
@@ -418,6 +420,49 @@ export class NoteEditor {
     }
   }
 
+  private async runToolbarCommand(surface:RenderSurface,view:MarkdownView,id:string){
+    const command=registeredCommand(this.app,id);if(!command)return;
+    const current=()=>!this.destroyed&&this.activeSurface===surface&&this.owner===view&&view.file?.path===surface.snapshot.path&&view.getMode()==="source";
+    if(!current())return;
+    this.activate();
+    try{
+      if(!command.editorCallback&&!command.editorCheckCallback){
+        if(!executeRegisteredGlobalCommand(this.app,id))new Notice(tr("Command unavailable","命令当前不可用"));
+        return;
+      }
+      const bridge=surface.bridge,before=this.cm.state.doc.toString();
+      const range=bridge?.sourceSelection?.(before);
+      if(!bridge||!range)throw Error(tr("Place the cursor in the note text, or use the native editor for this command.","请将光标置于笔记正文，或在原生编辑器中执行此命令。"));
+      const editor=new ToolbarCommandEditor(before,range.anchor,range.head);
+      const context=new Proxy(view,{get(target,key){if(key==="editor")return editor;const value=Reflect.get(target,key,target);return typeof value==="function"?value.bind(target):value;}});
+      let next:string;
+      try{
+        if(command.editorCheckCallback){
+          if(!command.editorCheckCallback(true,editor,context)){new Notice(tr("Command unavailable","命令当前不可用"));return;}
+          await command.editorCheckCallback(false,editor,context);
+        }else await command.editorCallback!(editor,context);
+      }finally{next=editor.finish();}
+      const selection=editor.offsets();
+      if(!current()||this.cm.state.doc.toString()!==before)throw Error(tr("The note changed during the command. Try again.","命令执行期间笔记已变化，请重试。"));
+      if(next!==before){
+        if(nativeReason(next)){
+          // Some registered commands introduce syntax intentionally handled
+          // by the native editor. Never bypass an active collaborative room.
+          if(this.collaborating(surface.snapshot.path)||this.stagedSurface)throw Error(tr("This command needs native Markdown editing.","此命令需要原生 Markdown 编辑模式。"));
+          this.cm.dispatch({changes:textChange(before,next),selection:{anchor:selection.anchor,head:selection.head},userEvent:"input.command"});
+          this.cm.focus();return;
+        }
+        const result=bridge.patch(bridge.markdown(),next,false);
+        if(result===undefined)throw Error(tr("The command could not be applied to rich text.","无法将命令修改应用到富文本。"));
+        this.accept(surface.snapshot,result,false);
+      }
+      if(current()){
+        bridge.restoreSourceSelection?.(next,selection);
+        surface.element.querySelector<HTMLElement>(".compressed-note-content")?.focus({preventScroll:true});
+      }
+    }catch(error){new Notice(error instanceof Error?error.message:String(error),5000);}
+  }
+
   private createSurface(snapshot:Snapshot,staging:boolean):RenderSurface{
     const doc=this.host.ownerDocument;
     const element=doc.createElement("div"),toolbar=doc.createElement("div");
@@ -455,6 +500,7 @@ export class NoteEditor {
         contentLabelId={this.contentLabel.id}
         toolbarLabelId={this.toolbarLabel.id}
         onEditTags={()=>{if(current()&&view.getMode()==="source")this.editTags(view,snapshot.path);}}
+        onToolbarCommand={id=>{if(current()&&this.activeSurface===surface)void this.runToolbarCommand(surface,view,id);}}
         onReady={bridge=>{if(current()){surface.bridge=bridge;if(!surface.ready){surface.ready=true;this.schedule();}}}}
         onChange={(value,initial)=>{
           if(!current())return;

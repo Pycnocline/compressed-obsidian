@@ -612,3 +612,5 @@ body:not(.cw-workspace-disabled) .workspace-leaf-content[data-type="search"]>.vi
 .cw-search-modes{display:flex;gap:4px;}
 .cw-search-modes>button{flex:1;min-width:0;box-shadow:none;}
 .cw-search-modes>button[aria-pressed=true]{color:var(--text-on-accent);background:var(--interactive-accent);}
+
+body .tooltip.cw-attachment-tooltip{white-space:pre-line;overflow-wrap:anywhere;text-align:start;max-width:min(360px,calc(100vw - 24px));}
