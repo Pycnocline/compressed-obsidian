@@ -1,8 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Compressed Sync · 首次设置</title><link rel="stylesheet" href="/admin/style.css"><script src="/admin/setup.js" defer></script></head>
 <body><header><div><span class="eyebrow">COMPRESSED SYNC</span><h1>创建管理员账户</h1><p>首次设置同步服务</p></div></header><main><section class="setup-panel"><p>请选择管理员用户名和密码。此操作只执行一次，不影响已有同步仓库和账号。</p><form id="setup-form">
-<label>初始化凭证<input id="token" type="password" required autocomplete="off" pattern="[a-f0-9]{64}" maxlength="64" spellcheck="false"></label>
-<p class="muted">在服务器部署目录执行 <code>docker compose exec sync cat /data/.admin-setup-token</code> 获取一次性凭证。</p>
 <label>管理员用户名<input id="username" required autocomplete="username" maxlength="128"></label>
 <label>管理员密码<input id="password" required type="password" minlength="16" maxlength="1024" autocomplete="new-password"></label>
 <label>确认密码<input id="confirm" required type="password" minlength="16" maxlength="1024" autocomplete="new-password"></label>

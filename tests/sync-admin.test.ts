@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {mkdtemp,readFile,rm,stat} from "node:fs/promises";
+import {mkdtemp,readFile,rm,stat,writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {WebSocket} from "ws";
@@ -60,7 +60,7 @@ test("administration manages isolated repositories and persistent hashed credent
   assert.equal((await post("account-delete",{username:old.username})).status,400);
 });
 
-test("first web visit securely creates exactly one persistent administrator and preserves existing data",async t=>{
+test("first web visit creates exactly one persistent administrator without a setup token and preserves existing data",async t=>{
  const root=await mkdtemp(join(tmpdir(),"cw-admin-setup-"));
  let server:any,origin="";
  const start=async(config:any)=>{server=createSyncServer({root,...config,enableGc:true,accounts:[{...old,vaults:["existing"],gc:true}]});await new Promise(r=>server.listen(0,"127.0.0.1",r));origin="http://127.0.0.1:"+server.address().port;};
@@ -73,18 +73,19 @@ test("first web visit securely creates exactly one persistent administrator and 
  const head=JSON.stringify({version:1,salt:"0".repeat(32),data:"opaque-before-initialization"});
  assert.equal((await fetch(origin+"/vault/notes/head.json",{method:"PUT",headers:{Authorization:basic(user),"If-None-Match":"*"},body:head})).status,201);
  const original=JSON.parse(await readFile(join(root,".admin-registry.json"),"utf8"));
+ const tokenPath=join(root,".admin-setup-token");
+ await writeFile(tokenPath,"a".repeat(64),{mode:0o600});
  await stop();await start({admin:{setup:true}});
  assert.equal((await request("/",undefined,undefined,{ })).status,200);
- const page=await request("/admin/");assert.equal(page.status,200);assert.match(await page.text(),/创建管理员账户/);assert.equal(page.headers.get("cache-control"),"no-store");
+ const page=await request("/admin/");assert.equal(page.status,200);const html=await page.text();assert.match(html,/创建管理员账户/);assert(!html.includes("初始化凭证")&&!html.includes('id="token"'));assert.equal(page.headers.get("cache-control"),"no-store");
  assert.equal((await request("/admin/setup.js")).status,200);
  assert.equal((await request("/admin/api/state",admin)).status,403);
  assert.equal((await request("/admin/api/vault",undefined,{id:"evil",name:"evil",enabled:true})).status,403);
- const tokenPath=join(root,".admin-setup-token"),token=(await readFile(tokenPath,"utf8")).trim();
- assert.match(token,/^[a-f0-9]{64}$/);assert.equal((await stat(tokenPath)).mode&0o777,0o600);
+ await assert.rejects(stat(tokenPath),{code:"ENOENT"},"legacy token removed on startup");
  const chosen={username:"my-admin",password:"chosen-fixture-password-234"};
- const input={...chosen,token};
+ const input={...chosen};
  const setup=(data:any,extra:Record<string,string>={})=>request("/admin/api/setup",undefined,data,extra);
- assert.equal((await setup({...input,token:"f".repeat(64)})).status,403);
+ assert.equal((await setup(null)).status,400);
  assert.equal((await setup(input,{Origin:"https://untrusted.example"})).status,403);
  assert.equal((await setup(input,{"X-CW-Admin":"0"})).status,403);
  assert.equal((await setup({...input,password:"short"})).status,400);
@@ -92,14 +93,14 @@ test("first web visit securely creates exactly one persistent administrator and 
  assert.equal((await setup({...input,username:old.username})).status,400);
  assert.equal((await request("/v1/vaults",user)).status,200);
  await stop();await start({admin:{setup:true}});
- assert.equal((await readFile(tokenPath,"utf8")).trim(),token,"initialization token survives restart");
+ await assert.rejects(stat(tokenPath),{code:"ENOENT"},"no token generated after restart");
  const race=await Promise.all([setup(input),setup({...input,username:"another-admin"})]);
  assert.deepEqual(race.map(x=>x.status).sort(),[201,409]);
  const winner=race[0].status===201?chosen:{...chosen,username:"another-admin"};
  const registry=JSON.parse(await readFile(join(root,".admin-registry.json"),"utf8"));
  assert.deepEqual(registry.vaults,original.vaults);assert.deepEqual(registry.users,original.users);
  assert.equal(registry.admin.username,winner.username);assert.match(registry.admin.salt,/^[a-f0-9]{64}$/);assert.match(registry.admin.hash,/^[a-f0-9]{64}$/);
- assert(!JSON.stringify(registry).includes(chosen.password));assert(!JSON.stringify(registry).includes(token));
+ assert(!JSON.stringify(registry).includes(chosen.password));assert(!JSON.stringify(registry).includes("a".repeat(64)));
  await assert.rejects(stat(tokenPath),{code:"ENOENT"});
  assert.equal((await setup(input)).status,409);
  assert.equal((await request("/admin/")).status,401);

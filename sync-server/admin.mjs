@@ -69,30 +69,18 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
   const setupMode=admin?.setup===true;
   if(enabled&&!setupMode&&(!validUser(admin.username)||!validPassword(admin.password)))throw Error("Admin username and password (at least 16 characters) required");
   if(enabled&&!setupMode&&staticUsers.some(u=>u.username===admin.username))throw Error("Use a separate administration account");
-  const file=join(root,".admin-registry.json"),tokenFile=join(root,".admin-setup-token");
-  let data=empty(),generation=0,queue=Promise.resolve(),revoke=()=>{},verifying=0,setupToken="";
-  const removeSetupToken=async()=>{try{await unlink(tokenFile);}catch(e){if(e.code!=="ENOENT")console.warn("Could not remove obsolete setup token file");}};
+  const file=join(root,".admin-registry.json");
+  let data=empty(),generation=0,queue=Promise.resolve(),revoke=()=>{},verifying=0;
   const cache=new Map();
   const ready=(async()=>{
     // Load managed credentials even if the web administration endpoint was
     // disabled later, so existing clients do not unexpectedly lose access.
     try{const s=await stat(file);if(s.size>1024*1024)throw Error("Administration registry too large");data=validate(JSON.parse(await readFile(file,"utf8")),staticUsers);}
     catch(e){if(e.code!=="ENOENT")throw e;}
-    if(data.admin){await removeSetupToken();return;}
-    if(!enabled)return;
-    if(!setupMode){
-      if(data.users.some(u=>u.username===admin.username))throw Error("Administration account conflicts with a managed sync account");
-      return;
-    }
-    await mkdir(root,{recursive:true,mode:0o700});
-    try{setupToken=(await readFile(tokenFile,"utf8")).trim();}
-    catch(e){
-      if(e.code!=="ENOENT")throw e;
-      setupToken=randomBytes(32).toString("hex");
-      const h=await open(tokenFile,"wx",0o600);
-      try{await h.writeFile(setupToken+"\n");await h.sync();}finally{await h.close();}
-    }
-    if(!validHash(setupToken))throw Error("Invalid initialization token file");
+    // Remove the obsolete initialization credential from earlier releases.
+    try{await unlink(join(root,".admin-setup-token"));}catch(e){if(e.code!=="ENOENT")console.warn("Could not remove obsolete setup token file");}
+    if(data.admin||!enabled)return;
+    if(!setupMode&&data.users.some(u=>u.username===admin.username))throw Error("Administration account conflicts with a managed sync account");
   })();
   // Mark the rejection observed; every endpoint still awaits the same promise.
   void ready.catch(()=>{});
@@ -156,14 +144,13 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
       if(req.method!=="POST"){json(res,405,{error:"POST required"});return true;}
       if(!sameOriginWrite(req)){json(res,403,{error:"Same-origin initialization request required"});return true;}
       const input=await readBody(req);
-      if(!input||typeof input!=="object"||typeof input.token!=="string"||!validHash(input.token)||!same(input.token,setupToken)){json(res,403,{error:"Invalid initialization token"});return true;}
+      if(!input||typeof input!=="object"||Array.isArray(input)){json(res,400,{error:"Invalid initialization request"});return true;}
       if(!validUser(input.username)||input.username!==input.username.trim()||!validPassword(input.password)){json(res,400,{error:"Enter a valid username and password of at least 16 characters"});return true;}
       await serialized(async()=>{
         if(data.admin)throw fail("Administration is already initialized",409);
         if(staticUsers.some(u=>u.username===input.username)||data.users.some(u=>u.username===input.username))throw fail("Choose a username different from sync accounts");
         const salt=randomBytes(32).toString("hex"),hash=(await derive(input.password,Buffer.from(salt,"hex"),32)).toString("hex");
         await persist({...data,admin:{username:input.username,salt,hash}});
-        setupToken="";await removeSetupToken();
       });
       json(res,201,{ok:true});return true;
     }
