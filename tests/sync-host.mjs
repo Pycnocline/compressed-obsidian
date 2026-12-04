@@ -25,7 +25,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.WORKSPACE_HIERARCHY_ONLY==="1"&&!name.startsWith("Workspace hierarchy")||process.env.WORKSPACE_FIX_ONLY==="1"&&!name.startsWith("Workspace migration and IME")||process.env.AGENT_ONLY==="1"&&!name.startsWith("Agent collaboration")||process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.MOBILE_SEARCH_ONLY==="1"&&!name.startsWith("Logical search and mobile tags")||process.env.WORKSPACE_HIERARCHY_ONLY==="1"&&!name.startsWith("Workspace hierarchy")||process.env.WORKSPACE_FIX_ONLY==="1"&&!name.startsWith("Workspace migration and IME")||process.env.AGENT_ONLY==="1"&&!name.startsWith("Agent collaboration")||process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true,vaultName="vault"){
   const vault=join(root,name,vaultName),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -81,11 +81,12 @@ const assertClean=r=>{assert.deepEqual(r.conflicts,[],JSON.stringify(r));assert.
 try{
   server=createSyncServer({root:join(root,"remote"),enableGc:true,turn:process.env.TURN_TEST_URL?{urls:[process.env.TURN_TEST_URL],secret:process.env.TURN_TEST_SECRET}:undefined,accounts:[{username:"desktop",password:"desktop-fixture",vaults:["shared","peer-fixture","replicated-fixture","onboard-fixture","onboard-empty","agent-fixture"],gc:true},{username:"phone",password:"phone-fixture",vaults:["shared","peer-fixture","replicated-fixture","onboard-fixture","onboard-empty","agent-fixture"]},{username:"backup",password:"backup-fixture",vaults:["archive"]}]});
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
-  const url="http://127.0.0.1:"+server.address().port+"/vault/shared/",phrase="synthetic shared sync passphrase";
+  const url="http://127.0.0.1:"+server.address().port+"/vault/shared/";
+  const keyResponse=await fetch(url+"repository-key",{method:"POST",headers:{Authorization:"Basic "+Buffer.from("desktop:desktop-fixture").toString("base64"),"X-CW-Key":"1","X-CW-Create":"1"}});assert.equal(keyResponse.status,200);const phrase=(await keyResponse.json()).key;assert.match(phrase,/^[a-f0-9]{64}$/);
   const a=await launch("desktop",false),b=await launch("phone",true);
   for(const [host,username] of [[a,"desktop"],[b,"phone"]]){
     await wait(()=>host.ev("!!"+controller),username+" sync controller");
-    await settings(host,{url,username,allowHttp:true,autoSync:false,autoBackup:false});
+    await settings(host,{url,username,allowHttp:true,syncBackend:"selfhost",autoSync:false,autoBackup:false});
     await host.ev(controller+'.setCredentials('+JSON.stringify(username+"-fixture")+','+JSON.stringify(phrase)+')');
     await close(host,"Start.md");
   }
@@ -1201,7 +1202,7 @@ try{
       await input(host,"Repository URL",where);
       await input(host,"Username",username);
       await input(host,"Password",username+"-fixture");
-      await input(host,"Encryption passphrase",phrase);
+      assert(await host.ev("("+row("Encryption passphrase")+").closest('div[hidden]')!==null"),"selfhost does not request a passphrase");
       await input(host,"When to sync","manual","select");
       await input(host,"Collaboration service","sync","select");
       await host.ev(expression("const e=("+row("Allow insecure HTTP")+").querySelector('.checkbox-container');if(!e.classList.contains('is-enabled'))e.click()"));
@@ -1212,6 +1213,7 @@ try{
       const made=await origin.ev(expression("const s="+store+";await s.ready;const c=s.createCollection('Onboarding collection','folder');const f=await s.createNote('First connection note','collection:'+c.id,'Initial body\\n');s.addMembers(c.id,[s.resourceFor(f).id]);await app.vault.createBinary('Onboarding.bin',new Uint8Array([7,11,19]).buffer);await s.flush();return {path:f.path,id:s.resourceFor(f).id}"));
       await setup(origin,"desktop","create");await save(origin);await finished(origin);
       assert.equal(await origin.ev(controller+".report.pushed"),3);
+      assert(await origin.ev(expression("const c="+controller+";return /^[a-f0-9]{64}$/.test((await c.credentials(c.settings,'sync')).passphrase)")));
       assert.equal(await origin.ev(controller+".settings.initialSyncMode"),"create");
       await origin.ev("app.setting.close()");
       const initialHead=await origin.ev(expression("return (await (await "+controller+".remote()).head()).etag"));
@@ -1256,6 +1258,93 @@ try{
       for(const host of [origin,receiver]){host.ws?.close();try{process.kill(-host.child.pid,"SIGTERM");}catch{}}
     }
   });
+  await step("Logical search and mobile tags preserve titles and metadata",async()=>{
+    for(const mobile of [false,true]){
+      const h=await launch(mobile?"logical-phone":"logical-desktop",mobile,false);
+      const q=s=>"document.querySelector("+JSON.stringify(s)+")";
+      try{
+        const fixture=await h.ev(expression("const s="+store+";await s.ready;const c=s.createCollection('Virtual Research','folder');const f=await s.createNote('航空训练记录','collection:'+c.id,'独特全文标记 Flight training marker');const g=await s.createNote('Other note','all','Different body');await s.flush();const l=app.workspace.getLeaf(false);await l.openFile(f,{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(l,{focus:false});return {path:f.path,base:f.basename,id:s.resourceFor(f).id,other:g.path};"));
+        const rich=q(".workspace-leaf.mod-active .compressed-editor-active .compressed-note-content"),tagButton=q(".workspace-leaf.mod-active .cw-note-tags-button");
+        await wait(()=>h.ev("!!"+rich),"rich editor ready");
+        await wait(()=>h.ev("!!"+tagButton),"visible note tag button");
+        assert(await h.ev("document.querySelector('.workspace-leaf.mod-active .compressed-title-slot .inline-title').textContent==='航空训练记录'"));
+        if(mobile){
+          await h.ev("app.workspace.rightSplit.expand()");
+          await wait(()=>h.ev("document.querySelector('.workspace-drawer-header-name-text')?.textContent==='航空训练记录'"),"logical right drawer title");
+          await h.ev("app.workspace.rightSplit.collapse()");
+          await h.ev(expression("await app.plugins.disablePluginAndSave('compressed-obsidian')"));
+          const frames=await h.ev(expression(`const read=app.vault.read,adapterRead=app.vault.adapter.read;const delay=()=>new Promise(r=>setTimeout(r,650));
+            app.vault.read=async function(f){if(f.path==='Compressed Workspace/index.json')await delay();return read.call(this,f)};
+            app.vault.adapter.read=async function(p){if(p==='Compressed Workspace/index.json')await delay();return adapterRead.call(this,p)};
+            const frames=[];let done=false;const sample=()=>{const guard=document.body.classList.contains('cw-title-initializing');const visible=e=>e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility==='visible';if(guard||app.plugins.plugins['compressed-obsidian']?.workspaceController?.store?.initialized){frames.push({guard,titles:[...document.querySelectorAll('.workspace-leaf.mod-active .inline-title,.workspace-leaf.mod-active .view-header-title,.workspace-drawer-header-name-text')].filter(visible).map(e=>e.textContent),metadata:[...document.querySelectorAll('.markdown-source-view .metadata-container')].filter(visible).length});}if(!done)requestAnimationFrame(sample)};
+            try{sample();await app.plugins.enablePluginAndSave('compressed-obsidian');await ${store}.ready;await new Promise(r=>setTimeout(r,350));return frames;}finally{done=true;app.vault.read=read;app.vault.adapter.read=adapterRead;}`));
+          assert(frames.some(f=>f.guard),"delayed startup sampled");assert(!frames.some(f=>f.titles.some(t=>t.includes(fixture.base))||f.metadata>0),JSON.stringify(frames.filter(f=>f.titles.some(t=>t.includes(fixture.base))||f.metadata>0).slice(0,5)));
+          await wait(()=>h.ev("!!"+rich+"&&!!"+tagButton),"rich editor and tags restored after reload");
+          console.log("PASS mobile delayed-index startup: no visible physical title or native metadata");
+        }
+        await h.send("Page.bringToFront");await h.ev("window.focus();"+tagButton+".focus()");await sleep(150);
+        await h.ev(tagButton+".click()");
+        await wait(()=>h.ev("!!document.querySelector('.cw-action-page input[aria-label=\"New tag\"]')"),"tags action page");
+        const field=q(".cw-action-page input[aria-label='New tag']");
+        await h.ev(field+".focus()");
+        await h.send("Input.imeSetComposition",{text:"feixing",selectionStart:7,selectionEnd:7});
+        await h.send("Input.insertText",{text:"飞行/训练"});
+        const add="[...document.querySelectorAll('.cw-action-page button')].find(b=>b.textContent==='Add')";
+        await h.ev("("+add+").click()");
+        await wait(async()=> (await disk(h,fixture.path)).includes("飞行/训练"),"tag persisted",20000).catch(async e=>{console.log("TAG DIAGNOSTIC",await h.ev("({notices:[...document.querySelectorAll('.notice')].map(n=>n.textContent),active:document.activeElement?.outerHTML?.slice(0,500),page:document.querySelector('.cw-action-page')?.innerText})"));throw e;});
+        const chip=q(".cw-note-tag-chip button[aria-label='Remove tag #飞行/训练']");
+        await wait(()=>h.ev("!!"+chip+"&&!"+chip+".disabled"),"tag chip after metadata change");
+        assert((await disk(h,fixture.path)).includes("独特全文标记 Flight training marker"));
+        await h.ev(chip+".focus();"+chip+".click()");
+        await wait(async()=> !(await disk(h,fixture.path)).includes("飞行/训练"),"tag removed",15000).catch(async e=>{console.log("TAG REMOVE DIAGNOSTIC",await h.ev("({notices:[...document.querySelectorAll('.notice')].map(n=>n.textContent),panel:document.querySelector('.cw-action-page')?.innerText})"),JSON.stringify(await disk(h,fixture.path)));throw e;});
+        await wait(()=>h.ev("!!("+add+")&&!"+add+".disabled"),"tag add enabled");await h.ev("("+field+").value='flight/training';("+add+").click()");
+        await wait(async()=> (await disk(h,fixture.path)).includes("flight/training"),"second tag persisted");
+        await h.ev("document.querySelector('.cw-action-page .cw-action-back')?.click()");
+        if(await h.ev("!!document.querySelector('.cw-desktop-action-modal')")){
+          await h.send("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});await h.send("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+        }
+        await wait(()=>h.ev("!document.querySelector('.cw-action-page')"),"tag panel closed");
+        // The original core search command opens the replacement, even when
+        // no native search tab was previously visible.
+        await h.ev("app.commands.executeCommandById('global-search:open')");
+        await wait(()=>h.ev("!!document.querySelector('.cw-global-search input')"),"core command replaced by logical search");
+        const input=q(".cw-global-search input");
+        await h.ev(input+".focus()");
+        await h.send("Input.imeSetComposition",{text:"hangkong",selectionStart:8,selectionEnd:8});
+        await sleep(300);
+        assert.equal(await h.ev("app.workspace.getLeavesOfType('compressed-search')[0].view.getQuery()"),"");
+        await h.send("Input.insertText",{text:"航空"});
+        await wait(()=>h.ev("document.querySelector('.cw-search-hit-title')?.textContent.includes('航空训练记录')"),"logical title result");
+        const getResults=()=>h.ev("[...document.querySelectorAll('.cw-search-hit')].map(e=>({id:e.dataset.resourceId,text:e.innerText}))");
+        assert.equal((await getResults()).length,1);
+        const search=async query=>{await h.ev(input+".focus();"+input+".select()");await h.send("Input.insertText",{text:query});};
+        await search("content:独特全文标记");
+        await wait(()=>h.ev("document.querySelector('.cw-search-hit-snippet')?.textContent.includes('独特全文标记')"),"full body result");
+        assert(!(await getResults())[0].text.includes(fixture.base));
+        await search("tag:flight/training");
+        await wait(()=>h.ev("document.querySelector('.cw-search-hit-tags')?.textContent.includes('#flight/training')"),"tag search");
+        await search("folder:\"Virtual Research\"");
+        await wait(()=>h.ev("document.querySelector('.cw-search-hit-folder')?.textContent.includes('Virtual Research')"),"virtual folder result");
+        await search(fixture.base);
+        await wait(()=>h.ev("document.querySelector('.cw-global-search-status')?.textContent==='0 results'"),"physical UUID not searchable");
+        await search("content:marker");
+        await wait(()=>h.ev("!!document.querySelector('.cw-search-hit')"),"body matches");
+        await modify(h,fixture.path,(await disk(h,fixture.path)).replace("独特全文标记 Flight training marker","Changed text fresh marker"));
+        await search("content:fresh");
+        await wait(()=>h.ev("document.querySelector('.cw-search-hit-snippet')?.textContent.includes('fresh marker')"),"search refreshes after modify");
+        await h.ev("document.querySelector('.cw-search-hit').click()");
+        await wait(()=>h.ev("app.workspace.getActiveFile()?.path==="+JSON.stringify(fixture.path)),"open correct physical file from logical result");
+        // Toggle replacement off and on; core command and view lifecycle
+        // must restore without losing other host tabs.
+        await h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,workspaceEnabled:false});"));
+        await wait(()=>h.ev("app.workspace.getLeavesOfType('compressed-search').length===0"),"search replacement removed");
+        await h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,workspaceEnabled:true});"));
+        await h.ev("app.commands.executeCommandById('global-search:open')");
+        await wait(()=>h.ev("app.workspace.getLeavesOfType('compressed-search').length===1"),"search replacement restored");
+        console.log("PASS logical title/body/tag/folder search, IME, UUID exclusion, update/open and note tags",mobile?"phone":"desktop");
+      }finally{h.ws?.close();try{process.kill(-h.child.pid,"SIGTERM");}catch{}}
+    }
+  });
   await step("Theme compatibility preserves native palette and editor geometry on desktop and phone",async()=>{
     const fixtures=[{name:"Default",css:""},{name:"Geometry stress fixture",css:
       "body.theme-dark{--background-primary:#203040;--background-primary-alt:#263648;--background-secondary:#182838;--text-normal:#e5edf5;--font-text-size:19px;--line-height-normal:1.7;--background-modifier-border:#657585;--table-border-color:#657585;--file-line-width:620px;}"+
@@ -1294,6 +1383,9 @@ try{
             assert(metrics.toolbar.buttonHeight>=(mobile?40:16)&&metrics.toolbar.buttonHeight<=(mobile?52:40),"toolbar button geometry");
             assert.equal(metrics.toolbar.margin,"0px");
             assert.equal(metrics.toolbar.transform,"none");
+            const controls=await host.ev(`(()=>{const t=(${root}).querySelector('table[class*=_tableEditor_]');return [...t.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect(),c=getComputedStyle(b);return {w:r.width,h:r.height,radius:c.borderTopLeftRadius,shadow:c.boxShadow}})})()`);
+            assert(controls.length>=4);for(const c of controls)assert(Math.abs(c.w-(mobile?32:28))<1&&Math.abs(c.h-(mobile?32:28))<1&&parseFloat(c.radius)<=6&&c.shadow==="none","table control "+JSON.stringify(c));
+
           }
         }
       }finally{

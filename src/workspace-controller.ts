@@ -1,4 +1,4 @@
-import { Component, FileView, Notice, type App, type Plugin, type View, type WorkspaceLeaf, type ViewState } from "obsidian";
+import { Component, FileView, Notice, setIcon, type App, type Plugin, type View, type WorkspaceLeaf, type ViewState } from "obsidian";
 import { WorkspaceStore,collectionId,resourceOpenScope } from "./workspace-store";
 import { ResourceWorkspaceView, WORKSPACE_VIEW } from "./workspace-view";
 import { runWorkspace, reportWorkspaceError } from "./workspace-dialogs";
@@ -26,6 +26,9 @@ export class WorkspaceController extends Component {
   private createdLeaves=new Set<WorkspaceLeaf>();
   private disposed=false;
   private enabled:boolean;
+  openTags?:(file:import("obsidian").TFile)=>void;
+  private drawerTitles=new Map<HTMLElement,string>();
+  private tagButtons=new Map<FileView,HTMLElement>();
   constructor(private readonly plugin:Plugin,private readonly app:App,enabled:boolean){
     super();
     this.enabled=enabled;
@@ -45,19 +48,18 @@ export class WorkspaceController extends Component {
     this.registerEvent(this.app.workspace.on("editor-paste",(event,editor,info)=>{if(this.enabled)void this.store.importIntoNative(event,editor,info);}));
     this.registerEvent(this.app.workspace.on("editor-drop",(event,editor,info)=>{if(this.enabled)void this.store.importIntoNative(event,editor,info);}));
     this.unsubscribe=this.store.subscribe(this.schedule);
+    const root=document.body;
+    this.observer=new MutationObserver(changes=>{
+      if(!this.enabled||this.disposed)return;
+      const selector=".inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text,.metadata-container,.workspace-leaf-content,.view-header,.compressed-title-slot";
+      if(changes.some(change=>{
+        const target=change.target instanceof HTMLElement?change.target:change.target.parentElement;
+        return !!target?.closest(".inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text")||[...change.addedNodes].some(node=>node instanceof HTMLElement&&(node.matches(selector)||!!node.querySelector(selector)));
+      }))this.syncTitles();
+    });
+    this.observer.observe(root,{subtree:true,childList:true,characterData:true});
     this.app.workspace.onLayoutReady(()=>{
       if(this.disposed)return;
-      const root=document.querySelector(".workspace");
-      if(root){
-        this.observer=new MutationObserver(changes=>{
-          if(changes.some(change=>(change.target instanceof HTMLElement&&change.target.matches(".inline-title,.view-header-title,.workspace-tab-header-inner-title"))||[...change.addedNodes].some(node=>node instanceof HTMLElement&&(node.matches(".inline-title,.view-header-title,.view-header-title-container,.view-header-title-parent,.workspace-tab-header-inner-title,.view-content")||node.querySelector(".inline-title,.view-header-title,.view-header-title-container,.workspace-tab-header-inner-title"))))){
-            if(this.enabled&&!this.disposed)this.syncTitles();
-          }
-        });
-        this.observer.observe(root,{subtree:true,childList:true});
-      }
-      // Resolve titles before the first unguarded paint. The index loads
-      // independently of Obsidian's layout/metadata-cache restoration.
       void this.store.ready.then(()=>{
         if(this.disposed||!this.enabled)return;
         this.syncTitles();document.body.classList.remove("cw-title-initializing");
@@ -69,7 +71,7 @@ export class WorkspaceController extends Component {
   setEnabled(enabled:boolean){
     if(this.enabled===enabled)return;
     this.enabled=enabled;this.store.enabled=enabled;
-    if(enabled){this.autoOpenPending=true;this.schedule();}
+    if(enabled){this.autoOpenPending=true;document.body.classList.add("cw-title-initializing");void this.store.ready.then(()=>{if(this.enabled&&!this.disposed){this.syncTitles();document.body.classList.remove("cw-title-initializing");}});this.schedule();}
     else{this.autoOpenPending=false;document.body.classList.remove("cw-title-initializing");this.restoreTitles();void this.restoreExplorers();}
   }
   private readonly schedule=()=>{
@@ -151,7 +153,7 @@ export class WorkspaceController extends Component {
     this.originals.clear();this.createdLeaves.clear();
   }
   private desired(view:FileView):string|undefined{
-    if(!view.file||isMetadata(view.file.path))return;
+    if(!view.file||isMetadata(view.file.path)||["backlink","outgoing-link","outline","local-properties","properties"].includes(view.getViewType()))return;
     const title=this.store.titleFor(view.file);
     if(isManagedNote(view.file.path)||managedAssetHash(view.file.path)||title!==view.file.basename&&title!==view.file.name)return title;
   }
@@ -180,8 +182,23 @@ export class WorkspaceController extends Component {
         if(entry.element.parentElement!==container)container.insertBefore(entry.element,container.querySelector(".view-header-title"));
         container.classList.add("cw-virtual-path-active");
       }
-      const title=this.desired(view);
-      if(!title)return;
+      const title=this.desired(view),ready=this.store.initialized||this.store.storageBlocked;
+      // CSS guards each mobile title until it has been classified. Native
+      // files get a ready marker too, so disabling replacement is seamless.
+      const chrome=view.containerEl.querySelectorAll<HTMLElement>(".inline-title,.view-header-title");
+      if(ready)for(const el of chrome)el.classList.add("cw-title-ready");
+      const tab=(leaf as HostLeaf).tabHeaderEl?.querySelector<HTMLElement>(".workspace-tab-header-inner-title");
+      if(tab&&ready)tab.classList.add("cw-title-ready");
+      if(file?.extension==="md"&&!isMetadata(file.path)&&view.getViewType()==="markdown"&&ready){
+        const inline=view.containerEl.querySelector<HTMLElement>(".compressed-title-slot:has(.inline-title)");
+        const host=inline??view.containerEl.querySelector<HTMLElement>(".view-header > .view-actions");
+        if(host){
+          let button=this.tagButtons.get(view);
+          if(!button){button=host.ownerDocument.createElement("button");button.className="cw-note-tags-button clickable-icon";button.setAttribute("type","button");button.setAttribute("aria-label",tr("Edit note tags","编辑笔记标签"));button.title=tr("Edit note tags","编辑笔记标签");setIcon(button,"tags");button.onclick=()=>{if(view.file)this.openTags?.(view.file);};this.tagButtons.set(view,button);}
+          if(button.parentElement!==host)host.append(button);
+        }
+      }
+      if(!title||!ready)return;
       views.add(view);
       if(!this.displayMethods.has(view)){
         const original=view.getDisplayText;
@@ -195,9 +212,19 @@ export class WorkspaceController extends Component {
         if(!this.titles.has(element))this.bindTitle(element,view);
         this.titles.get(element)?.apply();
       }
-      const tab=(leaf as HostLeaf).tabHeaderEl?.querySelector<HTMLElement>(".workspace-tab-header-inner-title");
       if(tab){tabs.add(tab);this.tabTitles.set(tab,view);if(tab.textContent!==title)tab.textContent=title;}
     });
+    const active=this.app.workspace.getActiveFile();
+    if((this.store.initialized||this.store.storageBlocked)&&active){
+      for(const el of document.querySelectorAll<HTMLElement>(".workspace-drawer-header-name-text")){
+        if(!this.drawerTitles.has(el))this.drawerTitles.set(el,el.textContent??"");
+        const title=this.store.titleFor(active);
+        if(el.textContent!==title)el.textContent=title;el.classList.add("cw-title-ready");
+      }
+    }
+    // Drawer tab selectors for non-file views do not need logical titles.
+    for(const el of document.querySelectorAll<HTMLElement>(".workspace-tab-header-inner-title"))if(!el.closest(".workspace-tab-header[data-type=markdown]")&&this.store.initialized)el.classList.add("cw-title-ready");
+    for(const [view,button] of this.tagButtons)if(!view.containerEl.isConnected||!view.file||view.file.extension!=="md"){button.remove();this.tagButtons.delete(view);}
     for(const [container,entry] of this.breadcrumbs)if(!paths.has(container)){entry.element.remove();container.classList.remove("cw-virtual-path-active");this.breadcrumbs.delete(container);}
     for(const [element,binding] of this.titles)if(!seen.has(element)){binding.dispose();this.titles.delete(element);}
     for(const [view,method] of this.displayMethods)if(!views.has(view)){view.getDisplayText=method;this.displayMethods.delete(view);}
@@ -271,6 +298,10 @@ export class WorkspaceController extends Component {
   }
 
   private restoreTitles(){
+    for(const [el,old] of this.drawerTitles){if(el.isConnected){el.textContent=this.app.workspace.getActiveFile()?.basename??old;el.classList.remove("cw-title-ready");}}this.drawerTitles.clear();
+    for(const button of this.tagButtons.values())button.remove();this.tagButtons.clear();
+    document.querySelectorAll(".cw-title-ready").forEach(el=>el.classList.remove("cw-title-ready"));
+
     for(const [container,entry] of this.breadcrumbs){entry.element.remove();container.classList.remove("cw-virtual-path-active");}this.breadcrumbs.clear();
     for(const b of this.titles.values())b.dispose();this.titles.clear();
     for(const [view,method] of this.displayMethods)view.getDisplayText=method;this.displayMethods.clear();

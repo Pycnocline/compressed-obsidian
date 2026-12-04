@@ -89,6 +89,7 @@ export class NoteEditor {
     const document = cm.dom.ownerDocument;
     this.host = document.createElement("div");
     this.host.className = "compressed-editor-host";
+    this.cm.dom.classList.remove("cw-native-ready");
     this.mount = document.createElement("div");
     this.mount.className = "compressed-editor-mount";
     const scroll = document.createElement("div");
@@ -175,7 +176,7 @@ export class NoteEditor {
   /** Agent-reviewed changes use the same rich-text/CRDT writer as human
    * input. Writing the backing CodeMirror buffer directly would abort an
    * active room and could destroy remote edits. */
-  applyAgentEdit(previous:string,next:string):boolean {
+  applyAgentEdit(previous:string,next:string,propertyEdit=false):boolean {
     const view=this.owner,path=view?.file?.path;
     if(!view||!path||view.getMode()!=="source"||this.destroyed||this.cm.state.readOnly||this.cm.composing||this.cm.compositionStarted||this.cm.state.doc.toString()!==previous||this.stagedSurface)return false;
     const session=this.collaborationFor(path);
@@ -189,8 +190,11 @@ export class NoteEditor {
       return canonicalDraft(this.cm.state.doc.toString())===canonicalDraft(actual);
     }
     if(this.richActive&&this.editorEngaged())return false;
-    const changes=editorChanges(previous,next)??[textChange(previous,next)];
-    this.cm.dispatch({changes,userEvent:"input.agent"});
+    const changes=propertyEdit?[textChange(previous,next)]:editorChanges(previous,next)??[textChange(previous,next)];
+    // Native Live Preview protects frontmatter from ordinary editing transactions.
+    // Explicit property operations have already validated the current source and
+    // preserve the body, so apply the exact patch without those input filters.
+    this.cm.dispatch({changes,userEvent:propertyEdit?"input.properties":"input.agent",...(propertyEdit?{filter:false}:{})});
     return this.cm.state.doc.toString()===next;
   }
 
@@ -335,6 +339,7 @@ export class NoteEditor {
     const settings = this.settings();
     if (!view || !path || !this.cm.dom.parentElement || !this.isEnabled(view, settings)) {
       this.deactivate();
+      this.cm.dom.classList.add("cw-native-ready");
       this.host.remove();
       return;
     }
@@ -349,6 +354,7 @@ export class NoteEditor {
     const reason = nativeReason(markdown);
     if (reason || this.failedDoc === doc) {
       this.deactivate();
+      this.cm.dom.classList.add("cw-native-ready");
       if (settings.showFallbackNotice) {
         this.notice.textContent = reason
           ? tr("Using the native editor for " + reasons[reason][0] + ".", "正在使用原生编辑器处理" + reasons[reason][1] + "。")
@@ -360,6 +366,7 @@ export class NoteEditor {
     }
 
     this.notice.hidden = true;
+    this.cm.dom.classList.remove("cw-native-ready");
     this.host.classList.remove("compressed-native-fallback");
     this.host.classList.toggle("compressed-readable", settings.readableLineLength);
     let collaboration=this.collaborationFor(path);

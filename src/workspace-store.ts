@@ -1,7 +1,7 @@
 import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView, type WorkspaceLeaf } from "obsidian";
 import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultProject, readProject, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type QueryRule, type ProjectDetails, type ProjectTask, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
 import {dayKey} from "./dashboard-model";
-import {tagValues} from "./workspace-tags";
+import {tagValues,editSourceTag} from "./workspace-tags";
 import { parseShortcut } from "./link/shortcut";
 import { defaults, tr, type EditorSettings } from "./settings";
 
@@ -577,24 +577,20 @@ export class WorkspaceStore extends Component {
     const next={...r,...patch,updated:this.tick()};this.setResource(next);this.saveResource(next);await this.flush();this.changed();
   }
   toggleShortcut(id:string){const list=this.view(ROOT_SCOPE).shortcutIds;this.setView(ROOT_SCOPE,{shortcutIds:list.includes(id)?list.filter(x=>x!==id):[...list,id]});}
-  async addTag(id:string,tag:string){
-    const file=this.fileFor(id);if(!file||file.extension!=="md")return;
-    const normalized=tag.replace(/^#/,"").trim();if(!normalized||/\s/.test(normalized))throw Error("Invalid tag");
-    for(const leaf of this.app.workspace.getLeavesOfType("markdown")){const v=leaf.view as MarkdownView;if(v.file===file)await v.save();}
-    await this.app.fileManager.processFrontMatter(file,frontmatter=>{
-      const current=Array.isArray(frontmatter.tags)?frontmatter.tags:typeof frontmatter.tags==="string"?[frontmatter.tags]:[];
-      frontmatter.tags=unique([...current.filter((v:unknown):v is string=>typeof v==="string").map((x:string)=>x.replace(/^#/,"")),normalized]);
-    });
+  tagMutation?:(file:TFile,edit:(source:string)=>string)=>Promise<void>;
+  private async updateTag(id:string,tag:string,remove:boolean){
+    this.requireWritable();const file=this.fileFor(id);if(!file||file.extension!=="md")throw Error("Missing Markdown note");
+    const edit=(source:string)=>editSourceTag(source,tag,remove);
+    if(this.tagMutation)await this.tagMutation(file,edit);
+    else{
+      for(const leaf of this.app.workspace.getLeavesOfType("markdown")){const v=leaf.view as MarkdownView;if(v.file===file)await v.save();}
+      await this.app.vault.process(file,edit);
+    }
+    // Native cache changes are asynchronous. The file is authoritative.
+    this.changed();
   }
-  async removeTag(id:string,tag:string){
-    const file=this.fileFor(id);if(!file||file.extension!=="md")return;
-    for(const leaf of this.app.workspace.getLeavesOfType("markdown")){const v=leaf.view as MarkdownView;if(v.file===file)await v.save();}
-    await this.app.fileManager.processFrontMatter(file,frontmatter=>{
-      const current=Array.isArray(frontmatter.tags)?frontmatter.tags:typeof frontmatter.tags==="string"?[frontmatter.tags]:[];
-      const remaining=current.filter((x:unknown)=>typeof x==="string"&&x.replace(/^#/,"")!==tag.replace(/^#/,""));
-      if(remaining.length)frontmatter.tags=remaining;else delete frontmatter.tags;
-    });
-  }
+  async addTag(id:string,tag:string){await this.updateTag(id,tag,false);}
+  async removeTag(id:string,tag:string){await this.updateTag(id,tag,true);}
   async duplicateResource(id:string,scope=this.activeScope):Promise<TFile>{
     const file=this.fileFor(id);if(!file)throw Error("Missing resource");
     if(file.extension==="md"){

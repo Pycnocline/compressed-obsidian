@@ -567,3 +567,40 @@ body .cw-workspace .cw-folder-drop-inside{outline:2px solid var(--interactive-ac
 body .cw-workspace .cw-folder-drop-before{box-shadow:inset 0 2px var(--interactive-accent)!important;}
 body .cw-workspace .cw-folder-drop-after{box-shadow:inset 0 -2px var(--interactive-accent)!important;}
 body .cw-workspace .cw-organization-root{position:relative;}
+
+/* The row owns its hover and selection background. Never paint the
+ * full-size nested button again, even under high-specificity themes. */
+body .cw-workspace :is(.cw-resource,.cw-collection-row) > button:is(.cw-resource-open,.cw-collection-open):not(.cw-native-action),
+body .cw-workspace :is(.cw-resource,.cw-collection-row) > button:is(.cw-resource-open,.cw-collection-open):not(.cw-native-action):is(:hover,:active,:focus,:focus-visible){
+  background:transparent!important;background-image:none!important;box-shadow:none!important;border:0!important;
+}
+body .cw-workspace :is(.cw-resource,.cw-collection-row) > button:is(.cw-resource-open,.cw-collection-open)::before,
+body .cw-workspace :is(.cw-resource,.cw-collection-row) > button:is(.cw-resource-open,.cw-collection-open)::after{content:none!important;}
+
+/* Guard restored mobile chrome before its first logical-title binding. A
+ * source-view fallback explicitly reveals native properties; the internal
+ * storage ID is never shown as a user-facing property. */
+body.is-mobile:not(.cw-workspace-disabled) .workspace-leaf-content[data-type="markdown"] :is(.inline-title,.view-header-title):not(.cw-title-ready),body.is-mobile:not(.cw-workspace-disabled) .workspace-drawer-header-name-text:not(.cw-title-ready){visibility:hidden!important;}
+body.is-mobile:not(.cw-workspace-disabled) .workspace-tab-header[data-type="markdown"] .workspace-tab-header-inner-title:not(.cw-title-ready){visibility:hidden!important;}
+body.is-mobile:not(.cw-editor-disabled) .markdown-source-view.is-live-preview .cm-editor:not(.cw-native-ready) .metadata-container{visibility:hidden!important;}
+body:not(.cw-workspace-disabled) .metadata-property[data-property-key="compressed-id"]{display:none!important;}
+body .compressed-title-slot:has(.cw-note-tags-button){display:flex;align-items:center;gap:8px;}
+body .compressed-title-slot:has(.cw-note-tags-button) .inline-title{flex:1;min-width:0;}
+body .cw-note-tags-button{flex:0 0 30px;width:30px;height:30px;min-width:30px;padding:4px;align-self:center;}
+.cw-note-tags-list{display:flex;gap:6px;flex-wrap:wrap;padding-block:8px;}
+.cw-note-tag-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;background:var(--background-modifier-hover);border-radius:var(--radius-s);color:var(--text-normal);}
+.cw-note-tag-chip button{padding:2px;min-width:24px;min-height:24px;box-shadow:none;}
+.cw-note-tags-suggestions{display:flex;gap:6px;flex-wrap:wrap;}
+.cw-global-search{display:flex;flex-direction:column;min-height:0;padding:0!important;}
+.cw-global-search-controls{padding:10px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--background-modifier-border);flex:none;}
+.cw-global-search-input{display:flex;align-items:center;gap:6px;}
+.cw-global-search-input input{flex:1;min-width:0;width:100%;}
+.cw-global-search-status{color:var(--text-muted);font-size:var(--font-ui-smaller);}
+.cw-global-search-results{flex:1;min-height:0;overflow:auto;padding:6px;}
+body .cw-global-search button.cw-search-hit{display:flex;flex-direction:column;align-items:stretch;text-align:start;gap:4px;width:100%;height:auto;min-height:42px;padding:8px;margin:0;border:0;border-radius:var(--radius-s)!important;background:transparent;box-shadow:none!important;color:var(--text-normal);white-space:normal;}
+body .cw-global-search button.cw-search-hit:hover{background:var(--background-modifier-hover);}
+.cw-search-hit-title{display:flex;align-items:center;gap:6px;font-size:var(--font-ui-small);font-weight:550;overflow-wrap:anywhere;}
+.cw-search-hit-title>span:first-child{flex:none;color:var(--text-muted);}
+.cw-search-hit-folder,.cw-search-hit-tags,.cw-search-hit-snippet{color:var(--text-muted);font-size:var(--font-ui-smaller);overflow-wrap:anywhere;}
+.cw-search-hit-snippet{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;}
+.cw-search-more{width:100%;margin-block:8px;}

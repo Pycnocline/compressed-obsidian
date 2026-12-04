@@ -1132,3 +1132,32 @@ body .compressed-toolbar-slot .compressed-toolbar button {
 .cw-agent-footer>.cw-agent-row{justify-content:flex-end}
 .is-phone .cw-agent-prompt{font-size:16px}
 .is-phone .cw-agent-footer{padding-bottom:calc(6px + env(safe-area-inset-bottom,0px))}
+
+/* Table editor controls use the same native-theme geometry as the toolbar,
+ * independent of host-wide button resets or rounded/pill theme presets. */
+body :is(.compressed-editor-host,.compressed-editor-surface,.mdxeditor-popup-container) :is(table[class*="_tableEditor_"],[class*="_tableColumnEditorPopoverContent_"]) button{
+  appearance:none!important;-webkit-appearance:none!important;box-sizing:border-box!important;
+  display:inline-flex!important;align-items:center!important;justify-content:center!important;
+  width:28px!important;min-width:28px!important;max-width:28px!important;
+  height:28px!important;min-height:28px!important;max-height:28px!important;
+  padding:4px!important;margin:0!important;flex:0 0 28px!important;
+  border:0!important;border-radius:min(6px,var(--radius-s,4px))!important;
+  background:transparent!important;background-image:none!important;box-shadow:none!important;text-shadow:none!important;
+  color:var(--text-muted)!important;opacity:1!important;transform:none!important;line-height:1!important;cursor:pointer;
+}
+body :is(.compressed-editor-host,.compressed-editor-surface,.mdxeditor-popup-container) :is(table[class*="_tableEditor_"],[class*="_tableColumnEditorPopoverContent_"]) button:is(:hover,:active,[data-state="open"],[data-state="on"],[data-active="true"]){
+  background:var(--background-modifier-hover)!important;color:var(--text-normal)!important;
+}
+body :is(.compressed-editor-host,.compressed-editor-surface,.mdxeditor-popup-container) :is(table[class*="_tableEditor_"],[class*="_tableColumnEditorPopoverContent_"]) button:focus-visible{outline:2px solid var(--interactive-accent)!important;outline-offset:-2px;}
+body :is(.compressed-editor-host,.compressed-editor-surface,.mdxeditor-popup-container) :is(table[class*="_tableEditor_"],[class*="_tableColumnEditorPopoverContent_"]) button svg{
+  display:block!important;width:18px!important;height:18px!important;min-width:18px!important;min-height:18px!important;flex:none!important;transform:none!important;
+}
+body :is(.compressed-editor-host,.compressed-editor-surface) table[class*="_tableEditor_"] :is([class*="_tableToolsColumn_"],[class*="_toolCell_"],[data-tool-cell="true"]){
+  padding:2px!important;min-width:0!important;border:0!important;background:transparent!important;text-align:center!important;vertical-align:middle!important;
+}
+body :is(.compressed-editor-host,.compressed-editor-surface) table[class*="_tableEditor_"] th[class*="_tableToolsColumn_"]{width:32px!important;max-width:32px!important;}
+body :is(.compressed-editor-host,.compressed-editor-surface) table[class*="_tableEditor_"] :is(button[class*="_addColumnButton_"],button[class*="_addRowButton_"]){margin:auto!important;}
+body :is(.compressed-editor-host,.compressed-editor-surface,.mdxeditor-popup-container) [class*="_tableColumnEditorPopoverContent_"]{padding:4px!important;border-radius:var(--radius-m)!important;background:var(--background-primary)!important;border:1px solid var(--background-modifier-border)!important;box-shadow:var(--shadow-s)!important;}
+body :is(.compressed-editor-host,.compressed-editor-surface,.mdxeditor-popup-container) [class*="_tableColumnEditorToolbar_"]{display:flex!important;align-items:center!important;gap:2px!important;max-width:calc(100vw - 24px);}
+body.is-mobile :is(.compressed-editor-host,.compressed-editor-surface,.mdxeditor-popup-container) :is(table[class*="_tableEditor_"],[class*="_tableColumnEditorPopoverContent_"]) button{width:32px!important;min-width:32px!important;max-width:32px!important;height:32px!important;min-height:32px!important;max-height:32px!important;flex-basis:32px!important;}
+body.is-mobile :is(.compressed-editor-host,.compressed-editor-surface) table[class*="_tableEditor_"] th[class*="_tableToolsColumn_"]{width:36px!important;max-width:36px!important;}

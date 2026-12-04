@@ -11,6 +11,8 @@ import { MarkdownView, Notice, Plugin, TFile } from "obsidian";
 import { editorExtension, type NoteEditor } from "./obsidian-editor";
 import { EditorSettingsTab, defaults, loadSettings, tr, type EditorSettings } from "./settings";
 import { formatMarkdownSpacing } from "./spacing";
+import {WorkspaceSearch} from "./workspace-search";
+import {NoteTagsPanel} from "./workspace-note-tags";
 import { WorkspaceController } from "./workspace-controller";
 import { ROOT_SCOPE } from "./workspace-store";
 import { isMetadata } from "./workspace-model";
@@ -25,6 +27,7 @@ export default class CompressedObsidian extends Plugin {
   private readonly editors = new Set<NoteEditor>();
   private settingsWrite = Promise.resolve();
   private workspaceController: WorkspaceController | undefined;
+  private workspaceSearch?:WorkspaceSearch;
   private documentViews: DocumentViews | undefined;
   private linkService?:ObsidianLinkService;
   private syncController?:SyncController;
@@ -38,20 +41,41 @@ export default class CompressedObsidian extends Plugin {
   async onload(): Promise<void> {
     // The host can load plugin CSS after onload has started. Guard title
     // painting synchronously before any asynchronous settings/index reads.
-    const titleGuard=document.head.createEl("style",{text:"body.cw-title-initializing .inline-title,body.cw-title-initializing .view-header-title,body.cw-title-initializing .workspace-tab-header-inner-title{visibility:hidden!important}"});
+    const titleGuard=document.head.createEl("style",{text:"body.cw-title-initializing :is(.inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text),body.cw-title-initializing .markdown-source-view .metadata-container{visibility:hidden!important}"});
     document.body.classList.add("cw-title-initializing");
-    this.register(()=>{titleGuard.remove();document.body.classList.remove("cw-title-initializing");});
+    this.register(()=>{titleGuard.remove();document.body.classList.remove("cw-title-initializing","cw-workspace-disabled","cw-editor-disabled");});
     try{this.editorSettings = this.savedSettings = loadSettings(await this.loadData());}
     catch(error){document.body.classList.remove("cw-title-initializing");throw error;}
+    this.updateChromeFlags();
     if(!this.editorSettings.workspaceEnabled)document.body.classList.remove("cw-title-initializing");
     registerInlinePanels(this);
     this.documentViews=this.addChild(new DocumentViews(this,this.app,()=>this.editorSettings));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
     this.workspaceController.store.setLayoutSettings(this.editorSettings);
+    this.workspaceSearch=this.addChild(new WorkspaceSearch(this,this.workspaceController.store,this.editorSettings.workspaceEnabled));
     const noteCreation=this.noteCreation=this.addChild(new NoteCreation(this.app,this.workspaceController.store));
     this.dashboard=this.addChild(new Dashboard(this.app,this.workspaceController,noteCreation,()=>this.editorSettings,patch=>this.updateSettings({...this.editorSettings,...patch})));
 
     const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
+    const store=this.workspaceController.store;
+    store.tagMutation=async(file,edit)=>{
+      const mode=await syncController.agentEditAccess(file.path);
+      const views=this.app.workspace.getLeavesOfType("markdown").map(l=>l.view).filter((v):v is MarkdownView=>v instanceof MarkdownView&&v.file===file&&v.getMode()==="source");
+      if(mode==="protected"||views.length>1)throw Error(tr("Finish the interrupted collaboration or close duplicate editing panes before changing tags.","请先恢复中断协作或关闭重复编辑窗格，再修改标签。"));
+      if(mode==="collaboration"||views.length===1){
+        const view=views[0];if(!view)throw Error(tr("Open the note before editing live tags.","请先打开正在协作的笔记。"));
+        const before=view.editor.getValue(),after=edit(before);if(before===after)return;
+        const editor=[...this.editors].find(e=>e.owner===view);
+        if(!editor?.applyAgentEdit(before,after,true))throw Error(tr("Finish typing and retry the tag edit.","请先结束正文输入，再重试标签编辑。"));
+        await view.save();return;
+      }
+      let applied=false;await this.app.vault.process(file,raw=>{applied=true;return edit(raw);});if(!applied)throw Error("Could not save tags");
+    };
+    const openTags=(file:TFile)=>new NoteTagsPanel(store,file).open();
+    this.addCommand({id:"edit-note-tags",name:tr("Edit note tags","编辑笔记标签"),checkCallback:checking=>{
+      const file=this.app.workspace.getActiveFile();if(!store.enabled||!file||file.extension!=="md"||isMetadata(file.path))return false;if(!checking)openTags(file);return true;
+    }});
+    this.workspaceController.openTags=openTags;
     this.agentWorkspace=this.addChild(new AgentWorkspace(this,this.app,()=>this.editorSettings.agent,new AgentVault(this.app,path=>syncController.agentEditAccess(path),(view,previous,next)=>[...this.editors].find(e=>e.owner===view)?.applyAgentEdit(previous,next)??false),()=>this.editorSettings.sync.url,this.editorSettings.agentEnabled));
     const openAgent=()=>this.agentWorkspace?.open().catch(e=>{new Notice(String(e),8000);});
     this.addCommand({id:"open-agent-workspace",name:tr("Open agent collaboration (Claude Code / Codex)","打开智能体协作（Claude Code / Codex）"),checkCallback:checking=>{
@@ -83,6 +107,7 @@ export default class CompressedObsidian extends Plugin {
         const store=this.workspaceController?.store;
         if(store?.enabled&&!isMetadata(file.path)){
           const resource=store.resourceFor(file);
+          if(file.extension==="md")menu.addItem(item=>item.setTitle(tr("Edit note tags","编辑笔记标签")).setIcon("tags").onClick(()=>openTags(file)));
           menu.addItem(item=>item.setTitle(resource.archived?tr("Restore from archive","取消归档"):resource.kind==="note"?tr("Archive note","归档笔记"):tr("Archive resource","归档资源"))
             .setIcon(resource.archived?"archive-restore":"archive").setDisabled(store.storageBlocked)
             .onClick(()=>runWorkspace(()=>store.setResourceArchived(resource.id,!resource.archived))));
@@ -188,8 +213,13 @@ export default class CompressedObsidian extends Plugin {
     openResourceExport(this.app,[file],this.workspaceController?.store.scope||ROOT_SCOPE,"editor");
   }
 
+  private updateChromeFlags(){
+    document.body.classList.toggle("cw-workspace-disabled",!this.editorSettings.workspaceEnabled);
+    document.body.classList.toggle("cw-editor-disabled",!this.editorSettings.enabled);
+  }
   private async updateSettings(settings: EditorSettings): Promise<void> {
-    this.editorSettings = settings;
+    this.editorSettings = settings;this.updateChromeFlags();
+    this.workspaceSearch?.setEnabled(settings.workspaceEnabled);
     this.dashboard?.schedule();
     this.workspaceController?.setEnabled(settings.workspaceEnabled);
     this.workspaceController?.store.setLayoutSettings(settings);
@@ -207,7 +237,8 @@ export default class CompressedObsidian extends Plugin {
       await write;
     } catch (error) {
       if (this.editorSettings === settings) {
-        this.editorSettings = this.savedSettings;
+        this.editorSettings = this.savedSettings;this.updateChromeFlags();
+        this.workspaceSearch?.setEnabled(this.savedSettings.workspaceEnabled);
         this.dashboard?.schedule();
         this.workspaceController?.setEnabled(this.savedSettings.workspaceEnabled);
         this.workspaceController?.store.setLayoutSettings(this.savedSettings);

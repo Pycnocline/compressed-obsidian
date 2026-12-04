@@ -156,9 +156,11 @@ export class SyncSettingsView {
         const mode=backup?backupBackend:syncBackend;if(mode!=="onedrive"&&mode!=="gdrive")throw Error("Select a cloud drive");
         return this.controller.initializeCloudRepository(mode,this.draft[urlKey],backup?backupPassword:password,backup?"backup":"sync",!backup&&initialMode==="join");
       },result=>{this.draft[usernameKey]=result.id;userInput.value=result.id;if(backup)backupPassword=result.secret;else password=result.secret;change();new Notice(tr("Cloud repository pointer ready.","云端仓库指针已就绪。"));}),false,true);
-      text(parent,tr("Encryption passphrase","加密口令"),"",v=>{if(backup)backupPhrase=v;else passphrase=v;},"",true,tr("At least 12 characters. This encrypts contents independently of server login. All devices and authorized users of this repository need the same phrase; the server cannot recover it.","至少 12 个字符。它独立于服务器登录，用于端到端内容加密；同一仓库的各设备及授权用户使用相同口令，服务端无法找回。"));
+      const phraseBox=parent.createDiv();
+      text(phraseBox,tr("Encryption passphrase","加密口令"),"",v=>{if(backup)backupPhrase=v;else passphrase=v;},"",true,tr("Required for external storage encryption. Use the same phrase on all devices.","外部存储端到端加密使用；各设备须填写相同口令。"));
+      const managedGuide=guide(parent,tr("The self-hosted server manages the repository key. All authorized accounts can connect with their username and password; no separate passphrase is required. The trusted server can decrypt repository data.","自托管服务器统一管理仓库密钥，已授权账号仅需用户名和密码即可接入，无需另设加密口令。受信任的服务器能够解密仓库数据。"));
       return (mode:RemoteSelection)=>{
-        parent.hidden=mode==="off";repositoryBox.hidden=mode!=="selfhost"&&mode!=="p2p";regionBox.hidden=mode!=="s3";peerBox.hidden=mode!=="p2p";const cloud=mode==="onedrive"||mode==="gdrive";cloudBox.hidden=!cloud;
+        phraseBox.hidden=mode==="selfhost";managedGuide.hidden=mode!=="selfhost";if(mode==="selfhost"){if(backup)backupPhrase="";else passphrase="";}parent.hidden=mode==="off";repositoryBox.hidden=mode!=="selfhost"&&mode!=="p2p";regionBox.hidden=mode!=="s3";peerBox.hidden=mode!=="p2p";const cloud=mode==="onedrive"||mode==="gdrive";cloudBox.hidden=!cloud;
         userRow.setName(cloud?tr("Pointer ID","指针 ID"):mode==="s3"?tr("Access key ID","访问密钥 ID"):tr("Username","用户名"));
         secretRow.setName(cloud?tr("OAuth credentials","OAuth 凭证"):mode==="s3"?tr("Secret access key","访问密钥"):tr("Password","密码"));
         secretRow.setDesc(cloud?tr("Access token or JSON with clientId, refreshToken, optional clientSecret. Saved in Obsidian secret storage.","填写访问令牌或包含 clientId、refreshToken（可选 clientSecret）的 JSON，凭证保存在 Obsidian 密钥存储中。"):tr("Leave blank to retain saved credentials for this connection.","留空时继续使用此连接的已保存凭证。"));
@@ -179,7 +181,7 @@ export class SyncSettingsView {
     const initialRow=new Setting(syncConnection).setName(tr("First connection","首次接入方式"));
     const describeInitial=()=>{
       const explanations={
-        join:tr("For an additional device: create an empty local Obsidian vault (move any example notes out first), install this plugin and use the same remote address and encryption passphrase. Download first; local files that differ are never overwritten or uploaded. The remote workspace index and selected configuration are received with a local safety backup.","用于新设备：先创建空白本地 Obsidian 仓库（如有 Welcome 等示例笔记，先移出），安装本插件，填写原设备相同的远端地址与加密口令。首次只下载；不同的本地文件不会被覆盖或上传。工作台索引和选中的配置会在保留本地保护快照后接收。"),
+        join:tr("For an additional device: create an empty local Obsidian vault (move any example notes out first), install this plugin and use the same remote repository and authorized account (external storage also requires its encryption phrase). Download first; local files that differ are never overwritten or uploaded. The remote workspace index and selected configuration are received with a local safety backup.","用于新设备：先创建空白本地 Obsidian 仓库（如有 Welcome 等示例笔记，先移出），安装本插件，选择原设备相同的远端仓库，填写已授权账号（外部存储另需加密口令）。首次只下载；不同的本地文件不会被覆盖或上传。工作台索引和选中的配置会在保留本地保护快照后接收。"),
         create:tr("For the original device: publish the current local vault to a new remote repository. An existing remote repository is never reused in this mode.","用于第一台设备：将当前本地仓库上传至尚未创建的远端同步仓库。若远端仓库已存在，将停止而非覆盖。"),
         merge:tr("For two vaults that already contain notes: merge local and remote files; same-path conflicting contents require resolution. This can upload local files. Use the other options for a new device.","用于两边已有资料的情况：合并本地与远端文件，同路径内容冲突须手动处理。本操作可能上传本地资料。新设备请使用接入已有仓库。")
       };

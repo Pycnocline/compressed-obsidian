@@ -472,23 +472,41 @@ export class SyncController extends Component{
   }
   private async identity(config:SyncConfig,purpose:"sync"|"backup"|"collaboration"){
     const {url,username,backend,region}=this.endpoint(config,purpose);
-    const prefix=(purpose==="backup"?"backup\n":purpose==="collaboration"?"collaboration\n":"")+(backend==="s3"?"s3\n"+region+"\n":backend==="p2p"||backend==="onedrive"||backend==="gdrive"?backend+"\n":"");
+    const prefix=(purpose==="backup"?"backup\n":purpose==="collaboration"?"collaboration\n":"")+(backend==="selfhost"?"selfhost-key-v1\n":backend==="s3"?"s3\n"+region+"\n":backend==="p2p"||backend==="onedrive"||backend==="gdrive"?backend+"\n":"");
     return (await sha256(textBytes(prefix+this.app.vault.getName()+"\n"+url+"\n"+username))).slice(0,32);
+  }
+  private managedKey(config:SyncConfig,purpose:"sync"|"backup"|"collaboration"){return purpose!=="collaboration"&&this.endpoint(config,purpose).backend==="selfhost";}
+  private async serverKey(config:SyncConfig,purpose:"sync"|"backup",password:string,create:boolean){
+    const {url,username}=this.endpoint(config,purpose);
+    if(!username||!password)throw Error(tr("Enter the server username and password.","请填写服务器账号和密码。"));
+    const auth="Basic "+btoa(String.fromCharCode(...new Uint8Array(textBytes(username+":"+password))));
+    const result=await this.rawTransport({url:new URL("repository-key",url).href,method:"POST",headers:{Authorization:auth,"X-CW-Key":"1","X-CW-Create":create?"1":"0"}});
+    if(result.status===404)throw Error(tr("No existing remote repository, or the server needs updating. Initialize a new repository on the original device.","远端仓库尚未初始化或服务端需要更新。请先在原设备创建新仓库。"));
+    if(result.status===409)throw Error(tr("This repository contains data from the former encryption protocol. Create a new repository in the server dashboard. No data was overwritten.","该仓库含旧版加密数据，请在服务端新建仓库。原数据未被覆盖。"));
+    if(result.status!==200)throw Error(tr("Repository authentication failed: HTTP ","仓库身份验证失败：HTTP ")+result.status);
+    if(result.arrayBuffer.byteLength>1024)throw Error("Invalid repository key response");
+    const parsed=JSON.parse(new TextDecoder().decode(result.arrayBuffer));
+    if(parsed?.version!==1||typeof parsed.key!=="string"||!/^[a-f0-9]{64}$/.test(parsed.key))throw Error("Invalid repository key response");
+    return parsed.key as string;
   }
   async setCredentials(password:string,passphrase:string,purpose:"sync"|"backup"|"collaboration"="sync"){
     const config=this.settings,id=await this.identity(config,purpose),old=await this.credentials(config,purpose,true);
     const credentials={password:password||old.password,passphrase:passphrase||old.passphrase};
+    const managed=this.managedKey(config,purpose);
+    if(managed)credentials.passphrase=await this.serverKey(config,purpose as "sync"|"backup",credentials.password,purpose==="backup"||config.initialSyncMode!=="join");
     if(credentials.passphrase.length<12)throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少需要 12 个字符。"));
     this.session.set(id,credentials);
     const storage=this.app.secretStorage;
-    if(storage?.setSecret){storage.setSecret("compressed-sync-"+id+"-password",credentials.password);storage.setSecret("compressed-sync-"+id+"-phrase",credentials.passphrase);}
+    if(storage?.setSecret){storage.setSecret("compressed-sync-"+id+"-password",credentials.password);storage.setSecret("compressed-sync-"+id+"-phrase",managed?"":credentials.passphrase);}
     if(purpose!=="collaboration"){this.closePeer(purpose);this.remotes.delete(purpose);}this.reschedule(true);this.emit();void this.startPeerHosts();
     return !!storage?.setSecret;
   }
   private async credentials(config:SyncConfig,purpose:"sync"|"backup"|"collaboration",optional=false):Promise<Credentials>{
-    const id=await this.identity(config,purpose);
-    const session=this.session.get(id);if(session)return session;
-    const store=this.app.secretStorage,passphrase=store?.getSecret("compressed-sync-"+id+"-phrase")??"",password=store?.getSecret("compressed-sync-"+id+"-password")??"";
+    const id=await this.identity(config,purpose),managed=this.managedKey(config,purpose);
+    const session=this.session.get(id);if(session)return managed&&optional?{password:session.password,passphrase:""}:session;
+    const store=this.app.secretStorage,password=store?.getSecret("compressed-sync-"+id+"-password")??"";
+    let passphrase=managed?"":store?.getSecret("compressed-sync-"+id+"-phrase")??"";
+    if(managed&&!optional){passphrase=await this.serverKey(config,purpose as "sync"|"backup",password,purpose==="backup"||config.initialSyncMode!=="join");const next={password,passphrase};this.session.set(id,next);return next;}
     if(!optional&&!passphrase)throw Error(purpose==="sync"?tr("Set the synchronization passphrase.","请先设置同步加密口令。"):tr("Set the backup passphrase.","请先设置备份加密口令。"));
     return {password,passphrase};
   }
@@ -634,6 +652,7 @@ export class SyncController extends Component{
     return this.job(tr("Testing connection","测试连接"),async()=>{
       const old=await this.credentials(config,purpose,true);
       const credentials={password:password||old.password,passphrase:passphrase||old.passphrase};
+      if(this.managedKey(config,purpose))credentials.passphrase=await this.serverKey(config,purpose,credentials.password,purpose==="backup"||config.initialSyncMode!=="join");
       if(credentials.passphrase.length<12)throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少需要 12 个字符。"));
       const remote=await this.makeRemote(config,purpose,credentials,undefined,false);await remote.check();const head=await remote.head();
       let initialPending=false;
@@ -652,7 +671,8 @@ export class SyncController extends Component{
     return this.job(tr("Testing collaboration service","测试实时协作服务"),async()=>{
       if(config.collaborationMode==="off")return;
       const custom=config.collaborationMode==="server",purpose=custom?"collaboration":"sync",old=await this.credentials(config,purpose,true);
-      const secret=(custom?password:syncPassword)||old.password,phrase=(custom?passphrase:syncPhrase)||old.passphrase;
+      const secret=(custom?password:syncPassword)||old.password;
+      const phrase=!custom&&this.managedKey(config,"sync")?await this.serverKey(config,"sync",secret,config.initialSyncMode!=="join"):(custom?passphrase:syncPhrase)||old.passphrase;
       if(phrase.length<12)throw Error("Encryption passphrase must have at least 12 characters");
       const url=realtimeUrl(custom?config.collaborationUrl:config.url,config.allowHttp);
       const username=custom?config.collaborationUsername:config.username;

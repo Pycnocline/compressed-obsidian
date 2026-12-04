@@ -53,3 +53,34 @@ export function addSourceTags(source:string,missing:string[]):string{
   if(from===undefined||to===undefined)throw Error("Cannot locate note properties");
   return applySourceEdits(source,[{from,to,text:body}]);
 }
+
+export function propertySourceTags(source:string):string[]{
+  const yaml=parseNote(source).children.find(n=>n.type==="yaml");if(!yaml)return [];
+  const fm=parseYaml(yaml.value);return fm&&typeof fm==="object"&&!Array.isArray(fm)?tagValues(fm.tags,fm.tag):[];
+}
+/** Edit YAML tags without replacing Markdown prose or dropping unrelated
+ * properties. Inline body tags remain untouched. */
+export function editSourceTag(source:string,tag:string,remove=false):string{
+  const normalized=tagValues(tag);
+  if(normalized.length!==1||normalized[0]!==("#"+tag.trim().replace(/^#+/,"")))throw Error("Invalid tag");
+  const wanted=normalized[0]!,same=(a:string)=>a.toLocaleLowerCase()===wanted.toLocaleLowerCase();
+  if(!remove)return addSourceTags(source,[wanted]);
+  const yaml=parseNote(source).children.find(n=>n.type==="yaml");if(!yaml)return source;
+  const properties=parseYaml(yaml.value);
+  if(!properties||typeof properties!=="object"||Array.isArray(properties))throw Error("Invalid note properties");
+  let changed=false;
+  for(const key of ["tags","tag"]){
+    if(!(key in properties))continue;
+    const values=Array.isArray(properties[key])?properties[key]:[properties[key]],remaining:unknown[]=[];
+    for(const item of values){
+      const parsed=tagValues(item);
+      if(!parsed.some(same)){remaining.push(item);continue;}
+      changed=true;remaining.push(...parsed.filter(t=>!same(t)).map(t=>t.slice(1)));
+    }
+    if(remaining.length)properties[key]=remaining;else delete properties[key];
+  }
+  if(!changed)return source;
+  const from=yaml.position?.start.offset,to=yaml.position?.end.offset;
+  if(from===undefined||to===undefined)throw Error("Cannot locate note properties");
+  return applySourceEdits(source,[{from,to,text:"---\n"+stringifyYaml(properties).trimEnd()+"\n---"}]);
+}

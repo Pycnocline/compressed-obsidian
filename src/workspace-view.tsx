@@ -1,3 +1,4 @@
+import {NoteTagsPanel} from "./workspace-note-tags";
 import { partitionToolbar,type ToolbarAction } from "./workspace-toolbar";
 import { initialRowMetrics,resourceRowHeight,type RowMetrics } from "./workspace-row-height";
 import { orderedIds,replaceOrderSubset,treeOrder } from "./manual-order";
@@ -771,6 +772,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
     addMenu(menu,rootView.shortcutIds.includes("resource:"+r.id)?tr("Remove shortcut","移除快捷入口"):tr("Add shortcut","加入快捷入口"),"bookmark",()=>store.toggleShortcut("resource:"+r.id));
     addMenu(menu,r.hidden?tr("Show resource","取消隐藏"):tr("Hide resource","隐藏资源"),"eye-off",()=>store.resourceAppearance(r.id,{hidden:!r.hidden}));
     addMenu(menu,tr("Duplicate note or reuse attachment","复制笔记或复用附件"),"copy-plus",async()=>{const f=await store.duplicateResource(r.id,scope);await openFile(store.resourceFor(f));});
+    if(r.kind==="note")addMenu(menu,tr("Edit note tags","编辑笔记标签"),"tags",()=>{const file=store.fileFor(r.id);if(file)new NoteTagsPanel(store,file,"workspace").open();});
     if(r.kind==="note")addMenu(menu,tr("Add tag","添加标签"),"tag",()=>editField(tr("Tag","标签"),"",tag=>store.addTag(r.id,tag)));
     if(r.kind==="note"&&r.tags.length)addMenu(menu,tr("Remove frontmatter tag","移除属性标签"),"tag",()=>editField(tr("Remove tag","移除标签"),r.tags[0]||"",tag=>store.removeTag(r.id,tag)));
     addMenu(menu,tr("Rename display name","修改显示名称"),"pencil",()=>renameResource(r));

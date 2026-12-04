@@ -1,0 +1,20 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {searchTerms,searchBody,searchDocument} from "../src/workspace-search-model.ts";
+test("logical search uses title, aliases, tags, virtual folders and note prose",()=>{
+  const body=searchBody("---\ncompressed-id: 11111111-2222-3333-4444-555555555555\ntitle: Flight\n---\n\n航行训练 marker [[Compressed Workspace/notes/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee|Logical link]]");
+  const doc={title:"航空训练记录",aliases:["Flight log"],tags:["#flight/training","#notes"],folder:"Virtual Research / School",content:body};
+  const hit=(query:string,mode:"all"|"title"|"content"="all")=>searchDocument(doc,searchTerms(query,mode));
+  assert(hit("航空"));
+  assert(hit('title:"Flight log"'));
+  assert(hit("content:航行"));
+  assert(hit("tag:flight"));
+  assert(hit('folder:"Virtual Research" content:marker -tag:obsolete'));
+  assert(!hit("tag:train"));
+  assert(!hit("content:marker -tag:flight"));
+  assert(!hit("11111111-2222-3333-4444-555555555555"));
+  assert(!hit("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"));
+  assert(hit("Logical link"));
+  assert(!hit("marker","title"));
+  assert(!hit("航空","content"));
+});
