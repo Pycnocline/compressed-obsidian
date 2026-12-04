@@ -20,6 +20,8 @@ export interface EditorSettings {
   workspaceToolbar:ToolbarPreferences;
   workspaceCalendarPosition: "top" | "bottom";
   workspaceTagDragEnabled: boolean;
+  workspaceHideEmptyUnreferenced: boolean;
+  workspaceHideEmptyShortcuts: boolean;
   autoImageNameFromRemark: boolean;
   hideLinkExtension:boolean;
   documentViewsEnabled: boolean;
@@ -49,6 +51,8 @@ export const defaults: EditorSettings = {
   workspaceToolbar:readToolbar(defaultToolbar),
   workspaceCalendarPosition: "bottom",
   workspaceTagDragEnabled: true,
+  workspaceHideEmptyUnreferenced: true,
+  workspaceHideEmptyShortcuts: false,
   autoImageNameFromRemark: true,
   hideLinkExtension:true,
   documentViewsEnabled: true,
@@ -93,6 +97,8 @@ export function loadSettings(data: unknown): EditorSettings {
     if(typeof values.hideLinkExtension==="boolean")settings.hideLinkExtension=values.hideLinkExtension;
     if(typeof values.autoImageNameFromRemark==="boolean")settings.autoImageNameFromRemark=values.autoImageNameFromRemark;
     if(typeof values.workspaceTagDragEnabled==="boolean")settings.workspaceTagDragEnabled=values.workspaceTagDragEnabled;
+    if(typeof values.workspaceHideEmptyUnreferenced==="boolean")settings.workspaceHideEmptyUnreferenced=values.workspaceHideEmptyUnreferenced;
+    if(typeof values.workspaceHideEmptyShortcuts==="boolean")settings.workspaceHideEmptyShortcuts=values.workspaceHideEmptyShortcuts;
     if(values.workspaceCalendarPosition==="top"||values.workspaceCalendarPosition==="bottom")settings.workspaceCalendarPosition=values.workspaceCalendarPosition;
     settings.format = loadFormatSettings(values.format);
     if (typeof values.exportFolder === "string" && validExportFolder(values.exportFolder)) {
@@ -332,6 +338,14 @@ export class EditorSettingsTab extends PluginSettingTab {
       desc:tr("Drag an existing tag from workspace navigation onto a Markdown note to add it. Dragging notes onto tags remains available.","将工作台导航中的现有标签拖到 Markdown 笔记上，即可添加该标签。关闭不影响将笔记拖到标签上的操作。"),
       render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().workspaceTagDragEnabled).onChange(workspaceTagDragEnabled=>this.persist({...this.readSettings(),workspaceTagDragEnabled}))),
     },{
+      name:tr("Hide empty unreferenced attachments","自动隐藏空的未引用附件入口"),
+      desc:tr("Show the entry only when there are unreferenced attachments.","没有未引用附件时隐藏入口，有附件时自动显示。"),
+      render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().workspaceHideEmptyUnreferenced).onChange(workspaceHideEmptyUnreferenced=>this.persist({...this.readSettings(),workspaceHideEmptyUnreferenced}))),
+    },{
+      name:tr("Hide empty shortcuts","自动隐藏空的快捷入口"),
+      desc:tr("Show shortcuts only when at least one shortcut is available.","没有快捷入口条目时隐藏该分组，添加快捷入口后自动显示。"),
+      render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().workspaceHideEmptyShortcuts).onChange(workspaceHideEmptyShortcuts=>this.persist({...this.readSettings(),workspaceHideEmptyShortcuts}))),
+    },{
       name:tr("Calendar position","日历位置"),
       desc:tr("Place the expandable calendar at the top or bottom of workspace navigation.","选择可展开日历在工作台导航的顶部或底部。"),
       render:setting=>setting.addDropdown(d=>d.addOption("top",tr("Top","顶部")).addOption("bottom",tr("Bottom","底部")).setValue(this.readSettings().workspaceCalendarPosition).onChange(value=>this.persist({...this.readSettings(),workspaceCalendarPosition:value==="top"?"top":"bottom"}))),
@@ -480,7 +494,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {
           setting.addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
             .onClick(async () => {
-              await this.persist({ ...defaults, sync:this.readSettings().sync, workspaceEnabled: this.readSettings().workspaceEnabled, dashboardEnabled:this.readSettings().dashboardEnabled,dashboardCards:this.readSettings().dashboardCards,dailyNoteScope:this.readSettings().dailyNoteScope, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceToolbar:this.readSettings().workspaceToolbar, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, hideLinkExtension:this.readSettings().hideLinkExtension, format: { ...formatDefaults } });
+              await this.persist({ ...defaults, sync:this.readSettings().sync, workspaceEnabled: this.readSettings().workspaceEnabled, dashboardEnabled:this.readSettings().dashboardEnabled,dashboardCards:this.readSettings().dashboardCards,dailyNoteScope:this.readSettings().dailyNoteScope, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceToolbar:this.readSettings().workspaceToolbar, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, workspaceHideEmptyUnreferenced:this.readSettings().workspaceHideEmptyUnreferenced, workspaceHideEmptyShortcuts:this.readSettings().workspaceHideEmptyShortcuts, hideLinkExtension:this.readSettings().hideLinkExtension, format: { ...formatDefaults } });
               this.refreshSettings();
             }));
         }),

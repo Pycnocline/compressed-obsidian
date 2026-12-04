@@ -927,6 +927,15 @@ try {
     await waitFor(async()=>JSON.parse(await readFile(join(pluginDir,"data.json"),"utf8")).workspaceTagDragEnabled===false,"tag drag preference persisted");
     await ev(tagSetting+'.querySelector(".checkbox-container").click()');
     await waitFor(()=>ev('app.plugins.plugins["compressed-obsidian"].editorSettings.workspaceTagDragEnabled===true'),"tag drag restored");
+    for(const [name,key,initial] of [["Hide empty unreferenced attachments","workspaceHideEmptyUnreferenced",true],["Hide empty shortcuts","workspaceHideEmptyShortcuts",false]]){
+      const control='[...app.setting.tabContentContainer.querySelectorAll(".setting-item")].find(e=>e.querySelector(".setting-item-name")?.textContent==='+JSON.stringify(name)+').querySelector(".checkbox-container")';
+      assert.equal(await ev(control+'.classList.contains("is-enabled")'),initial,name+" default");
+      await ev(control+'.click()');
+      await waitFor(()=>ev('app.plugins.plugins["compressed-obsidian"].editorSettings['+JSON.stringify(key)+']==='+!initial),name+" changed");
+      await waitFor(async()=>JSON.parse(await readFile(join(pluginDir,"data.json"),"utf8"))[key]===!initial,name+" saved");
+      await ev(control+'.click()');
+      await waitFor(async()=>JSON.parse(await readFile(join(pluginDir,"data.json"),"utf8"))[key]===initial,name+" restored");
+    }
     const setWidth=async value=>ev(`(()=>{const field=[...app.setting.tabContentContainer.querySelectorAll(".setting-item")].find(e=>e.querySelector(".setting-item-name")?.textContent==="Two-column minimum width").querySelector("input");field.value=${JSON.stringify(String(value))};field.dispatchEvent(new Event("change",{bubbles:true}));return field.value;})()`);
     const setCal=async value=>ev(`(()=>{const field=[...app.setting.tabContentContainer.querySelectorAll(".setting-item")].find(e=>e.querySelector(".setting-item-name")?.textContent==="Calendar position").querySelector("select");field.value=${JSON.stringify(value)};field.dispatchEvent(new Event("change",{bubbles:true}));})()`);
     assert.equal(await setWidth(100), "570");

@@ -12,9 +12,9 @@ import { linkService } from "./link/main";
 import { parseShortcut } from "./link/shortcut";
 import { openDocumentResource } from "./document-view";
 import {externalOpenLabel,openExternalFile} from "./external-file";
-import { ItemView, Menu, Notice, Platform, TFile, TFolder, type WorkspaceLeaf } from "obsidian";
+import { ItemView, Menu, Notice, Platform, TFile, TFolder, setTooltip, type WorkspaceLeaf } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent, type PointerEvent, type ReactNode } from "react";
 import { EditorIcon } from "./editor-icons";
 import { tr } from "./settings";
 import { groupKey, VIEW_MODES, visibleResources, validTitle, isMetadata, survivingCollection, defaultProject, PROJECT_STATUSES, type ProjectStatus, type CollectionRecord, type GroupMode, type Resource, type SortMode, type ViewConfig, type ViewMode } from "./workspace-model";
@@ -256,20 +256,25 @@ function ResourceTile({store,r,mode,view,onOpen,depth=0,expanded,onExpand,edit,c
   const image=mode==="gallery"||mode==="cards"||(mode==="summary"&&view.showImages&&(r.kind==="image"||store.children(r.id).some(x=>x.kind==="image")));
   const children=r.kind==="note"?store.children(r.id).filter(x=>!x.archived).length:0;
   const hasMeta=view.showDate||!!r.tasks?.total||view.showTags&&r.tags.length>0;
+  const attachmentMarker=mode==="list"&&children>0;
+  const attachmentLabel=children+" "+tr(children===1?"attachment":"attachments","个附件");
+  // The marker uses only Obsidian's tooltip; the note title is a separate
+  // sibling so neither the native title nor another tooltip is inherited.
+  const attachmentTip=useCallback((el:HTMLSpanElement|null)=>{if(el)setTooltip(el,attachmentLabel,{placement:"top"});},[attachmentLabel]);
   return <div className={"cw-resource cw-resource-"+mode+(selected?" is-active":"")} data-resource-id={r.id} data-resource-kind={r.kind} {...tagDropHandlers(store,r.kind==="note"?r.id:undefined)}
     style={{"--cw-depth":depth,"--cw-custom-color":r.color,"--cw-custom-background":r.backgroundColor,"--cw-title-lines":view.titleLines,"--cw-preview-lines":view.previewLines} as CSSProperties} draggable={!Platform.isMobile}
     onDragStart={event=>{event.dataTransfer.setData(dragType,r.id);if(sourceCollection)event.dataTransfer.setData(memberDragType,sourceCollection);event.dataTransfer.effectAllowed="all";}}>
     {mode==="tree"&&depth===0&&(onExpand&&children>0?<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} expanded={!!expanded} onClick={onExpand}/>:<span className="cw-resource-tree-spacer"/>)}
     {mode==="summary"&&onExpand&&children>0&&<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} onClick={onExpand}/>}
-    {edit?<div className="cw-resource-open cw-resource-editing"><span className="cw-custom-icon"><EditorIcon name={resourceIcon(r)}/></span><InlineField edit={edit} close={closeEdit} compact/></div>:<button className="cw-resource-open" title={store.displayTitle(r)} onClick={onOpen}>
+    {edit?<div className="cw-resource-open cw-resource-editing"><span className="cw-custom-icon"><EditorIcon name={resourceIcon(r)}/></span><InlineField edit={edit} close={closeEdit} compact/></div>:<button className="cw-resource-open" title={attachmentMarker?undefined:store.displayTitle(r)} onClick={onOpen}>
       {image?<ResourceThumbnail store={store} r={r}/>:r.extension==="link"?<ResourceThumbnail store={store} r={r} compact/>:<span className="cw-custom-icon"><EditorIcon name={resourceIcon(r)}/></span>}
-      <span className="cw-resource-text"><span className="cw-resource-title">{store.displayTitle(r)}</span>
+      <span className="cw-resource-text"><span className="cw-resource-title" title={attachmentMarker?store.displayTitle(r):undefined}>{store.displayTitle(r)}</span>
         {detail&&view.previewLines>0&&<ResourceSummary store={store} r={r}/>}
         {(detail||mode==="timeline")&&hasMeta&&<span className="cw-resource-meta">{view.showDate&&<span>{new Date(r.modified).toLocaleDateString()}</span>}{r.tasks&&r.tasks.total>0&&<span className="cw-task-progress">{r.tasks.done}/{r.tasks.total}</span>}{view.showTags&&r.tags.slice(0,3).map(tag=><span key={tag} className="cw-tag-chip">{tag}</span>)}</span>}
 
       </span>
       {mode==="table"&&<><span className="cw-table-type">{kindLabel(r.kind)}</span><span className="cw-table-date">{new Date(r.modified).toLocaleDateString()}</span><span className="cw-table-tags">{r.tags.join(" ")||"—"}</span></>}
-      {mode==="list"&&children>0&&<span className="cw-attachment-marker" title={children+" "+tr("attachments","个附件")} aria-label={children+" "+tr("attachments","个附件")}><EditorIcon name="paperclip"/></span>}
+      {attachmentMarker&&<span className="cw-attachment-marker" role="img" aria-label={attachmentLabel} ref={attachmentTip}><EditorIcon name="paperclip"/></span>}
       {view.pinned.includes(r.id)&&<span className="cw-pin"><EditorIcon name="pin"/></span>}
     </button>}
   </div>;
@@ -543,6 +548,9 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const navMotionRef=useRef<HTMLDivElement>(null);
   const captureNavigation=useTreeMotion(navMotionRef,".cw-collection-row[data-collection-id],.cw-nav-row[data-nav-id]:not(.cw-shortcut-row .cw-nav-row),.cw-section[data-section],.cw-shortcut-row[data-shortcut-id],.cw-recent-row[data-motion-key]");
   const rootView=store.view(ROOT_SCOPE);
+  const shortcuts=useMemo(()=>store.visibleShortcutIds(),[store,revision]);
+  const showShortcuts=!store.hideEmptyShortcuts||shortcuts.length>0;
+  const showUnreferenced=!store.hideEmptyUnreferenced||store.hasUnreferencedAttachments();
   const closed=useMemo(()=>new Set(rootView.navClosed),[rootView.navClosed]);
   const section=useMemo(()=>new Set(rootView.navSections),[rootView.navSections]);
   const setClosed=(fn:(old:Set<string>)=>Set<string>)=>{captureNavigation();runWorkspace(()=>store.setView(ROOT_SCOPE,{navClosed:[...fn(new Set(store.view(ROOT_SCOPE).navClosed))]}));};
@@ -981,12 +989,12 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
       {store.calendarPosition==="top"&&calendarPanel}
       <div ref={navMotionRef} className="cw-nav-scroll">
 
-        <div className="cw-shortcuts" data-section="shortcuts">
+        {showShortcuts&&<div className="cw-shortcuts" data-section="shortcuts">
           <div className="cw-shortcuts-heading">
             <IconButton icon="chevron-right" extra="cw-tree-chevron" expanded={!closed.has("section:shortcuts")} label={tr("Toggle shortcuts","折叠或展开快捷入口")} onClick={()=>setClosed(old=>{const next=new Set(old);if(next.has("section:shortcuts"))next.delete("section:shortcuts");else next.add("section:shortcuts");return next;})}/>
             {navigationRow(SHORTCUT_SCOPE,tr("Shortcuts","快捷入口"),"bookmark")}
           </div>
-          {!closed.has("section:shortcuts")&&<div className="cw-shortcut-children">{rootView.shortcutIds.filter(id=>id!==SHORTCUT_SCOPE).map(id=>{
+          {!closed.has("section:shortcuts")&&<div className="cw-shortcut-children">{shortcuts.map(id=>{
             if(id.startsWith("resource:")){
               const r=store.resources.get(id.slice(9));return r?.available&&!r.archived?<div key={id} className="cw-shortcut-row" data-shortcut-id={id} {...dragAttrs(id,"shortcuts",navEnabled)}>
                 {resourceNavRow(r,scope)}
@@ -998,7 +1006,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
             const label=item?.title||(id===ROOT_SCOPE?tr("All resources","全部资源"):id===RECENT_SCOPE?tr("Recent","最近打开"):id===UNTAGGED_SCOPE?tr("Untagged","未标记"):id===UNREFERENCED_SCOPE?tr("Unreferenced attachments","未引用附件"):id===ARCHIVED_SCOPE?tr("Archived","已归档"):id.startsWith(PHYSICAL_SCOPE)?tr("Original folders","原始目录"):id.replace(/^tag:#*/,"").replace(/^property:/,"").replace("\u0000"," = "));
             return <div key={id} className="cw-shortcut-row" data-shortcut-id={id} {...dragAttrs(id,"shortcuts",navEnabled)}>{navigationRow(id,label,item?collectionIcon(item):"bookmark",1,true)}{navEnabled&&handle(id,"shortcuts",label)}<IconButton icon="x" label={tr("Remove shortcut","移除快捷入口")} onClick={()=>runWorkspace(()=>store.toggleShortcut(id))}/></div>;
           })}</div>}
-        </div>
+        </div>}
         {navigationRow(ROOT_SCOPE,tr("All resources","全部资源"),"layers")}
         <div className="cw-recent" data-section="recent">
           <div className="cw-recent-heading">
@@ -1010,7 +1018,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
             {!recentResources.length&&<div className="cw-nav-empty">{tr("No recent files","暂无最近打开的文件")}</div>}
           </div>}
         </div>
-        {navigationRow(UNREFERENCED_SCOPE,tr("Unreferenced attachments","未引用附件"),"paperclip")}
+        {showUnreferenced&&navigationRow(UNREFERENCED_SCOPE,tr("Unreferenced attachments","未引用附件"),"paperclip")}
         <div className="cw-nav-divider cw-organization-root" onDragOver={e=>collectionDrop(e)} onDrop={e=>collectionDrop(e,undefined,true)} onDragLeave={clearCollectionDrop} title={tr("Drop a folder here to move it to the top level","将文件夹拖到这里移至顶层")}>{tr("Organization","组织")}</div>
         {tree.map(({folder,depth,children})=><div key={folder.id} className={"cw-collection-row"+(scope===COLLECTION_SCOPE+folder.id?" is-active":"")} style={{"--cw-depth":Math.min(depth,12),"--cw-custom-color":folder.color||activeCollections.find(c=>c.id===folder.parent)?.color,"--cw-custom-background":folder.backgroundColor} as CSSProperties}
           data-collection-id={folder.id} data-depth={depth} {...dragAttrs(folder.id,folderGroup(folder),navEnabled)} draggable={!mobile&&!store.storageBlocked&&!navReorder&&!editing}

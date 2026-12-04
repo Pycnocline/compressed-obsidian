@@ -71,11 +71,13 @@ export class WorkspaceStore extends Component {
   toolbarPreferences=defaults.workspaceToolbar;
   calendarPosition:EditorSettings["workspaceCalendarPosition"]=defaults.workspaceCalendarPosition;
   tagDragEnabled=defaults.workspaceTagDragEnabled;
+  hideEmptyUnreferenced=defaults.workspaceHideEmptyUnreferenced;
+  hideEmptyShortcuts=defaults.workspaceHideEmptyShortcuts;
   hideLinkExtension=defaults.hideLinkExtension;
   setLayoutSettings(settings:EditorSettings){
     this.dailyNoteScope=settings.dailyNoteScope;
-    if(JSON.stringify(this.toolbarPreferences)!==JSON.stringify(settings.workspaceToolbar)||this.layoutWidth!==settings.workspaceTwoColumnWidth||this.calendarPosition!==settings.workspaceCalendarPosition||this.tagDragEnabled!==settings.workspaceTagDragEnabled||this.hideLinkExtension!==settings.hideLinkExtension){
-      this.toolbarPreferences=settings.workspaceToolbar;this.layoutWidth=settings.workspaceTwoColumnWidth;this.calendarPosition=settings.workspaceCalendarPosition;this.tagDragEnabled=settings.workspaceTagDragEnabled;this.hideLinkExtension=settings.hideLinkExtension;this.changed();
+    if(JSON.stringify(this.toolbarPreferences)!==JSON.stringify(settings.workspaceToolbar)||this.layoutWidth!==settings.workspaceTwoColumnWidth||this.calendarPosition!==settings.workspaceCalendarPosition||this.tagDragEnabled!==settings.workspaceTagDragEnabled||this.hideLinkExtension!==settings.hideLinkExtension||this.hideEmptyUnreferenced!==settings.workspaceHideEmptyUnreferenced||this.hideEmptyShortcuts!==settings.workspaceHideEmptyShortcuts){
+      this.toolbarPreferences=settings.workspaceToolbar;this.layoutWidth=settings.workspaceTwoColumnWidth;this.calendarPosition=settings.workspaceCalendarPosition;this.tagDragEnabled=settings.workspaceTagDragEnabled;this.hideLinkExtension=settings.hideLinkExtension;this.hideEmptyUnreferenced=settings.workspaceHideEmptyUnreferenced;this.hideEmptyShortcuts=settings.workspaceHideEmptyShortcuts;this.changed();
     }
   }
   readonly ready:Promise<void>;
@@ -523,6 +525,20 @@ export class WorkspaceStore extends Component {
     }
   }
   get all(){return [...this.resources.values()].filter(r=>r.available);}
+  private isUnreferencedAttachment(r:Resource){return r.available&&!r.archived&&r.kind!=="note"&&!this.parents.get(r.id)?.size&&!r.derivedFrom?.length;}
+  hasUnreferencedAttachments(){
+    if(!this.refReady)return false;
+    for(const r of this.resources.values())if(this.isUnreferencedAttachment(r))return true;
+    return false;
+  }
+  visibleShortcutIds(){
+    return this.view(ROOT_SCOPE).shortcutIds.filter(id=>{
+      if(id===SHORTCUT_SCOPE)return false;
+      if(id.startsWith("resource:")){const r=this.resources.get(id.slice(9));return !!r?.available&&!r.archived;}
+      if(id.startsWith(COLLECTION_SCOPE)){const c=this.collection(id);return !!c&&!this.isArchived(c.id);}
+      return true;
+    });
+  }
   baseResources(scope:string):Resource[]{
     if(scope===ARCHIVED_SCOPE)return this.all.filter(r=>r.archived);
     const all=this.all.filter(r=>!r.archived);
@@ -536,7 +552,7 @@ export class WorkspaceStore extends Component {
       for(const resource of direct)if(resource.kind==="note")for(const child of this.children(resource.id))ids.add(child.id);
       return all.filter(r=>ids.has(r.id));
     }
-    if(scope===UNREFERENCED_SCOPE)return this.refReady?all.filter(r=>r.kind!=="note"&&!this.parents.get(r.id)?.size&&!r.derivedFrom?.length):[];
+    if(scope===UNREFERENCED_SCOPE)return this.refReady?all.filter(r=>this.isUnreferencedAttachment(r)):[];
     if(scope===RECENT_SCOPE)return this.recentResources();
     if(scope===SHORTCUT_SCOPE){const ids=new Set(this.view(ROOT_SCOPE).shortcutIds.filter(x=>x.startsWith("resource:")).map(x=>x.slice(9)));return all.filter(r=>ids.has(r.id));}
     if(scope===UNTAGGED_SCOPE)return all.filter(r=>r.kind==="note"&&!r.tags.length);
