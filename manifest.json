@@ -1,7 +1,7 @@
 {
   "id": "compressed-obsidian",
   "name": "Compressed Obsidian",
-  "version": "0.16.11",
+  "version": "0.16.12",
   "minAppVersion": "1.8.7",
   "description": "Edit, format, export and collaborate on notes inside Obsidian.",
   "author": "Pycnocline",
