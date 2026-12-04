@@ -10,14 +10,24 @@ export const canonicalDraft=(markdown:string)=>markdown.replace(/\r\n?/g,"\n").t
 export function mergeDraft(base:string,local:string,room:string){
   return mergeNoteText(canonicalDraft(base),canonicalDraft(local),canonicalDraft(room),true);
 }
-type Tree=SerializedLexicalNode&{children?:Tree[]};
+type Tree=SerializedLexicalNode&{children?:Tree[];indent?:number;value?:number};
+// List item indentation is computed from attached ancestors, and item values
+// are recomputed by Lexical from the enclosing list's start and child order.
+// Detached Markdown imports have neither of those computed values yet. The
+// parent/child structure, list start/type and task checked state are compared
+// in full; only these redundant derived fields must not participate.
+function projectionJSON(node:LexicalNode):Tree{
+  const value={...node.exportJSON()} as Tree;
+  if(node.getType()==="listitem"){delete value.indent;delete value.value;}
+  return value;
+}
 function tree(node:LexicalNode):Tree{
-  const value=node.exportJSON() as Tree;
+  const value=projectionJSON(node);
   if($isElementNode(node))return {...value,children:node.getChildren().map(tree)};
   return value;
 }
 const key=(node:LexicalNode)=>JSON.stringify(normalizeField(tree(node)));
-const attributes=(node:LexicalNode)=>{const {children,...props}=node.exportJSON() as Tree;return JSON.stringify(normalizeField(props));};
+const attributes=(node:LexicalNode)=>{const {children,...props}=projectionJSON(node);return JSON.stringify(normalizeField(props));};
 /** Update existing text nodes (and their Yjs identities), preserving
  * unchanged blocks/decorators. Insertions and deletions are actual tree
  * edits, rather than clearing and re-importing the shared root. */

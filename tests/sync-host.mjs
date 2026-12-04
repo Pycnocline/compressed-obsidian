@@ -1001,6 +1001,58 @@ try{
       await new Promise(resolve=>relay.close(resolve));
     }
   });
+  await step("Early local edits with nested, numbered and task lists keep both collaborators connected",async()=>{
+    const file="Projection.md",name=JSON.stringify(file),base="Alpha beta gamma.\n\n**bold** normal *italic* end.\n\n- Item one\n  - Nested one\n  - Nested two\n- Item two\n\n3. Numbered one\n4. Numbered two\n\n- [ ] Task one\n- [x] Task two\n\n## Heading\n\n| One | Two |\n| --- | --- |\n| three | four |\n";
+    const rich='document.querySelector(".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content")',session=controller+".collaborationFor("+name+")";
+    for(const [host,username] of [[a,"desktop"],[b,"phone"]]){
+      await settings(host,{syncBackend:"selfhost",url,username,allowHttp:true,collaborationMode:"off",autoSync:false,liveSync:false,collaborationName:username});
+      await host.ev(controller+".setCredentials("+JSON.stringify(username+"-fixture")+","+JSON.stringify(phrase)+")");
+      await host.ev(expression("await app.vault.create("+name+","+JSON.stringify(base)+")"));
+      await host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+name+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});document.activeElement?.blur()"));
+      await wait(()=>host.ev("!!("+rich+")?.__lexicalEditor"),"local editor");
+      await host.ev("("+rich+").focus()");
+      await host.ev(expression("const e=("+rich+").__lexicalEditor;e.update(()=>{e.getEditorState()._nodeMap.get('root').getFirstChild().getFirstChild().selectEnd()},{discrete:true})"));
+      await settings(host,{collaborationMode:"sync"});
+      await wait(()=>host.ev(session+"?.editable&&"+session+"?.draftConnected"),"connected draft");
+      assert(await host.ev("!"+session+".adopted&&document.activeElement===("+rich+")"),"focus retains the local draft bridge");
+      await host.ev("window.__projectionSession="+session+";window.__projectionRoot="+rich+";true");
+    }
+    const debug=async()=>{for(const host of [a,b])console.log("DIAG",await host.ev("JSON.stringify({status:"+session+"?.status,error:"+session+"?.error,paused:"+controller+".paused.has("+name+"),suspended:"+controller+".suspended.has("+name+"),notice:[...document.querySelectorAll('.notice')].map(x=>x.textContent),active:("+rich+")?.textContent,staged:document.querySelector('.compressed-editor-staging .compressed-note-content')?.textContent})"),host.logs.slice(-8));};
+    const select=async(host,index,which="end")=>host.ev(expression("const e=("+rich+").__lexicalEditor;("+rich+").focus();e.update(()=>{const n=e.getEditorState()._nodeMap.get('root').getChildAtIndex("+index+").getAllTextNodes().at("+ (which==="end"?"-1":"0")+");"+(which==="end"?"n.selectEnd()":"n.selectStart()")+"},{discrete:true})"));
+    const connected=host=>host.ev(session+"?.editable&&"+session+"?.draftConnected&&"+session+".status==='online'&&"+session+"===window.__projectionSession&&("+rich+")===window.__projectionRoot&&!"+controller+".suspended.has("+name+")");
+    const settle=async(token)=>wait(async()=>{const x=await disk(a,file),y=await disk(b,file);return x===y&&x.includes(token)&&await connected(a)&&await connected(b);},"converged "+token,15000).catch(async e=>{await debug();throw e;});
+    try{
+      await select(a,0);await a.send("Input.insertText",{text:" 中文A "});await settle("中文");
+      await select(b,1);await b.send("Input.insertText",{text:" PHONE1 "});await settle("PHONE1");
+      await select(a,1,"start");await a.send("Input.insertText",{text:" START "});await settle("START");
+      await select(b,0);await b.send("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});await b.send("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});await b.send("Input.insertText",{text:" NEW-PARAGRAPH "});await settle("NEW-PARAGRAPH");
+      await select(a,3);await a.send("Input.insertText",{text:" NEXT "});await settle("NEXT");
+      // Each side has edited both while still using its focused local draft.
+      // Nested hierarchy, numbering, task status and formatting must survive
+      // mirroring unrelated text, not merely avoid the former exception.
+      const result=await disk(a,file);
+      assert.match(result,/- Item one\n  - Nested one\n  - Nested two\n- Item two/);
+      assert.match(result,/3\. Numbered one\n4\. Numbered two/);
+      assert.match(result,/- \[ \] Task one\n- \[x\] Task two/);
+      assert.match(result,/\*\*bold\*\*/);
+      assert.match(result,/\*italic\*/);
+      assert(result.includes("## Heading")&&result.includes("three")&&result.includes("four"));
+      for(const token of ["PHONE1","START","NEW-PARAGRAPH","NEXT"])assert.equal(result.split(token).length,2,token+" retained exactly once");
+      for(const host of [a,b]){
+        await host.ev("document.activeElement?.blur()");
+        await wait(()=>host.ev(session+"?.adopted&&"+session+"?.confirmed&&"+session+"===window.__projectionSession"),"adopts same session after blur");
+      }
+      // Continue editing the adopted CRDT, then reconnect without replacing
+      // either session. The saved Markdown must remain identical.
+      await select(b,0);await b.send("Input.insertText",{text:" ADOPTED-PHONE "});
+      await wait(async()=>{const x=await disk(a,file);return x===(await disk(b,file))&&x.includes("ADOPTED-PHONE");},"adopted edit converges");
+      await a.ev(session+".socket.close(4000,'projection regression reconnect')");
+      await wait(()=>a.ev(session+"?.status==='offline'"),"client temporarily offline");
+      await select(a,0);await a.send("Input.insertText",{text:" RECONNECTED-DESKTOP "});
+      await wait(async()=>{const x=await disk(a,file);return x===(await disk(b,file))&&x.includes("RECONNECTED-DESKTOP")&&await a.ev(session+"?.status==='online'&&"+session+"===window.__projectionSession")&&await b.ev(session+"?.status==='online'&&"+session+"===window.__projectionSession");},"same room converges after reconnect",30000);
+      console.log("PASS nested lists, two focused editors, ordinary input, adoption and reconnect");
+    }finally{for(const host of [a,b]){await close(host,file);await settings(host,{collaborationMode:"off"});}}
+  });
   await step("Mobile editor recovery preserves the body, focus and toolbar through delayed and failed collaboration",async()=>{
     const host=b,file="Editor recovery fixture.md",original="Keep this original body visible.\n\nSecond paragraph.\n";
     const activeSurface=".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging)";
