@@ -1,3 +1,4 @@
+import {conflictCount,conflictReasonText,syncResultText} from "./sync-report";
 import {Modal,Notice,Setting,type App} from "obsidian";
 import type {SyncController} from "./sync-controller";
 import {tr,type EditorSettings,type SyncSettingsSection} from "./settings";
@@ -63,7 +64,6 @@ export class SyncSettingsView {
     root.dataset.section=this.section;
     if(this.section==="issues"){
       this.status=root.createDiv({cls:"compressed-sync-status",attr:{role:"status","aria-live":"polite"}});
-      root.createEl("p",{cls:"setting-item-description",text:tr("Pending changes are not necessarily conflicts. Resolve the listed cause; no file is overwritten without checking its current version.","待处理不等于冲突。请按每项列出的原因处理；覆盖前会重新校验文件版本。")});
       const retry=new Setting(root).setName(tr("Scan and retry","检查并重试"));
       this.button(retry,tr("Sync now","立即同步"),()=>void this.run(()=>this.controller.sync()),true);
       this.button(retry,tr("Full scan sync","完整扫描同步"),()=>void this.run(()=>this.controller.sync(undefined,true)));
@@ -76,7 +76,7 @@ export class SyncSettingsView {
     // available to the shared validation routine without exposing its UI.
     const detached=root.ownerDocument.createElement("div");
     this.status=root.createDiv({cls:"compressed-sync-status",attr:{role:"status","aria-live":"polite"}});
-    if(showSync)this.button(new Setting(root).setName(tr("Synchronization issues","同步问题处理")).setDesc(tr("Review pending changes, conflicts and recovery actions.","查看待处理原因、冲突版本和恢复操作。")),tr("Open","打开"),()=>void this.openIssues(),false,true);
+    if(showSync)this.button(new Setting(root).setName(tr("Sync details","同步详情")).setDesc(tr("Pending changes, conflicts and errors.","待同步、冲突和错误。")),tr("Open","打开"),()=>void this.openIssues(),false,true);
     const configuration=root.createDiv({cls:"compressed-sync-configuration"});
     const syncConfiguration=showSync?configuration:detached,backupConfiguration=showSync?detached:configuration;
     const syncOperations=showSync?root:detached,backupOperations=showSync?detached:root;
@@ -108,7 +108,7 @@ export class SyncSettingsView {
     let idsText=this.draft.profilePlugins.join(", ");
     const choice=(parent:HTMLElement,backup:boolean,initial:RemoteSelection,update:(mode:RemoteSelection)=>void)=>{
       new Setting(parent).setName(backup?tr("Backup destination","备份位置"):tr("Synchronization method","同步方式"))
-        .setDesc(backup?tr("Local snapshots always remain available.","始终保留本地版本快照。"):tr("Choose a connection method before configuring it. Additional devices use the original remote repository, not a new one.","先选择连接方式。其他设备使用原有远端同步仓库，不要另建远端仓库。"))
+        .setDesc(backup?tr("Local snapshots always remain available.","始终保留本地版本快照。"):tr("Choose a storage service.","选择存储服务。"))
         .addDropdown(d=>d.addOption("off",backup?tr("This device only","仅本机"):tr("Do not synchronize","不同步"))
           .addOption("selfhost",tr("Self-hosted sync server","自托管同步服务"))
           .addOption("webdav",tr("WebDAV","WebDAV"))
@@ -130,20 +130,20 @@ export class SyncSettingsView {
       const peerBox=parent.createDiv();
       const topologyKey=backup?"backupP2pTopology":"p2pTopology";
       new Setting(peerBox).setName(tr("Storage topology","存储拓扑"))
-        .setDesc(tr("Replicated mode uses a separate repository, automatic failover, and requires two online storage hosts for writes. Existing single-host data is not overwritten.","多副本模式使用独立仓库，支持自动故障切换；提交需要两台在线存储主机。原单主机数据不会被覆盖。"))
+        .setDesc(tr("Replicated mode supports failover. Writes require two online hosts.","多副本支持故障切换，写入需要两台在线主机。"))
         .addDropdown(d=>d.addOption("single",tr("Single host (legacy)","单主机（兼容模式）")).addOption("replicated",tr("Replicated hosts","多主机副本")).setValue(this.draft[topologyKey]).onChange(v=>{this.draft[topologyKey]=v==="replicated"?"replicated":"single";change();}));
       new Setting(peerBox).setName(tr("Device role","设备角色")).addDropdown(d=>d.addOption("host",tr("Host (stores encrypted data)","主机（保存加密数据）")).addOption("client",tr("Peer","连接设备")).setValue(this.draft[roleKey]).onChange(v=>{this.draft[roleKey]=v==="host"?"host":"client";if(!backup)updateSyncVisibility();change();}));
       text(peerBox,tr("STUN server (optional)","STUN 服务（可选）"),this.draft[stunKey],v=>this.draft[stunKey]=v,"stun:stun.example.org:3478",false,tr("Leave blank for LAN. Direct connectivity is preferred; TURN credentials are supplied by the signaling server.","局域网可不配置 STUN。优先建立直连；TURN 中继凭证由信令服务签发。"));
       const relayKey=backup?"backupP2pRelayOnly":"p2pRelayOnly";
-      new Setting(peerBox).setName(tr("Require TURN relay","强制 TURN 中继")).setDesc(tr("Normally direct connections are preferred; enable to test or require relayed traffic. Configure TURN on sync-server.","默认优先直连；开启后仅使用中继，需在同步服务端配置 TURN。"))
+      new Setting(peerBox).setName(tr("Require TURN relay","强制 TURN 中继")).setDesc(tr("Use TURN instead of direct connections.","仅通过 TURN 中继连接。"))
         .addToggle(t=>t.setValue(this.draft[relayKey]).onChange(v=>{this.draft[relayKey]=v;change();}));
       const userRow=new Setting(parent);
       let userInput!:HTMLInputElement;
       userRow.addText(t=>{userInput=t.inputEl;t.setValue(this.draft[usernameKey]).onChange(v=>{this.draft[usernameKey]=v;change();});});
-      const secretRow=new Setting(parent).setDesc(tr("Leave blank to retain saved credentials for this connection.","留空时继续使用此连接的已保存凭证。"));
+      const secretRow=new Setting(parent).setDesc(tr("Leave blank to keep saved credentials.","留空保留已保存凭证。"));
       secretRow.addText(t=>{t.inputEl.type="password";t.inputEl.autocomplete="new-password";t.onChange(v=>{if(backup)backupPassword=v;else password=v;change();});});
       const repositoryBox=parent.createDiv();
-      const repoRow=new Setting(repositoryBox).setName(tr("Available repositories","可访问仓库")).setDesc(tr("Enter the server address and account, then choose an authorized repository. Existing full repository URLs also work.","填写服务端地址与账号后选择已授权仓库；仍支持直接填写完整仓库地址。"));
+      const repoRow=new Setting(repositoryBox).setName(tr("Available repositories","可访问仓库")).setDesc(tr("List repositories for this account.","获取此账号可访问的仓库。"));
       let repoSelect!:HTMLSelectElement;let repoItems:{id:string;name:string;url:string}[]=[];
       repoRow.addDropdown(d=>{repoSelect=d.selectEl;d.addOption("",tr("Select a repository","选择仓库")).onChange(id=>{const item=repoItems.find(r=>r.id===id);if(item){this.draft[urlKey]=item.url;url.value=item.url;change();}});});
       this.button(repoRow,tr("List","获取列表"),()=>void this.run(()=>this.controller.listSelfHostRepositories(this.draft,backup?"backup":"sync",backup?backupPassword:password),items=>{
@@ -152,22 +152,22 @@ export class SyncSettingsView {
         if(!items.length)new Notice(tr("No authorized repositories. Create and assign a repository in the server administration panel.","没有可访问仓库，请在服务端管理页面创建并授权。"));
       }),false,true);
       const cloudBox=parent.createDiv();
-      this.button(new Setting(cloudBox).setName(tr("Repository pointer","仓库指针")).setDesc(tr("Join mode only finds an existing pointer; create or merge mode can initialize one. Share the pointer ID with additional devices.","接入模式仅查找已有指针；创建或合并模式才可初始化。各设备须使用相同的仓库指针 ID。")),tr("Find / initialize","查找 / 初始化"),()=>void this.run(async()=>{
+      this.button(new Setting(cloudBox).setName(tr("Repository pointer","仓库指针")).setDesc(tr("Use the same pointer ID on every device.","各设备使用同一仓库指针 ID。")),tr("Find / initialize","查找 / 初始化"),()=>void this.run(async()=>{
         const mode=backup?backupBackend:syncBackend;if(mode!=="onedrive"&&mode!=="gdrive")throw Error("Select a cloud drive");
         return this.controller.initializeCloudRepository(mode,this.draft[urlKey],backup?backupPassword:password,backup?"backup":"sync",!backup&&initialMode==="join");
       },result=>{this.draft[usernameKey]=result.id;userInput.value=result.id;if(backup)backupPassword=result.secret;else password=result.secret;change();new Notice(tr("Cloud repository pointer ready.","云端仓库指针已就绪。"));}),false,true);
       const phraseBox=parent.createDiv();
       text(phraseBox,tr("Encryption passphrase","加密口令"),"",v=>{if(backup)backupPhrase=v;else passphrase=v;},"",true,tr("Required for external storage encryption. Use the same phrase on all devices.","外部存储端到端加密使用；各设备须填写相同口令。"));
-      const managedGuide=guide(parent,tr("The self-hosted server manages the repository key. All authorized accounts can connect with their username and password; no separate passphrase is required. The trusted server can decrypt repository data.","自托管服务器统一管理仓库密钥，已授权账号仅需用户名和密码即可接入，无需另设加密口令。受信任的服务器能够解密仓库数据。"));
+      const managedGuide=guide(parent,tr("The server manages the encryption key; sign in with your account.","使用账号登录，仓库密钥由服务器管理。"));
       return (mode:RemoteSelection)=>{
         phraseBox.hidden=mode==="selfhost";managedGuide.hidden=mode!=="selfhost";if(mode==="selfhost"){if(backup)backupPhrase="";else passphrase="";}parent.hidden=mode==="off";repositoryBox.hidden=mode!=="selfhost"&&mode!=="p2p";regionBox.hidden=mode!=="s3";peerBox.hidden=mode!=="p2p";const cloud=mode==="onedrive"||mode==="gdrive";cloudBox.hidden=!cloud;
         userRow.setName(cloud?tr("Pointer ID","指针 ID"):mode==="s3"?tr("Access key ID","访问密钥 ID"):tr("Username","用户名"));
         secretRow.setName(cloud?tr("OAuth credentials","OAuth 凭证"):mode==="s3"?tr("Secret access key","访问密钥"):tr("Password","密码"));
-        secretRow.setDesc(cloud?tr("Access token or JSON with clientId, refreshToken, optional clientSecret. Saved in Obsidian secret storage.","填写访问令牌或包含 clientId、refreshToken（可选 clientSecret）的 JSON，凭证保存在 Obsidian 密钥存储中。"):tr("Leave blank to retain saved credentials for this connection.","留空时继续使用此连接的已保存凭证。"));
+        secretRow.setDesc(cloud?tr("Access token or JSON with clientId, refreshToken, optional clientSecret. Saved in Obsidian secret storage.","填写访问令牌或包含 clientId、refreshToken（可选 clientSecret）的 JSON，凭证保存在 Obsidian 密钥存储中。"):tr("Leave blank to keep saved credentials.","留空保留已保存凭证。"));
         url.placeholder=mode==="s3"?"https://bucket.s3.region.amazonaws.com/prefix/":mode==="selfhost"||mode==="p2p"?"https://host/vault/my-vault/":mode==="onedrive"?"https://graph.microsoft.com/v1.0/me/drive/items/FOLDER_ID/":mode==="gdrive"?"https://drive.google.com/drive/folders/FOLDER_ID/":"https://host/dav/collection/";
-        instructions.setText(mode==="p2p"?tr("Use the updated sync-server for authenticated signaling. Select single-host or replicated storage, with direct connections preferred and TURN fallback.","使用新版同步服务进行身份验证与信令交换。可选单主机或多主机副本模式，优先直连，支持 TURN 中继。"):cloud?tr("Use the existing dedicated cloud folder and pointer on additional devices. Initialize a new folder and pointer only on the original device.","新设备使用已有云盘专用目录及仓库指针。仅在第一台设备新建目录并初始化指针。"):mode==="s3"?tr("Use a private bucket or dedicated prefix with conditional PutObject support; additional devices reuse the same prefix. Enter its full HTTPS URL and an access key scoped to it.","使用支持条件 PutObject 的私有存储桶或专用前缀，新设备复用同一前缀，填写完整 HTTPS 地址及仅对此范围授权的密钥。"):
-          mode==="selfhost"?tr("Use the sync-server from this project. Enter its /vault/<name>/ URL; LAN connections require an explicit HTTP opt-in below.","使用本项目的 sync-server，填写 /vault/仓库名/ 地址；局域网 HTTP 需要在下方明确开启。"):
-          tr("Use a dedicated WebDAV collection. Create an empty one only on the original device. The server must support strong ETags and conditional writes.","使用专用 WebDAV 目录，仅在第一台设备创建空目录；新设备使用已有目录。服务端须支持强 ETag 与条件写入。"));
+        instructions.setText(mode==="p2p"?tr("Enter the signaling server repository URL.","填写信令服务器的仓库地址。"):cloud?tr("Use the same cloud folder and pointer on every device.","各设备使用同一云盘目录及仓库指针。"):mode==="s3"?tr("Enter a bucket or prefix URL supporting conditional writes.","填写支持条件写入的存储桶或前缀地址。"):
+          mode==="selfhost"?tr("Paste the repository URL from the server admin page.","粘贴服务端管理页面中的仓库链接。"):
+          tr("Use a WebDAV collection supporting conditional writes.","填写支持条件写入的 WebDAV 目录地址。"));
       };
     };
     heading(syncConfiguration,tr("1. Connection","1. 同步连接"));
@@ -181,15 +181,15 @@ export class SyncSettingsView {
     const initialRow=new Setting(syncConnection).setName(tr("First connection","首次接入方式"));
     const describeInitial=()=>{
       const explanations={
-        join:tr("For an additional device: create an empty local Obsidian vault (move any example notes out first), install this plugin and use the same remote repository and authorized account (external storage also requires its encryption phrase). Download first; local files that differ are never overwritten or uploaded. The remote workspace index and selected configuration are received with a local safety backup.","用于新设备：先创建空白本地 Obsidian 仓库（如有 Welcome 等示例笔记，先移出），安装本插件，选择原设备相同的远端仓库，填写已授权账号（外部存储另需加密口令）。首次只下载；不同的本地文件不会被覆盖或上传。工作台索引和选中的配置会在保留本地保护快照后接收。"),
-        create:tr("For the original device: publish the current local vault to a new remote repository. An existing remote repository is never reused in this mode.","用于第一台设备：将当前本地仓库上传至尚未创建的远端同步仓库。若远端仓库已存在，将停止而非覆盖。"),
-        merge:tr("For two vaults that already contain notes: merge local and remote files; same-path conflicting contents require resolution. This can upload local files. Use the other options for a new device.","用于两边已有资料的情况：合并本地与远端文件，同路径内容冲突须手动处理。本操作可能上传本地资料。新设备请使用接入已有仓库。")
+        join:tr("New device: download the existing repository into an empty local vault.","新设备：将已有远端仓库下载到空白本地仓库。"),
+        create:tr("First device: upload the local vault to an empty remote repository.","第一台设备：将本地仓库上传到空白远端仓库。"),
+        merge:tr("Combine existing local and remote files. Resolve conflicting versions if needed.","合并两端已有文件，存在冲突时选择版本。")
       };
       initialRow.setDesc(explanations[initialMode]);
     };
     initialRow.addDropdown(d=>d.addOption("join",tr("Join existing repository","接入已有仓库")).addOption("create",tr("Create new remote repository","创建新的远端仓库")).addOption("merge",tr("Merge local and remote","合并本地与远端")).setValue(initialMode).onChange(value=>{initialMode=value as SyncConfig["initialSyncMode"];describeInitial();change();}));
     describeInitial();
-    const initialGuide=guide(syncConnection,tr("Only applies until the first successful synchronization with this repository. The local vault name may differ; do not create another remote repository on additional devices.","仅在首次成功同步前生效。本地仓库名称可以不同；新设备不要新建另一份远端同步仓库。"));
+    const initialGuide=guide(syncConnection,tr("Applies to the first connection only.","仅首次接入时生效。"));
     initialGuide.addClass("compressed-sync-onboarding");
     let schedule:SyncSchedule=syncSchedule(this.draft);
     let scheduleSelect!:HTMLSelectElement;
@@ -210,7 +210,7 @@ export class SyncSettingsView {
     toggle(syncScope,tr("Sync selected vault settings","同步仓库设置"),"syncConfig",tr("Themes, appearance and shortcuts; excludes device layout and executable plugin code.","主题、外观与快捷键；不包含设备布局或插件可执行代码。"));
     const pluginsBox=syncScope.createDiv({cls:"compressed-sync-plugin-scope"});
     heading(pluginsBox,tr("Community plugin synchronization","社区插件同步"));
-    guide(pluginsBox,tr("Approved plugins are installed from their official versioned releases; installation, version and enabled state are synchronized. Plugin settings can be included separately. Each device must explicitly authorize executable plugins.","同步已授权社区插件的安装状态、版本和启用状态。接收端通过官方版本发布源安装插件文件，并可单独选择同步插件配置。各设备须明确授权允许自动安装的插件。"));
+    guide(pluginsBox,tr("Sync approved plugin versions and enabled states.","同步已授权插件的版本和启用状态。"));
     const idsInput=text(pluginsBox,tr("Approved plugin IDs","已授权插件 ID"),idsText,v=>idsText=v,"",false,tr("Only plugins individually approved on this device can be installed or enabled.","仅同步本机明确授权的插件。"));
     const pick=new Setting(pluginsBox).setName(tr("Choose community plugins","选择社区插件"));
     this.button(pick,tr("Choose installed plugins","选择已安装插件"),()=>this.choosePlugins(this.controller.installedPlugins(),idsText,selected=>{idsText=selected.join(", ");idsInput.value=idsText;change();}),false,true);
@@ -278,7 +278,7 @@ export class SyncSettingsView {
     text(collabConnection,tr("Encryption passphrase","加密口令"),"",v=>collabPhrase=v,"",true);
     text(collabOptions,tr("Display name","协作显示名称"),this.draft.collaborationName,v=>this.draft.collaborationName=v,"",false,tr("Defaults to your service username.","未指定时使用服务账号名称。"));
     toggle(collabOptions,tr("Show collaboration status","显示协作状态"),"showCollaborationStatus",tr("Show connection state and online members in the desktop status bar or mobile header, even when you are alone. Does not affect collaboration.","在桌面状态栏或移动端顶部栏显示连接状态和在线人数，即使只有自己在线；不影响协作功能。"));
-    guide(collabOptions,tr("New notes are published by file sync so other devices can discover them. During collaboration, edits use the real-time channel. Interrupted edits can be recovered by reopening the note or backed up before resuming file sync.","新笔记通过文件同步发布，其他设备可以找到并加入。协作期间正文通过实时通道传输；协作中断后可重新打开笔记恢复，或备份后恢复普通同步。"));
+    guide(collabOptions,tr("Collaborative edits sync in real time. Closing the note resumes ordinary file sync.","协作编辑实时同步；关闭笔记后恢复文件同步。"));
     updateCollab=()=>{
       const canReuse=syncBackend!=="off"&&backendCapabilities(syncBackend).realtime;
       if(collabMode==="sync"&&!canReuse)collabMode="off";
@@ -322,7 +322,7 @@ export class SyncSettingsView {
     };
     heading(configuration,showSync?tr("5. Activate synchronization","5. 启用同步"):tr("4. Activate backup","4. 启用备份"));
     const testRow=new Setting(configuration).setName(tr("Validate and save","验证并保存"))
-      .setDesc(showSync?tr("Changes take effect after saving. New connections are checked for authentication, encryption and atomic conditional writes. Create/join starts the first synchronization immediately, even in manual mode. Explicit merge follows the selected schedule.","保存后设置生效。新连接须通过认证、加密和原子条件写入验证。创建或接入仓库时，即使选择手动模式也会立即进行首次同步；合并模式遵循所选同步时机。"):tr("Changes take effect after saving. Off-device destinations are verified before activation; local backup remains independent of synchronization.","保存后设置生效。启用异地备份前须验证目标连接；本地备份独立于同步功能。"));
+      .setDesc(showSync?tr("Create and join start the first sync after saving.","创建或接入仓库后立即执行首次同步。"):tr("Check the backup destination and save.","验证备份连接并保存。"));
     this.button(testRow,tr("Save","保存"),()=>void this.run(async()=>{
       const c=currentConfig(),old=this.controller.settings;
       this.saving=true;configuration.inert=true;this.updateStatus();
@@ -349,7 +349,7 @@ export class SyncSettingsView {
       if(showSync&&c.url&&c.initialSyncMode!=="merge"&&this.controller.initialSyncPending){
         const report=await this.controller.sync(undefined,true);
         if(report.joining||report.deferred.length||report.conflicts.length||report.errors.length){
-          new Notice(tr("Initial synchronization is incomplete. Review the pending items and retry; collaboration will wait for completion.","首次同步尚未完成，请处理待办后重试；完成前不会加入实时协作。"),8000);
+          new Notice(tr("Initial synchronization is pending. Open sync details.","首次同步尚未完成，查看同步详情。"),8000);
         }else new Notice(tr("Repository connected and initial synchronization complete.","仓库接入成功，首次同步已完成。"),6000);
       }
       }finally{this.saving=false;configuration.inert=false;this.updateStatus();}
@@ -436,18 +436,17 @@ export class SyncSettingsView {
     if(!this.live)return;
     const c=this.controller;this.status.empty();
     const report=this.section!=="backup"?c.report:undefined;
-    const failed=!!c.error||!!report?.errors.length;
-    const pending=!!report?.conflicts.length||!!report?.deferred.length||this.section!=="backup"&&c.initialSyncPending;
-    const disabled=this.section!=="backup"&&!c.settings.url;
-    this.status.dataset.state=c.busy?"running":failed?"error":this.unsaved||pending?"pending":disabled?"disabled":"ready";
+    const phase=c.fileSyncStatus;
+    const failed=this.section==="backup"?!!c.error:phase.phase==="error";
+    const state=c.busy?"running":failed?"error":this.unsaved?"pending":this.section==="backup"?"ready":phase.phase==="off"?"disabled":phase.phase==="synced"?"ready":phase.phase;
+    this.status.dataset.state=state;
     const line=this.status.createDiv({cls:"compressed-sync-status-line"});
-    line.createSpan({cls:"compressed-sync-status-dot","attr":{"aria-hidden":"true"}});
-    line.createSpan({cls:"compressed-sync-status-label",text:c.busy?c.message:failed?tr("Operation failed","任务异常"):this.unsaved?tr("Unsaved changes","待保存设置"):report?.conflicts.length?tr("Conflicts require resolution","存在待解决的冲突"):report?.deferred.length?tr("Changes pending","存在待同步的变更"):disabled?tr("Not configured","尚未配置"):this.section!=="backup"&&c.initialSyncPending?tr("Initial synchronization pending","等待首次同步"):tr("Ready","就绪")});
+    line.createSpan({cls:"compressed-sync-status-dot",attr:{"aria-hidden":"true"}});
+    line.createSpan({cls:"compressed-sync-status-label",text:c.busy?c.message:failed?(this.section==="backup"?tr("Backup failed","备份失败"):phase.label):this.unsaved?tr("Unsaved changes","待保存设置"):this.section==="backup"?tr("Ready","就绪"):phase.label});
     const metrics=this.status.createDiv({cls:"compressed-sync-status-details"});
     if(this.section!=="backup"){
       const mode=syncSchedule(c.settings);
       metrics.createDiv({text:tr("Saved sync mode: ","已生效的同步方式：")+(!c.settings.url?tr("Disabled","关闭"):mode==="live"?tr("Near real time","近实时"):mode==="scheduled"?tr("Scheduled","定时"):tr("Manual","手动"))});
-      if(c.initialSyncPending)metrics.createDiv({text:tr("First synchronization has not completed. Open an empty local vault for a new device, or explicitly merge an existing vault.","首次同步尚未完成。新设备请使用空白本地仓库；已有资料时请明确选择合并。")});
       if(c.settings.url&&(mode!=="manual"||c.lastCompletedSync)){
         metrics.createDiv({text:tr("Last remote check: ","上次远端检查：")+(c.lastRemoteCheck?date(c.lastRemoteCheck):tr("Not checked yet","尚未检查"))});
         metrics.createDiv({text:tr("Last completed sync: ","上次完成同步：")+(c.lastCompletedSync?date(c.lastCompletedSync):tr("Not synchronized yet","尚未同步"))});
@@ -457,29 +456,27 @@ export class SyncSettingsView {
       metrics.createDiv({text:tr("Backup schedule: ","备份计划：")+(c.settings.autoBackup?tr("Scheduled","定时"):tr("Manual","手动"))});
       metrics.createDiv({text:tr("Last backup: ","最近备份：")+(c.engine.lastBackup?date(c.engine.lastBackup):tr("No backup yet","尚无备份"))});
     }
-    if(this.unsaved)metrics.createDiv({text:tr("Save the configuration to apply changes.","保存配置后变更方可生效。")});
     if(c.busy&&c.total>0){const p=this.status.createEl("progress");p.max=c.total;p.value=c.done;this.status.createEl("small",{text:c.done+" / "+c.total});}
     if(c.error)this.status.createEl("div",{text:c.error,cls:"mod-warning"});
     for(const button of this.actions)if(button.isConnected)button.disabled=this.saving||c.busy||this.unsaved&&!this.configurationActions.has(button);
     if(this.section!=="backup")this.renderReport();
   }
   private renderReport(){
-    const c=this.controller,r=c.report;if(!this.reportEl||this.renderedReport===r&&this.renderedBusy===c.busy&&this.renderedUnsaved===this.unsaved)return;this.renderedReport=r;this.renderedBusy=c.busy;this.renderedUnsaved=this.unsaved;this.reportEl.empty();if(!r){if(this.section==="issues")this.reportEl.createEl("p",{text:tr("Run synchronization to detect pending changes and conflicts.","请先执行同步，检测待处理变更与冲突。")});return;}
-    this.reportEl.createEl("p",{text:tr("Pushed / received / conflicts / deferred / errors: ","上传 / 接收 / 冲突 / 待处理 / 错误：")+[r.pushed,r.pulled,r.conflicts.length,r.deferred.length,r.errors.length].join(" / ")});
-    if(r.merged)this.reportEl.createEl("p",{text:tr("Automatically merged: ","自动合并：")+r.merged});
+    const c=this.controller,r=c.report;if(!this.reportEl||this.renderedReport===r&&this.renderedBusy===c.busy&&this.renderedUnsaved===this.unsaved)return;this.renderedReport=r;this.renderedBusy=c.busy;this.renderedUnsaved=this.unsaved;this.reportEl.empty();if(!r){if(this.section==="issues")this.reportEl.createEl("p",{text:tr("No sync report yet.","尚无同步记录。")});return;}
+    this.reportEl.createEl("p",{text:syncResultText(r,tr)});
     if(r.deferred.length){
-      new Setting(this.reportEl).setName(tr("Pending changes","待处理变更")+" ("+r.deferred.length+")").setHeading();
+      new Setting(this.reportEl).setName(tr("Pending changes","待同步变更")+" ("+r.deferred.length+")").setHeading();
       const explanations:Record<DeferredReason,string>={
-        collaboration:tr("This note has an active or interrupted collaboration session.","此笔记存在进行中或中断的实时协作。"),
-        "related-collaboration":tr("Another path of this resource is protected by collaboration.","此资源的关联路径处于协作保护状态。"),
-        rename:tr("A related rename or backlink update must be completed safely first.","须先安全处理关联重命名或回链更新。"),
-        index:tr("Automatically follows the related note. Resolve that note first; any remaining index conflict can then be reviewed separately.","先处理关联笔记；如仍有独立索引冲突，可继续查看并解决。"),
-        profile:tr("The associated plugin configuration is pending.","关联插件配置尚未同步。"),
-        "open-or-changed":tr("An open editor or a changed local version prevented a safe write. Close the affected tab, then retry.","打开的编辑器或本地版本变化阻止了安全写入。请关闭对应标签页后重试。"),
+        collaboration:tr("Waiting for collaboration to finish.","等待协作结束。"),
+        "related-collaboration":tr("Waiting for related collaboration.","等待关联协作结束。"),
+        rename:tr("Waiting for a related rename.","等待关联重命名完成。"),
+        index:tr("Automatically follows the related note.","随关联笔记自动同步。"),
+        profile:tr("Waiting for related plugin settings.","等待关联插件配置。"),
+        "open-or-changed":tr("File is open or changed. Close its tab and retry.","文件正在使用或已修改，关闭标签页后重试。"),
       };
       const details=new Map(r.deferredDetails?.map(d=>[d.path,d]));
       for(const path of r.deferred.slice(0,100)){
-        const d=details.get(path),direction=d?.direction==="upload"?tr("Upload","上传"):d?.direction==="download"?tr("Receive","接收"):d?.direction==="conflict"?tr("Synchronize","同步"):tr("Pending","待处理");
+        const d=details.get(path),direction=d?.direction==="upload"?tr("Upload","上传"):d?.direction==="download"?tr("Receive","接收"):d?.direction==="conflict"?tr("Synchronize","同步"):tr("Pending","待同步");
         const row=new Setting(this.reportEl).setName(c.syncIssueTitle(path)).setDesc(direction+" · "+(d?explanations[d.reason]:explanations["open-or-changed"])+(d?.related?" · "+tr("Depends on: ","关联：")+c.syncIssueTitle(d.related):""));
         row.descEl.createDiv({cls:"compressed-sync-issue-path",text:path});
         // An index dependency is an effect of the underlying issue, not an
@@ -494,21 +491,22 @@ export class SyncSettingsView {
         if(protectedKey?.startsWith("vault/")){
           const owner=protectedKey.slice(6),state=c.protectedNoteState(owner);
           if(state.active){
-            row.descEl.createDiv({text:tr("Edits are being sent through real-time collaboration. Normal file updates resume after the room is safely closed.","正文通过实时协作传输；安全退出房间后，自动恢复普通文件同步。")});
-            row.addButton(b=>b.setButtonText(tr("Finish collaboration and sync","结束协作并同步")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("End collaboration","结束协作"),tr("Wait for the room to confirm local edits, then leave it and retry normal file sync.","先确认协作修改已提交，再退出房间并重试普通同步。"),async()=>{await c.toggleCollaboration(owner);if(protection?.structural)await c.closeSyncNote(owner);await c.sync();})));
+            row.descEl.createDiv({text:tr("File sync resumes after collaboration ends.","协作结束后继续文件同步。")});
+            row.addButton(b=>b.setButtonText(tr("Finish collaboration and sync","结束协作并同步")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("End collaboration","结束协作"),tr("Save collaboration edits and resume file sync.","提交协作修改后恢复文件同步。"),async()=>{await c.toggleCollaboration(owner);if(protection?.structural)await c.closeSyncNote(owner);await c.sync();})));
           }else if(state.protected){
-            row.descEl.createDiv({text:tr("An earlier collaboration did not finish cleanly. Reopen the note to continue collaboration, or back up the local copy and resume normal synchronization here.","上次协作未正常结束。可重新打开笔记继续协作，也可以在此备份本地版本并恢复普通同步。")});
+            row.descEl.createDiv({text:tr("Collaboration was interrupted. Resume it or back up and sync.","协作已中断，可继续协作或备份并同步。")});
             if(state.exists&&c.settings.collaborationMode!=="off")row.addButton(b=>b.setButtonText(tr("Continue collaboration","继续协作")).setDisabled(c.busy||this.unsaved).onClick(()=>void this.run(()=>c.resumeProtectedCollaboration(owner),()=>{(this.app as App&{setting?:{close():void}}).setting?.close();})));
-            row.addButton(b=>b.setButtonText(state.exists?tr("Back up and sync","备份并同步"):tr("Recover missing file","恢复缺失文件")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Resume normal file synchronization","恢复普通文件同步"),state.exists?tr("Create a local safety snapshot and retain the room cache before resuming normal sync.","创建本地保护快照并保留协作缓存，再恢复普通文件同步。"):tr("Recover the verified remote file without publishing a deletion. Retain the collaboration cache and create a safety snapshot.","接收经过校验的远端文件，不向远端提交删除；保留协作缓存并创建保护快照。"),async()=>{await c.releaseProtectedNote(owner);await c.sync();})));
+            row.addButton(b=>b.setButtonText(state.exists?tr("Back up and sync","备份并同步"):tr("Recover missing file","恢复缺失文件")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Resume normal file synchronization","恢复普通文件同步"),state.exists?tr("Back up local edits and resume file sync.","备份本地修改后继续同步。"):tr("Restore the missing file from the remote repository.","从远端恢复缺失文件。"),async()=>{await c.releaseProtectedNote(owner);await c.sync();})));
           }
         }
         if(!row.settingEl.querySelector("button"))row.addButton(b=>b.setButtonText(tr("Retry sync","重试同步")).setDisabled(c.busy||this.unsaved).onClick(()=>void this.run(()=>c.sync())));
       }
-      if(r.deferred.length>100)this.reportEl.createEl("p",{text:tr("Showing the first 100 pending changes; retry to refresh the list.","仅显示前 100 项待处理变更；重试后刷新列表。")});
+      if(r.deferred.length>100)this.reportEl.createEl("p",{text:tr("Showing the first 100 pending changes.","显示前 100 项待同步变更。")});
     }
+    if(r.errors.length)new Setting(this.reportEl).setName(tr("Errors","同步错误")+" ("+r.errors.length+")").setHeading();
     for(const e of r.errors.slice(0,30))this.reportEl.createEl("p",{text:e});
-    if(r.conflicts.length)new Setting(this.reportEl).setName(tr("Conflicts","冲突")+" ("+r.conflicts.length+")").setHeading();
-    if(!r.deferred.length&&!r.conflicts.length&&!r.errors.length)this.reportEl.createEl("p",{text:tr("No unresolved synchronization issues.","没有待处理的同步问题。")});
+    if(r.conflicts.length)new Setting(this.reportEl).setName(tr("Conflicts","冲突")+" ("+conflictCount(r)+")").setHeading();
+    if(!r.deferred.length&&!r.conflicts.length&&!r.errors.length)this.reportEl.createEl("p",{text:tr("No unresolved synchronization issues.","没有未解决的同步事项。")});
     const grouped=new Map<string,typeof r.conflicts>();
     for(const conflict of r.conflicts)if(conflict.group){
       const group=grouped.get(conflict.group)??[];group.push(conflict);grouped.set(conflict.group,group);
@@ -518,9 +516,9 @@ export class SyncSettingsView {
       const group=conflict.group?grouped.get(conflict.group)??[conflict]:[conflict];
       const primary=!conflict.group||!groupHeads.has(conflict.group);
       if(conflict.group)groupHeads.add(conflict.group);
-      const localLabel=conflict.local?(conflict.invalid?.includes("local")?tr("invalid metadata","元数据损坏"):fmt(conflict.local.size)+" · "+conflict.local.hash.slice(0,12)):tr("deleted / absent","已删除或不存在");
-      const remoteLabel=conflict.remote?(conflict.invalid?.includes("remote")?tr("invalid metadata","元数据损坏"):fmt(conflict.remote.size)+" · "+conflict.remote.hash.slice(0,12)):tr("deleted / absent","已删除或不存在");
-      const row=new Setting(this.reportEl).setName(c.syncIssueTitle(conflict.path)).setDesc(tr("Local: ","本地：")+localLabel+tr(" • Remote: "," · 远端：")+remoteLabel+(conflict.reason?" · "+conflict.reason:""));
+      const localLabel=conflict.local?(conflict.invalid?.includes("local")?tr("invalid metadata","元数据损坏"):fmt(conflict.local.size)):tr("deleted / absent","已删除或不存在");
+      const remoteLabel=conflict.remote?(conflict.invalid?.includes("remote")?tr("invalid metadata","元数据损坏"):fmt(conflict.remote.size)):tr("deleted / absent","已删除或不存在");
+      const row=new Setting(this.reportEl).setName(c.syncIssueTitle(conflict.path)).setDesc(tr("Local: ","本地：")+localLabel+tr(" • Remote: "," · 远端：")+remoteLabel+" · "+conflictReasonText(conflict,tr));
       row.descEl.createDiv({cls:"compressed-sync-issue-path",text:conflict.path});
       if(conflict.group&&primary){
         row.descEl.createDiv({text:tr("Related path conflict — choose a complete side for all ","关联路径冲突：必须整组选择版本，共 ")+group.length+tr(" paths."," 条路径。")});
@@ -538,21 +536,20 @@ export class SyncSettingsView {
           else if(v.entry&&v.text!==undefined)detail.createEl("pre",{text:v.text+(v.truncated?"\n…":"")});
           else if(v.entry)detail.createEl("p",{text:tr("Binary or large file; SHA-256: ","二进制或较大文件；SHA-256：")+v.entry.hash});
         }
-        container.createEl("p",{cls:"setting-item-description",text:tr("These are captured versions. Resolution rechecks both sides.","以上为检测冲突时记录的版本，应用选择前会重新校验两端状态。")});
       }
       if(!primary)continue;
       const choices=(["local","remote"] as const).filter(keep=>group.every(x=>!x.invalid?.includes(keep)&&(!requiresVersion(x.path)||!!x[keep])));
       for(const keep of choices){
         const label=conflict.group?(keep==="local"?tr("Keep local group","整组保留本地"):tr("Keep remote group","整组保留远端")):(keep==="local"?tr("Keep local","保留本地"):tr("Keep remote","保留远端"));
-        const closePaths=conflict.group&&keep==="remote"?group.filter(x=>x.path.startsWith("vault/")&&x.path!==INDEX_KEY).map(x=>x.path.slice(6)).filter(path=>c.hasOpenSyncNote(path)):[];
+        const closePaths=keep==="remote"&&(conflict.group||!conflict.remote)?group.filter(x=>x.path.startsWith("vault/")&&x.path!==INDEX_KEY).map(x=>x.path.slice(6)).filter(path=>c.hasOpenSyncNote(path)):[];
         const extra=closePaths.length?tr(" Save and close the related Markdown tabs first."," 将先保存并关闭关联的 Markdown 标签页。"):"";
-        const description=tr("Both existing versions are verified and saved as local conflict backups before applying your selection. The unselected version is not kept in the live repository.","应用选择前会校验并将双方现存版本保存为本地冲突备份。未选版本不会继续保留在正在使用的仓库中。")+extra;
+        const description=tr("Use the selected version. Other versions remain in local backups.","使用所选版本，其余版本保留在本地备份。")+extra;
         row.addButton(b=>b.setButtonText(label).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Resolve conflict","解决冲突"),description,async()=>{for(const path of new Set(closePaths))await c.closeSyncNote(path);await c.resolve(conflict,keep);await this.refreshBackups();})));
       }
       if(!choices.length){
         if(!conflict.group&&requiresVersion(conflict.path)&&conflict.base){
           row.addButton(b=>b.setButtonText(tr("Restore common version","恢复共同历史版本")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Restore required metadata","恢复必要元数据"),tr("Restore the verified common version on both sides. Existing damaged versions are preserved in local backups.","将经过校验的共同历史版本恢复到两端，损坏版本保留在本地冲突备份中。"),()=>c.resolve(conflict,"base"))));
-        }else row.descEl.createDiv({text:tr("No valid safe selection. Restore a valid local backup or move the obstructing path, then run synchronization again. No file is changed automatically.","没有可安全选择的有效版本。请恢复有效备份或移动阻塞路径，然后重新同步；不会自动改动文件。")});
+        }else row.descEl.createDiv({text:tr("Restore a valid backup or move the conflicting path, then retry.","恢复有效备份或移动冲突路径后重试。")});
       }
     }
     if(r.conflicts.length>100)this.reportEl.createEl("p",{text:tr("Showing the first 100 conflicts; resolve and rescan to continue.","仅显示前 100 项冲突，处理后重新同步以继续。")});
@@ -622,7 +619,7 @@ export class SyncSettingsView {
   private browse(snapshot:Snapshot){
     const host=this.backupDetailEl;host.empty();
     new Setting(host).setName(tr("Restore backup","恢复备份")+" · "+date(snapshot.created)).setHeading().addButton(b=>b.setButtonText(tr("Close","关闭")).onClick(()=>host.empty()));
-    host.createEl("p",{text:tr("Restore overwrites selected files with their backup versions, keeps extra files, and creates a safety snapshot first. A single moved resource is restored at its current path; full restore can move it back to its historical path. Open files are deferred. Configuration/plugin restores require restart.","恢复会用备份版本覆盖选定文件，不删除额外文件，并先创建保护快照。已移动的资源单文件恢复到当前路径，全部恢复时可移回历史路径。已打开的文件延后恢复；配置或插件恢复后需要重启。")});
+    host.createEl("p",{text:tr("Restore selected files to the backup version. Configuration and plugin changes require a restart.","将选定文件恢复到备份版本；恢复配置或插件后需重启。")});
     const restore=(path?:string)=>confirm(this.app,tr("Restore selected files","恢复选定文件"),path??tr("Restore all files in this snapshot?","恢复此快照中的全部文件？"),async()=>{
       const r=await this.controller.restore(snapshot.id,path);
       new Notice(tr("Restored / unchanged / deferred / errors: ","恢复 / 未变化 / 延后 / 错误：")+[r.restored,r.unchanged,r.deferred.length,r.errors.length].join(" / "),8000);

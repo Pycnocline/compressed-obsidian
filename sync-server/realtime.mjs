@@ -19,7 +19,7 @@ export function turnIssuer(config){
     return [{urls:[...urls],username,credential:createHmac("sha1",secret).update(username).digest("base64")}];
   };
 }
-export function attachRealtime(server,{root,authenticate,turn}){
+export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
   const issueTurn=turnIssuer(turn);
   const wss=new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false,maxFragments:4096});
   const rooms=new Map(),peers=new Map(),identities=new Map();
@@ -69,7 +69,7 @@ export function attachRealtime(server,{root,authenticate,turn}){
   const broadcast=(room,value,except)=>{for(const c of room.clients)if(c!==except)send(c,value);};
   server.on("upgrade",(req,socket,head)=>{
     const match=/^\/vault\/([a-zA-Z0-9_-]{1,80})\/realtime$/.exec(req.url??"");
-    if(!match){socket.destroy();return;}
+    if(!match||!active(match[1])){socket.destroy();return;}
     if(wss.clients.size>=256){socket.destroy();return;}
     wss.handleUpgrade(req,socket,head,ws=>wss.emit("connection",ws,match[1]));
   });
@@ -99,17 +99,18 @@ export function attachRealtime(server,{root,authenticate,turn}){
     ws.on("message",(raw,binary)=>{
       if(binary||closed||++pending>64){ws.close(1008,"Invalid frame");return;}
       chain=chain.then(async()=>{
-        if(closed)return;
+        if(closed||!active(namespace))return;
         const msg=JSON.parse(raw.toString());
         if(!authenticated){
           if(msg.type!=="auth"||typeof msg.username!=="string"||msg.username.length>128||typeof msg.password!=="string"||msg.password.length>4096||!await authenticate(namespace,msg.username,msg.password))throw Error("Unauthorized");
-          if(closed||ws.readyState!==1)return;
+          if(closed||ws.readyState!==1||!active(namespace))return;
           authenticated=true;identities.set(ws,{namespace,username:msg.username});clearTimeout(authTimer);
           if(msg.mode==="probe"){send(ws,{type:"probe-ok",version:2});return;}
           if(msg.mode==="collab"&&token.test(msg.room)){
             if(msg.version!==2)throw Error("Upgrade the collaboration plugin to protocol 2");
             room=roomFor(namespace,msg.room);context="collab";
             await queue(room,async()=>{
+              if(closed||!active(namespace))return;
               if(room.clients.size>=MAX_CLIENTS)throw Error("Room is full");
               await load(room);if(closed)return;
               room.clients.add(ws);
@@ -146,6 +147,7 @@ export function attachRealtime(server,{root,authenticate,turn}){
           send(target,{type:"signal",from:id,data:msg.data});return;
         }
         await queue(room,async()=>{
+          if(closed||!active(namespace))return;
           if(!room.clients.has(ws))throw Error("Room not joined");
           if(msg.type==="awareness"){
             if(!room.seq||!validCipher(msg.data,65536)||!Number.isInteger(msg.client)||msg.client<0||msg.client>4294967295)throw Error("Invalid presence update");
@@ -174,5 +176,10 @@ export function attachRealtime(server,{root,authenticate,turn}){
   });
   const close=()=>{for(const ws of wss.clients)ws.terminate();wss.close();};
   server.on("close",close);
-  return {close,revoke:(username,namespace)=>{for(const [ws,identity] of identities)if((!username||identity.username===username)&&(!namespace||identity.namespace===namespace))ws.close(1008,"Access revoked");}};
+  return {close,revoke:async(username,namespace,purge=false)=>{
+    for(const [ws,identity] of identities)if((!username||identity.username===username)&&(!namespace||identity.namespace===namespace)){
+      if(purge)ws.terminate();else ws.close(1008,"Access revoked");
+    }
+    if(purge)await Promise.all([...rooms.values()].filter(room=>room.key.startsWith(namespace+"/")).map(room=>room.queue.catch(()=>{})));
+  }};
 }

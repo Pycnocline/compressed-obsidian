@@ -1,3 +1,4 @@
+import {conflictCount,needsResolution,syncResultText} from "./sync-report";
 import {Component,Menu,Notice,setIcon,setTooltip,type App,type EventRef} from "obsidian";
 import type {SyncController} from "./sync-controller";
 import {tr} from "./settings";
@@ -38,11 +39,11 @@ export class FileSyncIndicator extends Component{
     const button=this.button;
     button.removeClass("mod-success","mod-working","mod-error");
     button.dataset.syncPhase=phase;
-    const icon=phase==="synced"?"check-small":phase==="off"?"refresh-cw-off":phase==="pending"?"paused":phase==="conflict"?"alert-circle":"sync-small";
+    const icon=phase==="synced"?"check-small":phase==="off"?"refresh-cw-off":phase==="pending"?"clock":phase==="conflict"?"alert-circle":"sync-small";
     setIcon(button,icon);
     if(phase==="synced")button.addClass("mod-success");
-    else if(phase==="error"||phase==="conflict"||phase==="off")button.addClass("mod-error");
-    else button.addClass("mod-working");
+    else if(phase==="error"||phase==="conflict")button.addClass("mod-error");
+    else if(phase==="syncing")button.addClass("mod-working");
     button.setAttribute("aria-label",tr("File synchronization: ","文件同步：")+label);
     setTooltip(button,label+(detail?"\n"+detail:""),{placement:"top"});
   }
@@ -54,10 +55,10 @@ export class FileSyncIndicator extends Component{
     if(detail)menu.addItem(i=>i.setTitle(detail).setIsLabel(true));
     const config=this.sync.settings;
     if(config.url)menu.addItem(i=>i.setTitle(tr("Synchronize now","立即同步")).setIcon("refresh-cw").setDisabled(this.sync.busy).onClick(async()=>{
-      try{const r=await this.sync.sync();new Notice(tr("Synchronization completed: ","同步完成：")+r.pushed+"/"+r.pulled+tr(" uploaded/received"," 上传/接收"));if(r.conflicts.length||r.deferred.length||r.errors.length)await this.openIssues();}catch(error){new Notice(String(error),8000);}
+      try{const r=await this.sync.sync();new Notice(syncResultText(r,tr));if(needsResolution(r))await this.openIssues();}catch(error){new Notice(String(error),8000);}
     }));
-    const report=this.sync.report,count=(report?.deferred.length??0)+(report?.conflicts.length??0)+(report?.errors.length??0);
-    menu.addItem(i=>i.setTitle(tr("Synchronization issues","同步问题处理")+(count?" ("+count+")":"")).setIcon("list-checks").onClick(()=>this.openIssues()));
+    const report=this.sync.report,counts=report?[report.deferred.length?tr("Pending ","待同步 ")+report.deferred.length:"",report.conflicts.length?tr("Conflicts ","冲突 ")+conflictCount(report):"",report.errors.length?tr("Errors ","错误 ")+report.errors.length:""].filter(Boolean):[];
+    menu.addItem(i=>i.setTitle(tr("Sync details","同步详情")+(counts.length?" · "+counts.join(" · "):"")).setIcon("list-checks").onClick(()=>this.openIssues()));
     menu.addItem(i=>i.setTitle(tr("Synchronization settings","同步设置")).setIcon("settings").onClick(()=>this.openSettings()));
     const rect=this.button.getBoundingClientRect();menu.showAtPosition({x:rect.left,y:rect.bottom},this.button.ownerDocument);
   };

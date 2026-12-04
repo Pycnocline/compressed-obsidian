@@ -1,5 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
+const density=matchMedia("(max-width: 600px)"),fit=()=>document.documentElement.dataset.density=density.matches?"comfortable":"compact";density.addEventListener("change",fit);fit();
 $("setup-form").onsubmit=async event=>{
  event.preventDefault();
  const error=$("setup-error"),button=$("submit");

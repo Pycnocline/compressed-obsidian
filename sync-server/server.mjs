@@ -41,7 +41,13 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
     users.add(row.username);credentials.push({username:row.username,token:"Basic "+Buffer.from(row.username+":"+row.password).toString("base64"),vaults:new Set(row.vaults),gc:enableGc&&row.gc===true});
   }
   root=resolve(root);const queues=new Map();
-  const management=createAdministration({root,staticUsers:credentials,admin,enableGc});
+  const inFlight=new Map();
+  const enter=id=>{
+    const jobs=inFlight.get(id)??new Set();inFlight.set(id,jobs);
+    let done;const job=new Promise(r=>{done=r;});jobs.add(job);
+    return ()=>{jobs.delete(job);if(!jobs.size)inFlight.delete(id);done();};
+  };
+  const management=createAdministration({root,staticUsers:credentials,admin,enableGc,drain:async id=>{await Promise.all([...inFlight.get(id)??[]]);}});
   const serialized=async(key,fn)=>{
     const previous=queues.get(key)??Promise.resolve();
     const task=previous.catch(()=>{}).then(fn);
@@ -68,6 +74,8 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
     const keyRequest=!meta&&name==="repository-key";
     if(!keyRequest&&!safe.test(name)&&!(name==="gc"&&!meta)&&!(meta&&(name==="inventory"||name==="gc-check"||checkDelete))){req.resume();end(404);return;}
     if(!management.active(namespace)||!account.vaults.has("*")&&!account.vaults.has(namespace)){req.resume();end(403);return;}
+    const leave=enter(namespace);
+    try{
     // The self-hosted server is the trusted repository authority. Every
     // authorized account gets the same random, persistent repository key.
     // The key is never an ordinary object or included in a GC inventory.
@@ -241,8 +249,9 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
         }));
       }finally{await handle?.close().catch(()=>{});await unlink(tmp).catch(()=>{});}
     }catch(error){if(!res.headersSent)end(error?.message==="SIZE_LIMIT"?413:500);else res.destroy();}
+    }finally{leave();}
   });
-  const realtime=attachRealtime(server,{root,turn,authenticate:async(namespace,username,password)=>!!await management.authenticate("Basic "+Buffer.from(username+":"+password).toString("base64"),namespace)});
+  const realtime=attachRealtime(server,{root,turn,active:management.active,authenticate:async(namespace,username,password)=>!!await management.authenticate("Basic "+Buffer.from(username+":"+password).toString("base64"),namespace)});
   management.setRevoker(realtime.revoke);
   server.requestTimeout=300000;
   server.headersTimeout=15000;

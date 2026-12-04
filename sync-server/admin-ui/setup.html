@@ -1,7 +1,10 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Compressed Sync · 首次设置</title><link rel="stylesheet" href="/admin/style.css"><script src="/admin/setup.js" defer></script></head>
-<body><header><div><span class="eyebrow">COMPRESSED SYNC</span><h1>创建管理员账户</h1><p>首次设置同步服务</p></div></header><main><section class="setup-panel"><p>请选择管理员用户名和密码。此操作只执行一次，不影响已有同步仓库和账号。</p><form id="setup-form">
-<label>管理员用户名<input id="username" required autocomplete="username" maxlength="128"></label>
-<label>管理员密码<input id="password" required type="password" maxlength="1024" autocomplete="new-password"></label>
-<label>确认密码<input id="confirm" required type="password" maxlength="1024" autocomplete="new-password"></label>
-<p class="muted">管理员与同步账户相互独立。</p><p id="setup-error" role="alert" class="error"></p><button id="submit" type="submit" class="primary">创建管理员</button></form><div id="complete" hidden><h2>管理员已创建</h2><p>请使用刚刚设置的账号密码登录。</p><a href="/admin/">进入管理后台</a></div></section></main></body></html>
+<html lang="zh-CN" data-neutral="gray" data-accent="blue" data-density="compact"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Compressed Sync · 首次设置</title><link rel="stylesheet" href="/admin/ui.css"><link rel="stylesheet" href="/admin/style.css"><script src="/admin/setup.js" defer></script></head>
+<body><div class="ui-screen" data-width="content"><main class="ui-screen__body setup-body">
+<section class="ui-card setup-panel"><h1 class="ui-title-1">创建管理员账户</h1><p class="ui-secondary ui-callout">设置管理后台的登录账号。</p><form id="setup-form" class="ui-form">
+<label class="ui-field"><span class="ui-field__label">用户名</span><input class="ui-input" id="username" required autocomplete="username" maxlength="128"></label>
+<label class="ui-field"><span class="ui-field__label">密码</span><input class="ui-input" id="password" required type="password" maxlength="1024" autocomplete="new-password"></label>
+<label class="ui-field"><span class="ui-field__label">确认密码</span><input class="ui-input" id="confirm" required type="password" maxlength="1024" autocomplete="new-password"></label>
+<p id="setup-error" role="alert" class="ui-field__error"></p><div class="ui-form-actions"><button id="submit" type="submit" class="ui-button" data-variant="primary" data-block>创建管理员</button></div>
+</form><div id="complete" hidden><p class="ui-body">管理员已创建。</p><a class="ui-link" href="/admin/">进入管理后台</a></div></section>
+</main></div></body></html>

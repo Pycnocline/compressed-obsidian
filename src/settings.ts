@@ -130,7 +130,7 @@ const options: [BooleanOption, Label, Label][] = [
 ];
 
 const syncTitle = () => tr("Synchronization", "同步");
-const issuesTitle = () => tr("Synchronization issues", "同步问题处理");
+const issuesTitle = () => tr("Sync details", "同步详情");
 const issuesDescription = () => tr("Review conflicts, pending changes and interrupted collaboration protection.", "查看并处理冲突、待同步变更和中断协作的文件保护。");
 const backupTitle = () => tr("Backup and recovery", "备份与恢复");
 const syncDescription = () => tr("Encrypted cross-device synchronization, community plugin profiles and real-time collaboration.", "跨设备加密同步、社区插件同步与实时协作。");

@@ -1,5 +1,5 @@
 import {createHash,randomBytes,randomUUID,scrypt,timingSafeEqual} from "node:crypto";
-import {mkdir,open,readFile,readdir,rename,stat,unlink} from "node:fs/promises";
+import {mkdir,open,readFile,readdir,rename,stat,unlink,rm} from "node:fs/promises";
 import {join} from "node:path";
 import {promisify} from "node:util";
 
@@ -24,7 +24,9 @@ const validPassword=v=>typeof v==="string"&&v.length>0&&v.length<=1024&&!/[\x00-
 const validHash=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 function validate(data,staticUsers){
   if(data?.version!==1||!Array.isArray(data.vaults)||data.vaults.length>256||!Array.isArray(data.users)||data.users.length>256)throw Error("Invalid administration registry");
-  const ids=new Set(),users=new Set(staticUsers.map(u=>u.username));
+  const deleted=data.deleted??[];
+  if(!Array.isArray(deleted)||deleted.length>100000||deleted.some(id=>!validVault(id))||new Set(deleted).size!==deleted.length)throw Error("Invalid deleted repository registry");
+  const ids=new Set(deleted),users=new Set(staticUsers.map(u=>u.username));
   if(data.admin!==undefined){
     const a=data.admin;
     if(!a||!validUser(a.username)||!validHash(a.salt)||!validHash(a.hash)||users.has(a.username))throw Error("Invalid persisted administrator");
@@ -64,7 +66,7 @@ async function stats(root,id){
 /** Separate administration trust domain. Existing environment accounts remain
  * readable but are not silently modified; managed accounts store scrypt hashes.
  * Registry is atomic and local to the encrypted object storage volume. */
-export function createAdministration({root,staticUsers,admin,enableGc}){
+export function createAdministration({root,staticUsers,admin,enableGc,drain=async()=>{}}){
   const enabled=!!admin;
   const setupMode=admin?.setup===true;
   if(enabled&&!setupMode&&(!validUser(admin.username)||!validPassword(admin.password)))throw Error("Admin username and non-empty password required");
@@ -95,7 +97,8 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
     data=next;generation++;cache.clear();
   }
   const serialized=fn=>{const p=queue.catch(()=>{}).then(fn);queue=p;return p;};
-  const active=id=>!data.vaults.some(v=>v.id===id&&!v.enabled);
+  const deleted=id=>(data.deleted??[]).includes(id);
+  const active=id=>!deleted(id)&&!data.vaults.some(v=>v.id===id&&!v.enabled);
   async function authenticate(auth,namespace){
     await ready;
     const value=parseBasic(auth);if(!value||namespace&&!active(namespace))return null;
@@ -104,7 +107,7 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
     if(legacy){if(!same(auth,legacy.token)||namespace&&!legacy.vaults.has("*")&&!legacy.vaults.has(namespace))return null;return legacy;}
     const user=data.users.find(u=>u.username===username&&u.enabled);
     if(!user||namespace&&!user.vaults.includes(namespace))return null;
-    if(!await verifyHash("sync",auth,password,user))return null;
+    if(!await verifyHash("sync",auth,password,user)||namespace&&!active(namespace))return null;
     return {username:user.username,vaults:new Set(user.vaults),gc:enableGc&&user.gc};
   }
   async function verifyHash(domain,auth,password,record){
@@ -125,7 +128,11 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
   async function repositories(){
     const entries=await readdir(root,{withFileTypes:true}).catch(e=>{if(e.code==="ENOENT")return [];throw e;});
     const ids=new Set([...data.vaults.map(v=>v.id),...entries.filter(e=>e.isDirectory()&&validVault(e.name)).map(e=>e.name),...staticUsers.flatMap(u=>[...u.vaults].filter(validVault)),...data.users.flatMap(u=>u.vaults)]);
-    return [...ids].sort().map(id=>data.vaults.find(v=>v.id===id)||{id,name:id,enabled:true});
+    return [...ids].filter(id=>!deleted(id)).sort().map(id=>data.vaults.find(v=>v.id===id)||{id,name:id,enabled:true});
+  }
+  async function pendingDeletions(){
+    const entries=await readdir(root,{withFileTypes:true}).catch(e=>{if(e.code==="ENOENT")return [];throw e;});
+    return entries.filter(e=>deleted(e.name)).map(e=>({id:e.name,name:e.name,enabled:false,deleting:true}));
   }
   async function handle(req,res,route){
     if(route==="/v1/vaults"){
@@ -155,7 +162,7 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
       json(res,201,{ok:true});return true;
     }
     if(needsSetup){
-      if(req.method==="GET"&&["/admin","/admin/","/admin/setup.js","/admin/style.css"].includes(route))return staticPage(res,route.endsWith(".js")?"setup.js":route.endsWith(".css")?"style.css":"setup.html");
+      if(req.method==="GET"&&["/admin","/admin/","/admin/setup.js","/admin/style.css","/admin/ui.css"].includes(route))return staticPage(res,route.endsWith(".js")?"setup.js":route.endsWith(".css")?route.split("/").pop():"setup.html");
       json(res,403,{error:"Create the administrator before using management"});return true;
     }
     const auth=req.headers.authorization??"",stored=data.admin,parsed=parseBasic(auth);
@@ -163,25 +170,44 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
     if(!authorized){
       res.writeHead(401,{"WWW-Authenticate":'Basic realm="Compressed Sync Administration"',"Cache-Control":"no-store"});res.end("Administration authentication required");return true;
     }
-    if(req.method==="GET"&&["/admin","/admin/","/admin/app.js","/admin/style.css"].includes(route))return staticPage(res,route.endsWith(".js")?"app.js":route.endsWith(".css")?"style.css":"index.html");
+    if(req.method==="GET"&&["/admin","/admin/","/admin/app.js","/admin/style.css","/admin/ui.css"].includes(route))return staticPage(res,route.endsWith(".js")?"app.js":route.endsWith(".css")?route.split("/").pop():"index.html");
     if(route==="/admin/api/state"&&req.method==="GET"){
-      const vaults=await repositories();
-      json(res,200,{vaults,users:[...staticUsers.map(u=>({username:u.username,vaults:[...u.vaults],gc:u.gc,enabled:true,managed:false})),...data.users.map(({username,vaults,gc,enabled})=>({username,vaults,gc,enabled,managed:true}))],gcEnabled:enableGc});return true;
+      const vaults=[...await repositories(),...await pendingDeletions()];
+      json(res,200,{vaults,users:[...staticUsers.map(u=>({username:u.username,vaults:[...u.vaults].filter(id=>!deleted(id)),gc:u.gc,enabled:true,managed:false})),...data.users.map(({username,vaults,gc,enabled})=>({username,vaults,gc,enabled,managed:true}))],gcEnabled:enableGc});return true;
     }
     const metric=/^\/admin\/api\/vaults\/([a-zA-Z0-9_-]{1,80})\/stats$/.exec(route);
     if(metric&&req.method==="GET"){
       if(!(await repositories()).some(v=>v.id===metric[1])){json(res,404,{error:"Repository not found"});return true;}
       json(res,200,await stats(root,metric[1]));return true;
     }
-    if(req.method!=="POST"||!["/admin/api/vault","/admin/api/account","/admin/api/account-delete"].includes(route)){json(res,404,{error:"Unknown administration endpoint"});return true;}
+    if(req.method!=="POST"||!["/admin/api/vault","/admin/api/vault-delete","/admin/api/account","/admin/api/account-delete"].includes(route)){json(res,404,{error:"Unknown administration endpoint"});return true;}
     // Basic authentication is automatically sent by browsers. Require a
     // non-simple same-origin JSON request to prevent cross-origin form/CSRF.
     if(!sameOriginWrite(req)){json(res,403,{error:"Same-origin administration request required"});return true;}
     const input=await readBody(req);
+    if(!input||typeof input!=="object"||Array.isArray(input))throw fail("Invalid request");
     await serialized(async()=>{
       const next=structuredClone(data);
-      if(route==="/admin/api/vault"){
+      if(route==="/admin/api/vault-delete"){
+        if(!validVault(input.id)||input.confirm!==input.id)throw fail("Confirm the repository ID");
+        const id=input.id;
+        if(!deleted(id)&&!(await repositories()).some(v=>v.id===id))throw fail("Repository not found",404);
+        // Commit a durable denial before draining any requests. A deleted ID
+        // cannot be recreated by a stale client, including wildcard accounts.
+        if(!deleted(id)){
+          next.deleted=[...(next.deleted??[]),id];
+          next.vaults=next.vaults.filter(v=>v.id!==id);
+          for(const user of next.users)user.vaults=user.vaults.filter(v=>v!==id);
+          await persist(next);
+        }
+        try{
+          await revoke(undefined,id,true);
+          await drain(id);
+          await rm(join(root,id),{recursive:true,force:true});
+        }catch{throw fail("Repository deletion incomplete; retry deletion",503);}
+      }else if(route==="/admin/api/vault"){
         if(!validVault(input.id)||!validLabel(input.name)||typeof input.enabled!=="boolean")throw fail("Invalid repository ID or display name");
+        if(deleted(input.id))throw fail("Repository ID was deleted; choose a new ID",409);
         const existing=next.vaults.find(v=>v.id===input.id);
         if(!existing&&next.vaults.length>=256)throw fail("Repository registry limit reached");
         const item={id:input.id,name:input.name.trim(),enabled:input.enabled};

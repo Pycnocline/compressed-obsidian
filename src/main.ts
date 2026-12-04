@@ -1,3 +1,4 @@
+import {needsResolution,syncResultText} from "./sync-report";
 import {AgentWorkspace} from "./agent-workspace";
 import {NoteCountBridge} from "./note-count-bridge";
 import {AgentVault} from "./agent-vault";
@@ -115,7 +116,7 @@ export default class CompressedObsidian extends Plugin {
     }));
 
     this.addCommand({id:"sync-backup",name:tr("Synchronization settings","同步设置"),callback:()=>void settingsTab.openSyncSettings(this.manifest.id,"sync")});
-    this.addCommand({id:"sync-issues",name:tr("Synchronization issues","同步问题处理"),callback:()=>void settingsTab.openSyncSettings(this.manifest.id,"issues")});
+    this.addCommand({id:"sync-issues",name:tr("Sync details","同步详情"),callback:()=>void settingsTab.openSyncSettings(this.manifest.id,"issues")});
     this.addCommand({id:"backup-settings",name:tr("Backup and recovery settings","备份与恢复设置"),callback:()=>void settingsTab.openSyncSettings(this.manifest.id,"backup")});
     this.addCommand({
       id:"collaborate-note",
@@ -148,7 +149,7 @@ export default class CompressedObsidian extends Plugin {
       if(!checking)void this.syncController.releaseProtectedNote(path).then(()=>new Notice(tr("Note protected with a backup; normal synchronization resumed.","已备份当前笔记并恢复普通同步。"))).catch(e=>new Notice(String(e),8000));return true;
     }});
     this.addCommand({id:"backup-now",name:tr("Create backup now","立即创建备份"),callback:async()=>{try{const s=await this.syncController!.backup();new Notice(tr("Backup saved: ","备份已保存：")+s.entries.length+tr(" files"," 个文件"));}catch(e){new Notice(String(e),8000);}}});
-    this.addCommand({id:"sync-now",name:tr("Synchronize now","立即同步"),callback:async()=>{try{const r=await this.syncController!.sync();new Notice(tr("Uploaded / received / conflicts / deferred / errors: ","上传 / 接收 / 冲突 / 延后 / 错误：")+[r.pushed,r.pulled,r.conflicts.length,r.deferred.length,r.errors.length].join(" / "),8000);if(r.conflicts.length||r.deferred.length||r.errors.length)await settingsTab.openSyncSettings(this.manifest.id,"issues");}catch(e){new Notice(String(e),8000);}}});
+    this.addCommand({id:"sync-now",name:tr("Synchronize now","立即同步"),callback:async()=>{try{const r=await this.syncController!.sync();new Notice(syncResultText(r,tr),8000);if(needsResolution(r))await settingsTab.openSyncSettings(this.manifest.id,"issues");}catch(e){new Notice(String(e),8000);}}});
     this.addCommand({id:"migrate-vault",name:tr("Migrate existing vault","迁移现有仓库"),callback:async()=>{
       const controller=this.workspaceController;if(!controller)return;await controller.open();
       const {MigrationPanel}=await import("./workspace-migration");new MigrationPanel(controller.store,()=>{}).open();

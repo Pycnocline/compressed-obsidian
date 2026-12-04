@@ -1,6 +1,6 @@
 {
   "name": "compressed-obsidian",
-  "version": "0.16.10",
+  "version": "0.16.11",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "test:host": "node --experimental-transform-types --disable-warning=ExperimentalWarning tests/obsidian-smoke.mjs",
     "sync:server": "node sync-server/server.mjs",
     "agent:server": "node agent-server/server.mjs",
+    "test:admin-host": "node tests/sync-admin-host.mjs",
     "test:sync-host": "node tests/sync-host.mjs",
     "test:s3": "node --experimental-transform-types --disable-warning=ExperimentalWarning tests/s3-integration.mjs"
   },

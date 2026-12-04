@@ -1,7 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {mkdtemp,readFile,rm,stat,writeFile} from "node:fs/promises";
+import {mkdtemp,mkdir,readFile,rm,stat,writeFile} from "node:fs/promises";
 import {join} from "node:path";
+import {request as httpRequest} from "node:http";
 import {tmpdir} from "node:os";
 import {WebSocket} from "ws";
 import {createSyncServer} from "../sync-server/server.mjs";
@@ -115,4 +116,50 @@ test("first web visit creates exactly one persistent administrator without a set
  assert.equal((await request("/admin/api/setup",undefined,input)).status,409);
  await assert.rejects(stat(tokenPath),{code:"ENOENT"});
  assert.equal(await (await request("/vault/notes/head.json",user)).text(),head);
+});
+
+test("repository deletion drains writes, revokes access and persists across restart",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"cw-delete-test-"));
+  const wildcard={username:"wildcard",password:"wild-password"};
+  let server:any,origin="";
+  const start=async()=>{server=createSyncServer({root,admin,accounts:[{...wildcard,vaults:["*"],gc:true}]});await new Promise(r=>server.listen(0,"127.0.0.1",r));origin="http://127.0.0.1:"+server.address().port;};
+  const stop=async()=>{if(!server)return;server.closeAllConnections();await new Promise(r=>server.close(r));server=undefined;};
+  t.after(async()=>{await stop();await rm(root,{recursive:true,force:true});});await start();
+  const post=(route:string,data:unknown,credentials=admin,extra={})=>fetch(origin+"/admin/api/"+route,{method:"POST",headers:{Authorization:basic(credentials),"Content-Type":"application/json","X-CW-Admin":"1",...extra},body:JSON.stringify(data)});
+  const get=(path:string,credentials=wildcard)=>fetch(origin+path,{headers:{Authorization:basic(credentials)}});
+  const put=(id:string)=>fetch(origin+"/vault/"+id+"/head.json",{method:"PUT",headers:{Authorization:basic(wildcard),"If-None-Match":"*"},body:"fixture"});
+  const create=(id:string)=>post("vault",{id,name:id,enabled:true});
+  assert.equal((await create("delete-me")).status,200);assert.equal((await create("keep-me")).status,200);
+  assert.equal((await post("account",{...user,vaults:["delete-me","keep-me"],enabled:true,gc:false})).status,200);
+  const key=await fetch(origin+"/vault/delete-me/repository-key",{method:"POST",headers:{Authorization:basic(wildcard),"X-CW-Key":"1","X-CW-Create":"1"}});assert.equal(key.status,200);
+  assert.equal((await put("keep-me")).status,201);
+  await mkdir(join(root,"delete-me",".realtime"),{recursive:true});await writeFile(join(root,"delete-me",".realtime","history.jsonl"),"fixture");
+  assert.equal((await post("vault-delete",{id:"delete-me",confirm:"wrong"})).status,400);
+  assert.equal((await post("vault-delete",{id:"../keep-me",confirm:"../keep-me"})).status,400);
+  assert.equal((await post("vault-delete",{id:"delete-me",confirm:"delete-me"},wildcard)).status,401);
+  assert.equal((await post("vault-delete",{id:"delete-me",confirm:"delete-me"},admin,{Origin:"https://untrusted.example"})).status,403);
+  const ws=new WebSocket(origin.replace("http","ws")+"/vault/delete-me/realtime");
+  await new Promise<void>((resolve,reject)=>{ws.once("error",reject);ws.once("open",()=>ws.send(JSON.stringify({type:"auth",...wildcard,mode:"probe"})));ws.once("message",()=>resolve());});
+  const closed=new Promise(r=>ws.once("close",r));
+  const slow= httpRequest(origin+"/vault/delete-me/head.json",{method:"PUT",headers:{Authorization:basic(wildcard),"If-None-Match":"*","Content-Length":"7"}});
+  const slowDone=new Promise<number>((resolve,reject)=>{slow.on("response",res=>{res.resume();res.on("end",()=>resolve(res.statusCode!));});slow.on("error",reject);});
+  slow.write("fix");
+  for(let i=0;i<100;i++){if((await import("node:fs/promises").then(fs=>fs.readdir(join(root,"delete-me")))).some(n=>n.startsWith(".tmp-")))break;await pause(10);}
+  const deletion=post("vault-delete",{id:"delete-me",confirm:"delete-me"});
+  for(let i=0;i<100;i++){if((await get("/vault/delete-me/head.json")).status===403)break;await pause(10);}
+  assert.equal((await get("/vault/delete-me/head.json")).status,403);
+  slow.end("ture");assert.equal(await slowDone,201);
+  assert.equal((await deletion).status,200);await closed;
+  await assert.rejects(stat(join(root,"delete-me")),{code:"ENOENT"});
+  assert.equal(await (await get("/vault/keep-me/head.json")).text(),"fixture");
+  const status=await (await get("/admin/api/state",admin)).json();assert.deepEqual(status.vaults.map(v=>v.id),["keep-me"]);assert.deepEqual(status.users.find(u=>u.username===user.username).vaults,["keep-me"]);
+  assert.equal((await put("delete-me")).status,403);
+  assert.equal((await create("delete-me")).status,409);
+  assert.equal((await post("vault-delete",{id:"delete-me",confirm:"delete-me"})).status,200);
+  await stop();await start();
+  assert.equal((await put("delete-me")).status,403);
+  assert.equal((await fetch(origin+"/vault/delete-me/repository-key",{method:"POST",headers:{Authorization:basic(wildcard),"X-CW-Key":"1","X-CW-Create":"1"}})).status,403);
+  assert.deepEqual((await (await get("/v1/vaults",user)).json()).vaults.map(v=>v.id),["keep-me"]);
+  await assert.rejects(stat(join(root,"delete-me")),{code:"ENOENT"});
+  assert.equal((await get("/vault/keep-me/head.json")).status,200);
 });

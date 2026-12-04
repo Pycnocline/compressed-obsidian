@@ -1,4 +1,35 @@
-*{box-sizing:border-box}html{color-scheme:light dark;--bg:#f7f8fa;--surface:#fff;--text:#202630;--muted:#5f6a7a;--border:#d7dce3;--accent:#405f8e;--warn:#a52727}
-@media(prefers-color-scheme:dark){html{--bg:#181a20;--surface:#20232b;--text:#e9edf3;--muted:#aeb7c6;--border:#3a404b;--accent:#88a8df;--warn:#ff8c8c}}
-body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}header,main{max-width:1080px;margin:auto;padding:20px 22px}header{display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid var(--border)}h1{font-size:26px;margin:4px 0}h2{font-size:18px;margin:0}p{margin:7px 0}.eyebrow{font-size:11px;letter-spacing:.12em;font-weight:700;color:var(--muted)}.muted,header p{color:var(--muted);font-size:13px}section{margin-bottom:28px}.section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px}.items{border:1px solid var(--border);border-radius:10px;background:var(--surface);overflow:hidden}.item{padding:14px 16px;display:flex;align-items:center;gap:12px;justify-content:space-between;border-bottom:1px solid var(--border)}.item:last-child{border-bottom:0}.item-main{min-width:0;overflow-wrap:anywhere}.item-main strong{font-size:15px}.item-main small{display:block;color:var(--muted);margin-top:3px}.item-actions{display:flex;flex-wrap:wrap;gap:7px;justify-content:flex-end;flex:none}button,input,select{font:inherit;color:inherit}button{border:1px solid var(--border);border-radius:6px;background:var(--surface);padding:7px 12px;cursor:pointer}button:hover{border-color:var(--accent);color:var(--accent)}button:disabled{opacity:.5;cursor:default}.primary{color:white;background:#405f8e;border-color:#405f8e}.danger,#form-error,.error{color:var(--warn)}.empty{color:var(--muted);padding:20px}dialog{max-width:min(94vw,480px);width:100%;padding:22px;border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text)}dialog::backdrop{background:#0008}label{display:flex;flex-direction:column;gap:5px;margin:14px 0}input:not([type=checkbox]){width:100%;padding:9px;border:1px solid var(--border);border-radius:5px;background:var(--bg)}.check{flex-direction:row;align-items:center;gap:8px}fieldset{max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:6px}fieldset label{margin:8px 0}.metrics{font-variant-numeric:tabular-nums}@media(max-width:560px){header,main{padding:16px}.item{align-items:flex-start;flex-direction:column}.item-actions{justify-content:flex-start}.section-head{flex-wrap:wrap}}
-.setup-panel{max-width:520px;margin:12px auto;padding:22px;border:1px solid var(--border);border-radius:10px;background:var(--surface)}.setup-panel code{overflow-wrap:anywhere}.setup-panel a{color:var(--accent)}.setup-panel [hidden]{display:none!important}.setup-panel #submit{width:100%}
+@layer ui.tokens, ui.base, ui.app, ui.components;
+@layer ui.app {
+  :root { --font-ui: var(--font-system); }
+  html, body { height: 100%; }
+  body { margin: 0; overflow: hidden; }
+  [hidden] { display: none !important; }
+  .admin-section { display: grid; gap: var(--s-related); }
+  .admin-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--s-related); }
+  .admin-heading h2, .setup-panel h1, .setup-panel p { margin: 0; }
+  .admin-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-related); }
+  .admin-row-title > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+  .admin-link { overflow-wrap: anywhere; user-select: text; }
+  .admin-row-content { display: grid; gap: var(--s-tight); }
+  .admin-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-related); }
+  .admin-dialog-form { display: flex; flex-direction: column; min-height: 0; }
+  .admin-dialog-form .ui-sheet__body { min-height: 0; }
+  .admin-check input { accent-color: var(--c-accent); width: var(--s-5); height: var(--s-5); flex: none; }
+  .admin-check { display: flex; align-items: center; gap: var(--s-related); }
+  .admin-permissions { display: grid; gap: var(--s-related); padding: 0; margin: 0; min-width: 0; border: 0; }
+  .admin-permissions legend { margin-bottom: var(--s-related); }
+  .setup-panel { width: 100%; max-width: var(--w-content); margin-inline: auto; gap: var(--s-group); }
+  .setup-body { align-content: center; }
+  @media (max-width: 600px) {
+    .admin-row-actions { justify-content: flex-end; }
+    .admin-section .ui-row__content { align-items: flex-start; }
+  }
+}
+/* Native dialog supplies the modal focus trap and top layer. It uses the
+   upstream Sheet surface and layout; only its placement/scrim is adapted. */
+dialog.ui-sheet__panel:not([open]) { display: none; }
+dialog.ui-sheet__panel[open] { position: fixed; inset: 0; margin: auto; padding: 0; border: 0; }
+dialog.ui-sheet__panel::backdrop { background: var(--c-scrim); }
+@media (max-width: 600px) {
+  dialog.ui-sheet__panel[open] { inset: auto 0 0; margin: 0; max-width: 100%; padding-bottom: var(--safe-bottom); }
+}

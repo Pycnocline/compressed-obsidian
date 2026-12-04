@@ -908,7 +908,8 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 .compressed-sync-status-dot{width:8px;height:8px;flex:none;border-radius:50%;background:var(--text-muted);}
 .compressed-sync-status[data-state="ready"] .compressed-sync-status-dot{background:var(--text-success);}
 .compressed-sync-status[data-state="running"] .compressed-sync-status-dot{background:var(--interactive-accent);}
-.compressed-sync-status[data-state="pending"] .compressed-sync-status-dot{background:var(--text-accent);}
+.compressed-sync-status[data-state="pending"] .compressed-sync-status-dot{background:var(--text-muted);}
+.compressed-sync-status[data-state="conflict"] .compressed-sync-status-dot{background:var(--text-warning);}
 .compressed-sync-status[data-state="error"] .compressed-sync-status-dot{background:var(--text-error);}
 .compressed-sync-status-details{display:flex;flex-wrap:wrap;gap:var(--size-2-3) var(--size-4-4);color:var(--text-muted);line-height:1.5;font-size:var(--font-ui-smaller);}
 .compressed-sync-status-details>div{min-width:0;}

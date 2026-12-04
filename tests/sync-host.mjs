@@ -175,6 +175,8 @@ try{
     assert.equal(deferred.deferredDetails.find(d=>d.path==="vault/"+next)?.related,"vault/"+old);
     assert(await b.ev("!!app.vault.getFileByPath("+JSON.stringify(managed)+")"),"independent managed note is present even while a rename is protected");
     assert((await disk(b,managed)).includes("independent body"));
+    assert.equal(deferred.conflicts.length,0,JSON.stringify(deferred));
+    assert.equal(await b.ev(controller+".fileSyncStatus.phase"),"pending");
     const page="document.querySelector('.compressed-sync-settings[data-section=issues]')";
     await b.ev("app.commands.executeCommandById('compressed-obsidian:sync-issues')");
     await wait(()=>b.ev("!!"+page),"dedicated mobile issues settings page");
@@ -192,6 +194,7 @@ try{
     await modify(a,next,"remote conflicting replacement\n");await modify(b,next,"local conflicting replacement\n");
     assertClean(await sync(a));
     const conflict=await sync(b);assert(conflict.conflicts.some(c=>c.path==="vault/"+next),JSON.stringify(conflict));
+    assert.equal(await b.ev(controller+".fileSyncStatus.phase"),"conflict");
     await wait(()=>b.ev(page+".textContent.includes('Conflicts (1)')"),"real conflict appears on the issues page");
     assert(await click("View versions"));
     await wait(()=>b.ev("!!document.querySelector('.compressed-conflict-preview')&&document.querySelector('.compressed-conflict-preview').textContent.includes('remote conflicting replacement')&&document.querySelector('.compressed-conflict-preview').textContent.includes('local conflicting replacement')"),"both real file versions shown");

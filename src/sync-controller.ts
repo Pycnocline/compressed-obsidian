@@ -1,3 +1,4 @@
+import {conflictCount} from "./sync-report";
 import {Component,MarkdownView,TFile,TFolder,Notice,requestUrl,type App} from "obsidian";
 import {SyncEngine,type SyncReport,type Resolution} from "./sync-engine";
 import {ObsidianSyncSource} from "./sync-source";
@@ -98,9 +99,10 @@ export class SyncController extends Component{
     if(!this.config.url)return {phase:"off",label:tr("Not configured","未配置同步"),detail:""};
     if(this.fileSyncRunning)return {phase:"syncing",label:tr("Synchronizing files","正在同步文件"),detail:this.total?this.done+"/"+this.total:""};
     if(this.fileSyncError||this.report?.errors.length)return {phase:"error",label:tr("Synchronization error","同步错误"),detail:(this.fileSyncError||this.report?.errors[0]||"").slice(0,300)};
+    if(this.report?.conflicts.length)return {phase:"conflict",label:tr("Conflicts to resolve","存在冲突")+" ("+conflictCount(this.report)+")",detail:last};
     if(this.initialSyncPending)return {phase:"pending",label:tr("Initial synchronization pending","等待首次同步"),detail:last};
-    if(this.report?.conflicts.length)return {phase:"conflict",label:tr("Conflicts require attention","存在待处理冲突"),detail:String(this.report.conflicts.length)};
-    if(this.report?.deferred.length||this.engine.pendingChanges||!this.lastCompletedSync)return {phase:"pending",label:this.config.autoSync?tr("Waiting for synchronization","等待同步"):tr("Manual synchronization pending","等待手动同步"),detail:last};
+    if(this.report?.deferred.length)return {phase:"pending",label:tr("Changes pending","待同步变更")+" ("+this.report.deferred.length+")",detail:last};
+    if(this.report?.followup||this.report?.joining||this.engine.pendingChanges||!this.lastCompletedSync)return {phase:"pending",label:this.config.autoSync?tr("Waiting for synchronization","等待同步"):tr("Manual synchronization pending","等待手动同步"),detail:last};
     return {phase:"synced",label:tr("Last synchronization completed","上次同步已完成"),detail:last};
   }
 
@@ -740,7 +742,7 @@ export class SyncController extends Component{
         }catch(error){if(error instanceof RemoteThrottle)throw error;if(!(error instanceof RemoteChanged))report.errors.push(tr("Remote cleanup failed: ","远端清理失败：")+String(error));}
       }
       if(!report.joining)remote.acknowledgeAppliedVersion();
-      this.lastRemoteCheck=Date.now();if(!report.joining)this.lastCompletedSync=this.lastRemoteCheck;this.report=report;return report;
+      this.lastRemoteCheck=Date.now();if(!report.joining&&!report.deferred.length&&!report.conflicts.length&&!report.errors.length&&!report.followup)this.lastCompletedSync=this.lastRemoteCheck;this.report=report;return report;
     },true);
   }
   async garbageCollect(){

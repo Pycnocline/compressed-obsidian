@@ -1,8 +1,15 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Compressed Sync · 管理</title><link rel="stylesheet" href="/admin/style.css"><script src="/admin/app.js" defer></script></head>
-<body><header><div><span class="eyebrow">COMPRESSED SYNC</span><h1>同步服务管理</h1><p>仓库、账户与存储状态</p></div><button id="refresh" type="button">刷新</button></header>
-<main><p id="status" role="status" aria-live="polite"></p>
-<section><div class="section-head"><h2>仓库</h2><button id="new-vault" type="button">创建仓库</button></div><div id="vaults" class="items"></div></section>
-<section><div class="section-head"><h2>账户与权限</h2><button id="new-account" type="button">创建账户</button></div><p class="muted">部署配置中的账号只读；Web UI 创建的账号可修改权限、停用、重置密码和删除。停用仓库不会删除其数据。</p><div id="accounts" class="items"></div></section>
-<dialog id="editor"><form id="form"><div class="section-head"><h2 id="form-title"></h2><button type="button" id="cancel">取消</button></div><div id="fields"></div><p id="form-error" role="alert"></p><button type="submit" class="primary">保存</button></form></dialog>
-</main></body></html>
+<html lang="zh-CN" data-neutral="gray" data-accent="blue" data-density="compact">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Compressed Sync · 同步服务管理</title><link rel="stylesheet" href="/admin/ui.css"><link rel="stylesheet" href="/admin/style.css"><script src="/admin/app.js" defer></script></head>
+<body><div class="ui-screen" data-width="wide" data-chrome="window">
+<header class="ui-navbar"><div class="ui-navbar__heading"><h1 class="ui-navbar__title">同步服务管理</h1><span class="ui-navbar__subtitle">Compressed Sync</span></div><div class="ui-navbar__actions"><button class="ui-button" data-variant="secondary" id="refresh" type="button">刷新</button></div></header>
+<main class="ui-screen__body" id="main">
+<div class="ui-tabs"><div class="ui-tabs__list" role="tablist" aria-label="管理"><button class="ui-tabs__trigger" id="vault-tab" role="tab" aria-controls="vault-panel" aria-selected="true" data-selected type="button">仓库</button><button class="ui-tabs__trigger" id="account-tab" role="tab" aria-controls="account-panel" aria-selected="false" tabindex="-1" type="button">账户与权限</button></div></div>
+<p id="status" role="status" aria-live="polite" class="ui-footnote ui-secondary" hidden></p>
+<section id="vault-panel" role="tabpanel" aria-labelledby="vault-tab" class="admin-section"><div class="admin-heading"><h2 class="ui-title-3">远端仓库</h2><span id="vault-count" class="ui-footnote ui-secondary ui-num"></span></div><div id="vaults" class="ui-list"></div></section>
+<section id="account-panel" role="tabpanel" aria-labelledby="account-tab" class="admin-section" hidden><div class="admin-heading"><h2 class="ui-title-3">同步账户</h2><span id="account-count" class="ui-footnote ui-secondary ui-num"></span></div><div id="accounts" class="ui-list"></div></section>
+</main>
+<footer class="ui-screen__bar"><button class="ui-button" data-variant="primary" id="new-vault" type="button">创建仓库</button><button class="ui-button" data-variant="primary" id="new-account" type="button" hidden>创建账户</button></footer>
+</div>
+<dialog id="editor" class="ui-sheet__panel" aria-labelledby="form-title"><form id="form" class="admin-dialog-form"><div class="ui-sheet__header"><h2 class="ui-sheet__title" id="form-title"></h2></div><div class="ui-sheet__body"><div id="fields" class="ui-form"></div><p id="form-error" class="ui-field__error" role="alert" hidden></p></div><div class="ui-sheet__footer"><button class="ui-button" data-variant="secondary" type="button" id="cancel">取消</button><button class="ui-button" data-variant="primary" type="submit" id="save">保存</button></div></form></dialog>
+</body></html>
