@@ -13,7 +13,6 @@ test("notes with native-only constructs retain the native editor", () => {
     html: "<details>\n<summary>Summary</summary>\n</details>",
     "rendered-code": "```mermaid\ngraph TD\n```",
     "table-link": "A | B\n-- | --\nText | [[Page\\|Label]]",
-    "hard-break": "first  \nsecond",
   };
 
   for (const [reason, source] of Object.entries(samples)) {
@@ -28,6 +27,7 @@ test("frontmatter and code literals do not trigger native-only syntax checks", (
     "> ```js\n> const markup = '<a> $x$ %%';\n> ```",
     "The total is $12 and the result was 5%.",
     "[[Other|Label]]\n\nA | B\n-- | --\nOne | Two",
+    "first  \nsecond", "first\\\nsecond",
   ];
   for (const note of notes) assert.equal(nativeReason(note), undefined, note);
 });

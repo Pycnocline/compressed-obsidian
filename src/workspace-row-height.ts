@@ -19,6 +19,6 @@ export function resourceRowHeight(mode:ViewMode,view:ViewConfig,m:RowMetrics,has
     case "gallery":return Math.ceil(Math.max(minimum,96+5+title+20));
     case "table":return Math.ceil(Math.max(minimum,title+16));
     case "timeline":return Math.ceil(Math.max(minimum,title+m.meta+20));
-    default:return Math.ceil(Math.max(minimum,title+(hasSecondary?m.preview+3:0)+16));
+    default:return Math.ceil(Math.max(minimum,title+16));
   }
 }

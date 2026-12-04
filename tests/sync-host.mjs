@@ -25,7 +25,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.WORKSPACE_FIX_ONLY==="1"&&!name.startsWith("Workspace migration and IME")||process.env.AGENT_ONLY==="1"&&!name.startsWith("Agent collaboration")||process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.WORKSPACE_HIERARCHY_ONLY==="1"&&!name.startsWith("Workspace hierarchy")||process.env.WORKSPACE_FIX_ONLY==="1"&&!name.startsWith("Workspace migration and IME")||process.env.AGENT_ONLY==="1"&&!name.startsWith("Agent collaboration")||process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true,vaultName="vault"){
   const vault=join(root,name,vaultName),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -1427,6 +1427,138 @@ try{
         console.log("PASS actual LibreOffice spreadsheet and presentation pages",mobile?"phone":mode);
       }
       await close(host,dir+"/Layout.docx");await update({officePreviewMode:"basic",officePreviewServer:""});
+    }
+  });
+  await step("Workspace hierarchy, keyboard, compact list, tags and hard breaks",async()=>{
+    for(const mobile of [false,true]){
+      const h=await launch(mobile?"hierarchy-phone":"hierarchy-desktop",mobile,false);
+      try{
+        const fixture=await h.ev(expression(`const s=${store};await s.ready;const top=s.createCollection('Hierarchy parent','folder'),child=s.createCollection('Hierarchy child','folder',top.id),grand=s.createCollection('Hierarchy grandchild','folder',child.id),other=s.createCollection('Hierarchy other','folder'),empty=s.createCollection('Hierarchy empty','folder');const plain=await s.createNote('Plain note','collection:'+other.id,'Plain body'),attached=await s.createNote('Attached note','collection:'+other.id,'Attachment body');const f=await app.vault.create('Attached.txt','attachment');await app.vault.modify(attached,'Attachment body\\n\\n![[Attached.txt]]\\n');const tag=await app.vault.create('Tags.md','---\\ntags: existing nested/child\\ntag: legacy\\n---\\n\\n#inline\\n\\nBody #bodytag\\n');const hard=await app.vault.create('Breaks.md','First  \\nSecond\\\\\\nThird\\n\\n#tagline\\n');const id=s.resourceFor(plain).id,aid=s.resourceFor(attached).id;const obsolete=await app.vault.create('Obsolete.md','Old');const oid=s.resourceFor(obsolete).id;s.addMembers(empty.id,[oid]);await app.vault.delete(obsolete);s.addMembers(grand.id,[id]);s.toggleShortcut('collection:'+grand.id);await s.flush();await ${appPlugin}.workspaceController.open();app.workspace.getLeavesOfType('compressed-workspace')[0].view.navigateTo('collection:'+other.id);return {top:top.id,child:child.id,grand:grand.id,other:other.id,empty:empty.id,id,aid,hard:hard.path,tag:tag.path};`));
+        const q=s=>"document.querySelector("+JSON.stringify(s)+")",root=q(".cw-workspace");
+        const button=text=>"[...document.querySelectorAll('.cw-action-page button')].find(b=>b.textContent==="+JSON.stringify(text)+")";
+        const nav=async()=>{await h.ev(expression("await "+appPlugin+".workspaceController.open()"));await wait(()=>h.ev("!!"+root),"workspace visible");await h.ev("(()=>{const r="+root+";if(!r.classList.contains('cw-wide')&&r.classList.contains('cw-show-list'))r.querySelector('.cw-list-heading .cw-icon').click()})()");await sleep(250);};
+        const navigate=async id=>{await h.ev(expression("await "+appPlugin+".workspaceController.open();app.workspace.getLeavesOfType('compressed-workspace')[0].view.navigateTo('collection:'+"+JSON.stringify(id)+")"));};
+        const row=id=>'.cw-collection-row[data-collection-id="'+id+'"]',res=id=>'.cw-resource[data-resource-id="'+id+'"]';
+        await wait(()=>h.ev(store+".children("+JSON.stringify(fixture.aid)+").length===1"),"attachment indexed");
+        await wait(()=>h.ev("!!"+q(res(fixture.id))+"&&!!"+q(res(fixture.aid))),"compact notes rendered");
+        const dims=await h.ev("(()=>{const a="+q(res(fixture.id))+",b="+q(res(fixture.aid))+";return {a:a.getBoundingClientRect().height,b:b.getBoundingClientRect().height,marker:!!b.querySelector('.cw-attachment-marker'),toggle:!!b.querySelector('[aria-label=\"Referenced attachments\"]')}})()");
+        assert.equal(dims.a,dims.b);assert(dims.marker&&!dims.toggle,JSON.stringify(dims));
+        await h.ev(store+".setView('collection:'+"+JSON.stringify(fixture.other)+",{mode:'tree'})");
+        const expand=q(res(fixture.aid)+" button[aria-label='Referenced attachments']");
+        await wait(()=>h.ev("!!"+expand),"tree disclosure");await h.ev(expand+".click()");
+        await wait(()=>h.ev("!!document.querySelector('.cw-resource-tree[data-resource-kind=other]')"),"tree shows nested attachment");
+        await h.ev(store+".setView('collection:'+"+JSON.stringify(fixture.other)+",{mode:'list'})");
+        if(!mobile){
+          // Moving an explicit membership removes only its origin; the
+          // same resource in a second collection remains untouched.
+          const moveResource=async(origin,target,copy)=>{
+            await navigate(origin);
+            await wait(()=>h.ev("!!"+q(res(fixture.id))),"membership drag source");
+            await h.ev(`(()=>{const a=${q(res(fixture.id))},b=${q(row(target))},dt=new DataTransfer();a.dispatchEvent(new DragEvent('dragstart',{dataTransfer:dt,bubbles:true,cancelable:true}));b.dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true,ctrlKey:${copy}}));})()`);
+          };
+          await moveResource(fixture.other,fixture.top,false);
+          assert(await h.ev(store+".collections.get("+JSON.stringify(fixture.top)+").members.includes("+JSON.stringify(fixture.id)+")&&!"+store+".collections.get("+JSON.stringify(fixture.other)+").members.includes("+JSON.stringify(fixture.id)+")&&"+store+".collections.get("+JSON.stringify(fixture.grand)+").members.includes("+JSON.stringify(fixture.id)+")"));
+          await moveResource(fixture.top,fixture.other,true);
+          assert(await h.ev(store+".collections.get("+JSON.stringify(fixture.top)+").members.includes("+JSON.stringify(fixture.id)+")&&"+store+".collections.get("+JSON.stringify(fixture.other)+").members.includes("+JSON.stringify(fixture.id)+")"));
+          await h.ev(store+".removeMember("+JSON.stringify(fixture.top)+","+JSON.stringify(fixture.id)+")");
+          await navigate(fixture.other);
+        }
+        await nav();
+        assert.equal(await h.ev(q(row(fixture.empty)+" .cw-nav-count")+".textContent"),"","deleted member not counted");
+        const dragFolder=async(from,to,position=.5)=>{
+          const selector=row(from),target=to?row(to):".cw-organization-root";
+          if(!mobile){
+            await h.ev(`(()=>{const a=document.querySelector(${JSON.stringify(selector)}),b=document.querySelector(${JSON.stringify(target)}),dt=new DataTransfer(),r=b.getBoundingClientRect();a.dispatchEvent(new DragEvent('dragstart',{dataTransfer:dt,bubbles:true,cancelable:true}));for(const type of ['dragover','drop'])b.dispatchEvent(new DragEvent(type,{dataTransfer:dt,bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height*${position}}));a.dispatchEvent(new DragEvent('dragend',{dataTransfer:dt,bubbles:true}));})()`);
+          }else{
+            const handle=q(selector+" .cw-reorder-handle");
+            await h.ev(handle+".scrollIntoView({block:'center'})");await sleep(200);
+            const points=await h.ev(`(()=>{const a=${handle}.getBoundingClientRect(),b=${q(target)}.getBoundingClientRect();return {a:{x:a.left+a.width/2,y:a.top+a.height/2},b:{x:b.left+b.width/2,y:b.top+b.height*${position}}}})()`);
+            const {a,b}=points;
+            await h.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[a]});
+            for(let k=1;k<=8;k++){await h.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:a.x+(b.x-a.x)*k/8,y:a.y+(b.y-a.y)*k/8}]});await sleep(25);}
+            await h.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+          }
+          await sleep(200);
+        };
+        if(mobile){
+          const ext=q(".cw-nav-pane button[data-cw-action-id=reorder]");
+          if(await h.ev("!!"+ext+"?.getBoundingClientRect().width"))await h.ev(ext+".click()");
+          else{await h.ev("document.querySelector('[data-cw-header-more=nav]').click()");await wait(()=>h.ev("!!document.querySelector('.menu [data-cw-action-id=reorder]')"),"reorder overflow");await h.ev("document.querySelector('.menu [data-cw-action-id=reorder]').closest('.menu-item').click()");}
+          await wait(()=>h.ev("!!"+q(row(fixture.child)+" .cw-reorder-handle")),"mobile reorder handle");
+        }
+        await dragFolder(fixture.child,fixture.other);
+        await wait(()=>h.ev(store+".collections.get("+JSON.stringify(fixture.child)+").parent==="+JSON.stringify(fixture.other)),"reparented child");
+        assert.equal(await h.ev(store+".collections.get("+JSON.stringify(fixture.grand)+").parent"),fixture.child);
+        if(!mobile){
+          await dragFolder(fixture.other,fixture.grand);
+          assert.equal(await h.ev(store+".collections.get("+JSON.stringify(fixture.other)+").parent"),undefined,"cycle blocked");
+          await dragFolder(fixture.child,undefined);
+          assert.equal(await h.ev(store+".collections.get("+JSON.stringify(fixture.child)+").parent"),undefined);
+          await dragFolder(fixture.child,fixture.other);
+          await wait(()=>h.ev(store+".collections.get("+JSON.stringify(fixture.child)+").parent==="+JSON.stringify(fixture.other)),"child nested again");
+        }
+        await h.ev(store+".flush()");
+        await nav();
+        const folderButton=q(row(fixture.child)+" .cw-collection-open");
+        await h.ev(folderButton+".focus()");
+        await h.send("Input.dispatchKeyEvent",{type:"keyDown",key:"Delete",code:"Delete",windowsVirtualKeyCode:46,modifiers:8});
+        await h.send("Input.dispatchKeyEvent",{type:"keyUp",key:"Delete",code:"Delete",windowsVirtualKeyCode:46,modifiers:8});
+        await wait(()=>h.ev("!!("+button("Confirm")+")"),"recursive keyboard confirmation");
+        await h.ev("("+button("Confirm")+")"+".click()");
+        await wait(()=>h.ev(store+".collections.get("+JSON.stringify(fixture.child)+").deleted&&"+store+".collections.get("+JSON.stringify(fixture.grand)+").deleted"),"recursive tombstones");
+        assert(await h.ev("!!"+store+".fileFor("+JSON.stringify(fixture.id)+")&&"+store+".collections.get("+JSON.stringify(fixture.other)+").members.includes("+JSON.stringify(fixture.id)+")"));
+        assert(await h.ev("!"+store+".view('all').shortcutIds.includes('collection:'+"+JSON.stringify(fixture.grand)+")"));
+        await navigate(fixture.other);
+        await wait(()=>h.ev("!!"+q(res(fixture.id)+" .cw-resource-open")),"resource for delete");
+        await h.ev(q(res(fixture.id)+" .cw-resource-open")+".focus()");
+        await h.send("Input.dispatchKeyEvent",{type:"keyDown",key:"Delete",code:"Delete",windowsVirtualKeyCode:46});
+        await h.send("Input.dispatchKeyEvent",{type:"keyUp",key:"Delete",code:"Delete",windowsVirtualKeyCode:46});
+        await wait(()=>h.ev("!!("+button("Confirm")+")"),"resource delete confirmation");
+        await h.ev("("+button("Confirm")+")"+".click()");
+        await wait(()=>h.ev("!"+store+".collections.get("+JSON.stringify(fixture.other)+").members.includes("+JSON.stringify(fixture.id)+")"),"virtual resource membership removed");
+        assert(await h.ev("!!"+store+".fileFor("+JSON.stringify(fixture.id)+")"));
+        console.log("PASS hierarchy, cycle guard, recursive deletion, keyboard membership removal, counts and list/tree",mobile?"phone":"desktop");
+        // Both CommonMark hard-break spellings survive actual rich editing.
+        await h.ev(expression("const f=app.vault.getFileByPath("+JSON.stringify(fixture.hard)+");const l=app.workspace.getLeaf(false);await l.openFile(f,{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(l,{focus:false});"));
+        const rich=q(".workspace-leaf.mod-active .compressed-editor-active .compressed-note-content");
+        await wait(()=>h.ev("!!"+rich),"hard-break rich editor");
+        assert(await h.ev(rich+".querySelectorAll('p br').length>=2"),"two explicit breaks rendered");
+        await h.ev("(()=>{const e="+rich+",w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode()){if(n.textContent.includes('Second')){e.focus();const r=document.createRange();r.setStart(n,n.textContent.length);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r);break}}})()");
+        await h.send("Input.insertText",{text:" edited"});
+        await wait(async()=> (await disk(h,fixture.hard)).includes("Second edited"),"hard break edit persisted").catch(async e=>{console.log("hardbreak disk",await disk(h,fixture.hard));throw e;});
+        const markdown=await disk(h,fixture.hard);assert.match(markdown,/First(?: {2,}|\\)\nSecond edited(?: {2,}|\\)\nThird/);assert(markdown.includes("#tagline"),markdown);
+        console.log("PASS explicit Markdown breaks roundtrip",mobile?"phone":"desktop",JSON.stringify(markdown));
+        // Tag migration in a real host; reuse the working migration UI.
+        if(!mobile){
+          await nav();
+          await h.ev("app.commands.executeCommandById('compressed-obsidian:migrate-vault')");
+          await wait(()=>h.ev("!!("+button("Scan and preview")+")"),"tag migration panel");
+          await h.ev("("+button("Scan and preview")+")"+".click()");
+          await wait(()=>h.ev("!!("+button("Start migration")+")"),"tag migration preview");
+          await h.ev("document.querySelector('.cw-action-page .checkbox-container').click()");await h.ev("("+button("Start migration")+")"+".click()");
+          await wait(()=>h.ev("!document.querySelector('.cw-action-page')"),"tag migration complete",60000);
+          const path=await h.ev(store+".resources.get('legacy:Tags.md').path");
+          const tagSource=await disk(h,path);
+          for(const tag of ["existing","nested/child","legacy","#inline","#bodytag"])assert(tagSource.includes(tag),tagSource);
+          await wait(()=>h.ev("['#existing','#nested/child','#legacy','#inline','#bodytag'].every(t=>"+store+".resourceAt("+JSON.stringify(path)+").tags.includes(t))"),"all tags retained after migration");
+          assert(await h.ev(store+".view('all').navSections.includes('tags')"));
+          console.log("PASS migrated tags on disk and in metadata index");
+          // Simulate a previously migrated note that lost both inline and
+          // YAML tags and has acquired new content. Recover tags only.
+          await h.ev(expression("const f=app.vault.getFileByPath("+JSON.stringify(path)+");await app.vault.modify(f,'---\\ntags: [newtag]\\n---\\n\\nCurrent edit after migration\\n');"));
+          await wait(()=>h.ev(store+".resourceAt("+JSON.stringify(path)+").tags.includes('#newtag')"),"current tag indexed");
+          await h.ev("app.commands.executeCommandById('compressed-obsidian:migrate-vault')");
+          await wait(()=>h.ev("!!("+button("Recover tags")+")"),"tag recovery button");
+          await h.ev("("+button("Recover tags")+")"+".click()");
+          await wait(()=>h.ev("!!("+button("Restore missing tags")+")&&!"+button("Restore missing tags")+".disabled"),"tag recovery preview");
+          await h.ev("("+button("Restore missing tags")+")"+".click()");
+          await wait(()=>h.ev("!document.querySelector('.cw-action-page')"),"tags restored");
+          const recovered=await disk(h,path);assert(recovered.includes("Current edit after migration")&&recovered.includes("newtag")&&recovered.includes("existing")&&recovered.includes("nested/child")&&recovered.includes("inline")&&recovered.includes("bodytag"),recovered);
+          await wait(()=>h.ev("['#newtag','#existing','#nested/child','#legacy','#inline','#bodytag'].every(t=>"+store+".resourceAt("+JSON.stringify(path)+").tags.includes(t))"),"recovered tags indexed");
+          console.log("PASS backup tag recovery without reverting current body");
+
+        }
+      }finally{h.ws?.close();try{process.kill(-h.child.pid,"SIGTERM");}catch{}}
     }
   });
   await step("Workspace migration and IME preserve Canvas files, composition and caret",async()=>{

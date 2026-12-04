@@ -1,6 +1,6 @@
 export type NativeReason =
   | "callout" | "math" | "reference" | "block-id" | "comment" | "html"
-  | "rendered-code" | "table-link" | "hard-break";
+  | "rendered-code" | "table-link";
 
 const rules: [NativeReason, RegExp][] = [
   ["callout", /(?:^|\n)\s*>\s*(?:>\s*)*\[![^\]\r\n]+\]/],
@@ -9,7 +9,6 @@ const rules: [NativeReason, RegExp][] = [
   ["block-id", /(?:^|[ \t])\^[\w-]+[ \t]*(?:\n|$)/m],
   ["comment", /(?<!\\)%%|<!--/],
   ["html", /<\/?[a-z][\w-]*(?=[\s/>])/i],
-  ["hard-break", /\S(?: {2,}|\\)\n(?=[^\n])/],
 ];
 
 export function nativeReason(markdown: string): NativeReason | undefined {

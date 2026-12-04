@@ -41,7 +41,7 @@ export interface CollectionRecord extends Appearance {
 }
 export interface WorkspaceIndex { version: 1; resources: ResourceRecord[]; collections: CollectionRecord[]; scopes: ScopeRecord[] }
 export interface ScopeRecord { id: string; view: ViewConfig; updated: number; deleted?: boolean }
-export const defaultView = (): ViewConfig => ({mode:"list",sort:"name",descending:false,group:"none",filter:"",kind:"all",pinned:[],order:[],positions:{},scroll:0,descendants:false,showDate:true,showTags:true,showImages:true,previewLines:2,titleLines:1,showHidden:false,hiddenPattern:"",propertyKey:"",shortcutIds:[],recentIds:[],navOrder:[],navClosed:[],navSections:[],navWidth:240,session:[],sessionStates:{}});
+export const defaultView = (): ViewConfig => ({mode:"list",sort:"name",descending:false,group:"none",filter:"",kind:"all",pinned:[],order:[],positions:{},scroll:0,descendants:false,showDate:true,showTags:true,showImages:true,previewLines:2,titleLines:1,showHidden:false,hiddenPattern:"",propertyKey:"",shortcutIds:[],recentIds:[],navOrder:[],navClosed:[],navSections:["tags"],navWidth:240,session:[],sessionStates:{}});
 export const defaultQuery = (): QueryRule => ({text:"",kind:"all",tag:"",property:"",value:""});
 export const emptyIndex = (): WorkspaceIndex => ({version:1,resources:[],collections:[],scopes:[]});
 export const newId = () => crypto.randomUUID();
@@ -86,7 +86,7 @@ export function readView(input:unknown):ViewConfig {
   for(const k of ["descendants","showDate","showTags","showImages","showHidden"] as const)if(typeof v[k]==="boolean")base[k]=v[k];
   for(const k of ["hiddenPattern","propertyKey"] as const)if(typeof v[k]==="string")base[k]=v[k];
   for(const k of ["previewLines","titleLines","navWidth"] as const)if(typeof v[k]==="number"&&Number.isFinite(v[k]))base[k]=Math.max(k==="navWidth"?160:k==="titleLines"?1:0,Math.min(k==="navWidth"?500:k==="titleLines"?2:5,Math.round(v[k])));
-  for(const k of ["shortcutIds","recentIds","navOrder","navClosed","navSections"] as const)base[k]=strings(v[k]);
+  for(const k of ["shortcutIds","recentIds","navOrder","navClosed","navSections"] as const)if(Array.isArray(v[k]))base[k]=strings(v[k]);
   base.pinned=strings(v.pinned);base.order=strings(v.order);base.session=strings(v.session);
   base.sessionStates=Object.fromEntries(Object.entries(record(v.sessionStates)).map(([id,value])=>{
     const p=record(value),state:SessionState={};

@@ -7,13 +7,13 @@ import {
   codeBlockPlugin, frontmatterPlugin, headingsPlugin, imagePlugin,
   linkDialogPlugin, linkPlugin, listsPlugin, markdownShortcutPlugin, quotePlugin, tablePlugin,
   thematicBreakPlugin, usePublisher, insertMarkdown$, addTopAreaChild$,
-  createRootEditorSubscription$, currentSelection$, activeEditor$, rootEditor$, realmPlugin, useCellValue, currentBlockType$, editorInTable$, editorInFocus$, readOnly$, $createTableNode, $createCodeBlockNode, type Translation,
+  addExportVisitor$, createRootEditorSubscription$, currentSelection$, activeEditor$, rootEditor$, realmPlugin, useCellValue, currentBlockType$, editorInTable$, editorInFocus$, readOnly$, $createTableNode, $createCodeBlockNode, type Translation,
 } from "@mdxeditor/editor";
 import { Root as ToolbarRoot, Button as ToolbarActionButton } from "@radix-ui/react-toolbar";
 import { Notice, Setting, type App, type MarkdownView, type TFile } from "obsidian";
 import { Component, useContext, useMemo, type ErrorInfo, type ReactNode, type FC } from "react";
 import { createPortal } from "react-dom";
-import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, $createParagraphNode, HISTORY_PUSH_TAG, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
+import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, $createParagraphNode, $isLineBreakNode, HISTORY_PUSH_TAG, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
 import { $createHeadingNode, $createQuoteNode } from "@lexical/rich-text";
 import { $insertNodeToNearestRoot } from "@lexical/utils";
 import { $setBlocksType } from "@lexical/selection";
@@ -74,6 +74,15 @@ const translateEditor: Translation = (key, fallback, interpolations) => {
   }
   return result;
 };
+
+// MDXEditor's default export flattens Lexical LineBreakNodes into ordinary
+// Markdown newlines. A hard break must remain a break on save/reopen.
+const hardBreakPlugin=realmPlugin({
+  init(realm){realm.pub(addExportVisitor$,{
+    priority:30,testLexicalNode:$isLineBreakNode,
+    visitLexicalNode:({mdastParent,actions})=>actions.appendToParent(mdastParent,{type:"break"})
+  });}
+});
 
 const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:(bridge:DraftBridge)=>void }>({
   init(realm, options) {
@@ -477,7 +486,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
             character => character === "(" ? "%28" : "%29")).join("/");
         },
       }),
-      portableImagePlugin(),
+      portableImagePlugin(),hardBreakPlugin(),
       codeBlockPlugin({codeBlockEditorDescriptors:[{match:()=>true,priority:0,Editor:NativeCodeBlock}]}),
       markdownShortcutPlugin(),
       editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId,onReady }),

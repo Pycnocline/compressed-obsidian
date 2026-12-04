@@ -558,3 +558,12 @@ body .cw-virtual-path-active > .view-header-title-parent{display:none!important;
 body.cw-title-initializing .workspace-tab-header-inner-title,
 body.cw-title-initializing .inline-title,
 body.cw-title-initializing .view-header-title{visibility:hidden!important}
+
+/* Compact rows stay the same height; the tree owns the disclosure column. */
+body .cw-workspace .cw-attachment-marker{display:flex;align-items:center;flex:none;color:var(--text-muted);--icon-size:14px;}
+body .cw-workspace .cw-resource-tree-spacer{flex:0 0 28px;width:28px;}
+body .cw-workspace .cw-resource-tree[data-resource-kind] .cw-icon{width:28px;min-width:28px;}
+body .cw-workspace .cw-folder-drop-inside{outline:2px solid var(--interactive-accent);outline-offset:-2px;background:var(--background-modifier-active-hover)!important;}
+body .cw-workspace .cw-folder-drop-before{box-shadow:inset 0 2px var(--interactive-accent)!important;}
+body .cw-workspace .cw-folder-drop-after{box-shadow:inset 0 -2px var(--interactive-accent)!important;}
+body .cw-workspace .cw-organization-root{position:relative;}

@@ -20,7 +20,6 @@ const reasons: Record<NativeReason, [string, string]> = {
   html: ["HTML", "HTML"],
   "rendered-code": ["rendered code blocks", "渲染型代码块"],
   "table-link": ["wiki aliases in tables", "表格内的双链别名"],
-  "hard-break": ["explicit line breaks", "显式换行"],
 };
 
 interface Snapshot {

@@ -1,10 +1,11 @@
 import { getLinkpath, parseYaml, stringifyYaml, MarkdownView, TFile, type App } from "obsidian";
-import { ASSET_ROOT, NOTE_ROOT, WORKSPACE_ROOT, INDEX_PATH, isMetadata, contentHash, newId, safeExtension, validPath, type Resource } from "./workspace-model";
+import { ASSET_ROOT, NOTE_ROOT, WORKSPACE_ROOT, INDEX_PATH, isMetadata, contentHash, newId, safeExtension, validPath, readIndex, type Resource } from "./workspace-model";
 import { WorkspaceStore, ROOT_SCOPE } from "./workspace-store";
 import { parseNote, visitNote, applySourceEdits, type SourceEdit } from "./note-ast";
 import { InlinePanel } from "./inline-panel";
 import { Setting, Notice } from "obsidian";
 import { tr } from "./settings";
+import {tagValues,sourceTags,addSourceTags} from "./workspace-tags";
 import { parseShortcut, serializeShortcut } from "./link/shortcut";
 
 const RECOVERY=".compressed-workspace-recovery";
@@ -115,6 +116,9 @@ export function rewriteMigrationMarkdown(source:string,oldPath:string,newPath:st
       const properties=(transform(fm||{})||{}) as Record<string,unknown>;
       if(note){
         const aliases=Array.isArray(properties.aliases)?properties.aliases:typeof properties.aliases==="string"?[properties.aliases]:[];
+        const tags=tagValues(properties.tags,properties.tag).map(tag=>tag.slice(1));
+        const rawTags=Array.isArray(properties.tags)?properties.tags:properties.tags==null?[]:[properties.tags];
+        if(tags.length)properties.tags=[...new Set([...rawTags.filter(v=>typeof v!=="string"||!tagValues(v).length),...tags])];
         properties["compressed-id"]=note.id;properties.title=note.title;
         properties.aliases=[...new Set([...aliases,note.title,basename(oldPath).replace(/\.md$/i,"")])];changed=true;
       }
@@ -124,6 +128,13 @@ export function rewriteMigrationMarkdown(source:string,oldPath:string,newPath:st
   });
   let result=applySourceEdits(source,edits);
   if(note&&!foundYaml)result="---\n"+stringifyYaml({"compressed-id":note.id,title:note.title,aliases:[...new Set([note.title,basename(oldPath).replace(/\.md$/i,"")])]}).trimEnd()+"\n---\n\n"+result;
+  // A path migration must never discard a tag. Compare the parsed source
+  // before/after and append only tags that were otherwise lost.
+  if(note&&/#|(?:^|\n)\s*tags?:/m.test(source)){
+    const current=new Set(sourceTags(result).map(t=>t.toLocaleLowerCase()));
+    const missing=sourceTags(source).filter(t=>!current.has(t.toLocaleLowerCase()));
+    if(missing.length)result=addSourceTags(result,missing);
+  }
   return result;
 }
 async function saveEditors(app:App){
@@ -262,6 +273,7 @@ async function makeOrganizations(store:WorkspaceStore,plan:MigrationPlan,ids:Map
   const members=new Map<string,string[]>();
   for(const r of plan.original){const folder=ensure(filePath(r.path),root.id),id=ids.get(r.id)||r.id;const list=members.get(folder.id)||[];list.push(id);members.set(folder.id,list);}
   for(const [id,list] of members)store.addMembers(id,list);
+  const nav=store.view(ROOT_SCOPE);if(!nav.navSections.includes("tags"))store.setView(ROOT_SCOPE,{navSections:[...nav.navSections,"tags"]});
   await store.flush();return root.id;
 }
 export async function executeMigration(store:WorkspaceStore,plan:MigrationPlan,progress:(message:string)=>void=()=>{}):Promise<string>{
@@ -317,6 +329,7 @@ export async function executeMigration(store:WorkspaceStore,plan:MigrationPlan,p
   }
   const root=await makeOrganizations(store,plan,ids);
   await store.flush();
+  store.refreshMigratedMetadata();
   journal.indexAfter=await indexRaw(store);journal.stage="complete";await writeJournal(app,journal);
   return root;
 }
@@ -351,6 +364,39 @@ export async function rollbackMigration(store:WorkspaceStore,journal:Journal,pro
   journal.stage="restored";await writeJournal(app,journal);
 }
 
+type TagRecoveryEntry={path:string;title:string;before:string;after:string;missing:string[]};
+type TagRecoveryPlan={entries:TagRecoveryEntry[];skipped:string[]};
+async function previewTagRecovery(store:WorkspaceStore,journal:Journal):Promise<TagRecoveryPlan>{
+  await saveEditors(store.app);
+  const result:TagRecoveryPlan={entries:[],skipped:[]};
+  if(journal.stage!=="complete"||!journal.indexAfter)return result;
+  const index=new Map(readIndex(journal.indexAfter).resources.map(r=>[r.path,r]));
+  const app=store.app,decoder=new TextDecoder("utf-8",{fatal:true});
+  for(const entry of journal.entries){
+    if(!entry.oldPath.endsWith(".md")||!entry.newPath.endsWith(".md")||entry.duplicateOf)continue;
+    try{
+      const file=app.vault.getFileByPath(entry.newPath),expected=index.get(entry.newPath);
+      if(!file||!expected||store.resourceFor(file).id!==expected.id)throw Error("Original resource is no longer at the migrated path");
+      const bytes=await app.vault.adapter.readBinary(entry.backup);
+      verifyHash(entry.beforeHash,await contentHash(bytes),entry.backup);
+      const old=sourceTags(decoder.decode(bytes)),before=await app.vault.read(file);
+      const current=new Set(sourceTags(before).map(t=>t.toLocaleLowerCase()));
+      const missing=old.filter(t=>!current.has(t.toLocaleLowerCase()));
+      if(missing.length){const after=addSourceTags(before,missing);if(after!==before)result.entries.push({path:file.path,title:store.titleFor(file),before,after,missing});}
+    }catch(error){result.skipped.push(entry.oldPath+": "+(error instanceof Error?error.message:String(error)));}
+  }
+  return result;
+}
+async function restoreMissingTags(store:WorkspaceStore,plan:TagRecoveryPlan){
+  const app=store.app;await saveEditors(app);
+  // Refuse an outdated preview rather than overwrite a later edit.
+  for(const item of plan.entries){const file=app.vault.getFileByPath(item.path);if(!file||await app.vault.read(file)!==item.before)throw Error("File changed: "+item.path);}
+  for(const item of plan.entries){const file=app.vault.getFileByPath(item.path);if(!file)throw Error("Missing file: "+item.path);await app.vault.process(file,source=>{if(source!==item.before)throw Error("File changed: "+item.path);return item.after;});}
+  store.refreshMigratedMetadata();
+  const root=store.view(ROOT_SCOPE);if(!root.navSections.includes("tags"))store.setView(ROOT_SCOPE,{navSections:[...root.navSections,"tags"]});
+  await store.flush();
+}
+
 export class MigrationPanel extends InlinePanel {
   private plan?:MigrationPlan;private busy=false;private status?:HTMLElement;
   constructor(private store:WorkspaceStore,private done:(id:string)=>void){super(store.app);}
@@ -360,7 +406,28 @@ export class MigrationPanel extends InlinePanel {
     let physical=true;
     new Setting(this.contentEl).setName(tr("Move physical files","迁移实际文件")).setDesc(tr("Creates a verified local recovery backup before modifying paths or links. Pause synchronization and close other editors first.","修改路径和引用前创建经校验的本地恢复备份。请先暂停同步并关闭其他编辑器。")).addToggle(t=>t.setValue(physical).onChange(v=>physical=v));
     new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Scan and preview","扫描并预览")).setCta().onClick(()=>void this.scan(physical)));
-    void recoveryJournals(this.store).then(items=>{if(!items.length||!this.modalEl.isConnected)return;const section=this.contentEl.createDiv({cls:"cw-recovery"});section.createEl("h4",{text:tr("Recovery backups","迁移恢复备份")});for(const item of items)new Setting(section).setName(item.id.slice(0,8)+" · "+item.stage).addButton(b=>b.setButtonText(tr("Restore","回滚")).onClick(()=>{this.contentEl.empty();this.contentEl.createEl("p",{text:tr("Restore original paths and content from this recovery copy. Newer edits cause rollback to stop.","从恢复备份恢复原路径与内容，检测到新修改时停止。")});new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Confirm rollback","确认回滚")).setWarning().onClick(()=>void this.restore(item)));}));});
+    void recoveryJournals(this.store).then(items=>{if(!items.length||!this.modalEl.isConnected)return;const section=this.contentEl.createDiv({cls:"cw-recovery"});section.createEl("h4",{text:tr("Recovery backups","迁移恢复备份")});for(const item of items){
+      const row=new Setting(section).setName(item.id.slice(0,8)+" · "+item.stage);
+      row.addButton(b=>b.setButtonText(tr("Restore","回滚")).onClick(()=>{this.contentEl.empty();this.contentEl.createEl("p",{text:tr("Restore original paths and content from this recovery copy. Newer edits cause rollback to stop.","从恢复备份恢复原路径与内容，检测到新修改时停止。")});new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Confirm rollback","确认回滚")).setWarning().onClick(()=>void this.restore(item)));}));
+      if(item.stage==="complete"&&item.indexAfter)row.addButton(b=>b.setButtonText(tr("Recover tags","恢复标签")).onClick(()=>void this.scanTags(item)));
+    }});
+  }
+  private async scanTags(journal:Journal){
+    if(this.busy)return;this.busy=true;this.contentEl.empty();this.contentEl.createEl("p",{text:tr("Checking original note tags…","正在检查原始笔记标签…")});
+    try{
+      const plan=await previewTagRecovery(this.store,journal);if(!this.modalEl.isConnected)return;
+      this.contentEl.empty();
+      this.contentEl.createEl("p",{text:plan.entries.length+" "+tr("notes have tags present in the verified migration backup but missing now.","篇笔记存在于经校验的迁移备份中、但当前已缺失的标签。")});
+      this.contentEl.createEl("p",{cls:"setting-item-description",text:tr("Only add these tags to current note properties. Paths and note bodies will remain unchanged. Review intentionally removed tags before confirming.","仅将这些标签补入当前笔记属性，不回滚路径或正文。请检查是否包含主动删除的标签。")});
+      const list=this.contentEl.createEl("ul");
+      for(const item of plan.entries)list.createEl("li",{text:item.title+"："+item.missing.join(" ")});
+      if(plan.skipped.length){const detail=this.contentEl.createEl("details",{cls:"cw-warning"});detail.createEl("summary",{text:tr("Skipped notes: ","无法安全核对的笔记：")+plan.skipped.length});const ul=detail.createEl("ul");for(const text of plan.skipped)ul.createEl("li",{text});}
+      new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Restore missing tags","补回缺失标签")).setCta().setDisabled(!plan.entries.length).onClick(async()=>{
+        if(this.busy)return;this.busy=true;b.setDisabled(true);
+        try{await restoreMissingTags(this.store,plan);new Notice(tr("Missing tags restored","缺失标签已恢复"));this.close();}
+        catch(error){new Notice((error as Error).message);this.options();}finally{this.busy=false;}
+      })).addButton(b=>b.setButtonText(tr("Back","返回")).onClick(()=>this.options()));
+    }catch(error){new Notice((error as Error).message);this.options();}finally{this.busy=false;}
   }
   private async scan(physical:boolean){
     if(this.busy)return;this.busy=true;this.contentEl.empty();this.status=this.contentEl.createEl("p");

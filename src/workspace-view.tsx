@@ -22,6 +22,7 @@ import { AppearancePanel, ViewOptionsPanel, CollectionEditor, CollectionPicker, 
 
 export const WORKSPACE_VIEW = "compressed-workspace";
 const dragType = RESOURCE_DRAG_TYPE;
+const memberDragType="application/x-compressed-membership";
 const viewLabels: Record<ViewMode,[string,string]> = {
   tree:["Tree","树形"],list:["Compact list","紧凑列表"],summary:["Summary list","摘要列表"],cards:["Cards","卡片"],gallery:["Gallery","图库"],table:["Table","表格"],board:["Board","看板"],timeline:["Timeline","时间线"],canvas:["Canvas","自由画布"]
 };
@@ -244,9 +245,9 @@ function tagDropHandlers(store:WorkspaceStore,id:string|undefined){
   };
 }
 const tagLabel=(tag:string)=>tag.replace(/^#+/,"");
-function ResourceTile({store,r,mode,view,onOpen,depth=0,expanded,onExpand,edit,closeEdit}:{
+function ResourceTile({store,r,mode,view,onOpen,depth=0,expanded,onExpand,edit,closeEdit,sourceCollection}:{
   store:WorkspaceStore;r:Resource;mode:ViewMode;view:ViewConfig;onOpen:()=>void;
-  depth?:number;expanded?:boolean;onExpand?:()=>void;edit?:InlineEdit;closeEdit:()=>void;
+  depth?:number;expanded?:boolean;onExpand?:()=>void;edit?:InlineEdit;closeEdit:()=>void;sourceCollection?:string;
 }){
   const selected=view.selected===r.id;
   const detail=mode==="summary"||mode==="cards";
@@ -255,16 +256,18 @@ function ResourceTile({store,r,mode,view,onOpen,depth=0,expanded,onExpand,edit,c
   const hasMeta=view.showDate||!!r.tasks?.total||view.showTags&&r.tags.length>0;
   return <div className={"cw-resource cw-resource-"+mode+(selected?" is-active":"")} data-resource-id={r.id} data-resource-kind={r.kind} {...tagDropHandlers(store,r.kind==="note"?r.id:undefined)}
     style={{"--cw-depth":depth,"--cw-custom-color":r.color,"--cw-custom-background":r.backgroundColor,"--cw-title-lines":view.titleLines,"--cw-preview-lines":view.previewLines} as CSSProperties} draggable={!Platform.isMobile}
-    onDragStart={event=>{event.dataTransfer.setData(dragType,r.id);event.dataTransfer.effectAllowed="link";}}>
-    {onExpand&&children>0&&<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} onClick={onExpand}/>}
+    onDragStart={event=>{event.dataTransfer.setData(dragType,r.id);if(sourceCollection)event.dataTransfer.setData(memberDragType,sourceCollection);event.dataTransfer.effectAllowed="all";}}>
+    {mode==="tree"&&depth===0&&(onExpand&&children>0?<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} expanded={!!expanded} onClick={onExpand}/>:<span className="cw-resource-tree-spacer"/>)}
+    {mode==="summary"&&onExpand&&children>0&&<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} onClick={onExpand}/>}
     {edit?<div className="cw-resource-open cw-resource-editing"><span className="cw-custom-icon"><EditorIcon name={resourceIcon(r)}/></span><InlineField edit={edit} close={closeEdit} compact/></div>:<button className="cw-resource-open" title={store.displayTitle(r)} onClick={onOpen}>
       {image?<ResourceThumbnail store={store} r={r}/>:r.extension==="link"?<ResourceThumbnail store={store} r={r} compact/>:<span className="cw-custom-icon"><EditorIcon name={resourceIcon(r)}/></span>}
       <span className="cw-resource-text"><span className="cw-resource-title">{store.displayTitle(r)}</span>
         {detail&&view.previewLines>0&&<ResourceSummary store={store} r={r}/>}
         {(detail||mode==="timeline")&&hasMeta&&<span className="cw-resource-meta">{view.showDate&&<span>{new Date(r.modified).toLocaleDateString()}</span>}{r.tasks&&r.tasks.total>0&&<span className="cw-task-progress">{r.tasks.done}/{r.tasks.total}</span>}{view.showTags&&r.tags.slice(0,3).map(tag=><span key={tag} className="cw-tag-chip">{tag}</span>)}</span>}
-        {(mode==="list"||mode==="tree")&&children>0&&<span className="cw-secondary">{children} {tr("attachments","个附件")}</span>}
+
       </span>
       {mode==="table"&&<><span className="cw-table-type">{kindLabel(r.kind)}</span><span className="cw-table-date">{new Date(r.modified).toLocaleDateString()}</span><span className="cw-table-tags">{r.tags.join(" ")||"—"}</span></>}
+      {mode==="list"&&children>0&&<span className="cw-attachment-marker" title={children+" "+tr("attachments","个附件")} aria-label={children+" "+tr("attachments","个附件")}><EditorIcon name="paperclip"/></span>}
       {view.pinned.includes(r.id)&&<span className="cw-pin"><EditorIcon name="pin"/></span>}
     </button>}
   </div>;
@@ -302,14 +305,13 @@ function makeUnits(resources:Resource[],mode:ViewMode,view:ViewConfig,columns:nu
     const items:{resource:Resource;depth:number}[]=[];
     for(const r of list){
       items.push({resource:r,depth:0});
-      if((mode==="tree"||mode==="list"||mode==="summary")&&expanded.has(r.id)){
+      if((mode==="tree"||mode==="summary")&&expanded.has(r.id)){
         for(const child of store.children(r.id).filter(x=>!x.archived))items.push({resource:child,depth:1});
       }
     }
     for(let i=0;i<items.length;i+=columns){
       const chunk=items.slice(i,i+columns);
-      const secondary=(mode==="list"||mode==="tree")&&chunk.some(({resource})=>resource.kind==="note"&&store.children(resource.id).some(child=>!child.archived));
-      rows.push({key:key+":"+i+":"+items[i]?.resource.id,height:secondary?resourceRowHeight(mode,view,metrics,true):height,items:chunk});
+      rows.push({key:key+":"+i+":"+items[i]?.resource.id,height,items:chunk});
     }
   }
   return rows;
@@ -603,6 +605,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const resources=useMemo(()=>store.entries(scope),[store,scope,revision]);
   const title=c?.title||(scope===ROOT_SCOPE?tr("All resources","全部资源"):scope===RECENT_SCOPE?tr("Recent","最近打开"):scope===SHORTCUT_SCOPE?tr("Shortcuts","快捷入口"):scope===UNTAGGED_SCOPE?tr("Untagged","未标记"):scope===UNREFERENCED_SCOPE?tr("Unreferenced attachments","未引用附件"):scope===ARCHIVED_SCOPE?tr("Archived","已归档"):scope.startsWith(TAG_SCOPE)?"#"+scope.slice(TAG_SCOPE.length).replace(/^#/,""):scope.startsWith(PHYSICAL_SCOPE)?tr("Original folders","原始目录"):scope.startsWith(PROPERTY_SCOPE)?scope.slice(PROPERTY_SCOPE.length).replace("\u0000"," = "):scope);
   const activeCollections=useMemo(()=>store.listCollections().filter(c=>rootView.showHidden||!c.hidden),[store,revision]);
+  const collectionCounts=useMemo(()=>new Map(activeCollections.map(c=>[c.id,store.collectionCount(c.id)])),[store,revision,activeCollections]);
   const archiveCollections=useMemo(()=>store.listCollections(true).filter(c=>store.isArchived(c.id)),[store,revision]);
   const mode=view.mode;
   const columns=mode==="cards"||mode==="gallery"?Math.max(1,Math.floor(Math.max(listSize.width,180)/(mode==="gallery"?128:180))):1;
@@ -672,6 +675,25 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const exportResources=async(ids:string[],name?:string)=>{const files=ids.map(id=>store.fileFor(id)).filter((file):file is TFile=>!!file);const {openResourceExport}=await import("./export-note");openResourceExport(store.app,files,scope,"workspace",name);};
   const tagParent=(tag:string)=>tag.includes("/")?tag.slice(0,tag.lastIndexOf("/")):"";
   const folderParent=(folder:CollectionRecord)=>folder.parent||"";
+  const collectionDragType="application/x-compressed-collection";
+  const collectionDrag=useRef<string|undefined>(undefined);
+  const clearCollectionDrop=()=>ref.current?.querySelectorAll(".cw-folder-drop-inside,.cw-folder-drop-before,.cw-folder-drop-after").forEach(el=>el.classList.remove("cw-folder-drop-inside","cw-folder-drop-before","cw-folder-drop-after"));
+  const dropPosition=(e:DragEvent<HTMLElement>)=>{
+    const rect=e.currentTarget.getBoundingClientRect(),y=(e.clientY-rect.top)/Math.max(1,rect.height);
+    return y<.25?"before":y>.75?"after":"inside";
+  };
+  const collectionDrop=(e:DragEvent<HTMLElement>,folder?:CollectionRecord,finish=false)=>{
+    if(!e.dataTransfer.types.includes(collectionDragType)||store.storageBlocked)return false;
+    const id=collectionDrag.current||e.dataTransfer.getData(collectionDragType);
+    const position=folder?dropPosition(e):"inside",parent=position==="inside"?folder?.id:folder?.parent;
+    clearCollectionDrop();
+    if(!id||id===folder?.id||!store.canMoveCollection(id,parent))return true;
+    e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect="move";
+    if(finish){collectionDrag.current=undefined;runWorkspace(()=>{captureNavigation();store.moveCollection(id,parent,position==="inside"?undefined:folder?.id,position==="after");});}
+    else e.currentTarget.classList.add("cw-folder-drop-"+position);
+    return true;
+  };
+
   const tagGroup=(tag:string)=>"tag-siblings:"+tagParent(tag);
   const propertyGroup=(id:string)=>"property-siblings:"+(id.includes("\u0000")?id.slice(0,id.indexOf("\u0000")):"");
   const folderGroup=(folder:CollectionRecord)=>"folder-siblings:"+folderParent(folder);
@@ -715,7 +737,16 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
     const index=list.indexOf(id),other=list[index+offset];
     if(index>=0&&other)reorder(id,other,offset===1,group);
   };
-  const dragReorder=useReorderDrag(ref,(source,target,after,group)=>runWorkspace(()=>reorder(source,target,after,group)));
+  const dragReorder=useReorderDrag(ref,(source,target,after,group,inside)=>runWorkspace(()=>{
+    if(group.startsWith("folder-siblings:")){
+      const dest=target?store.collections.get(target):undefined;
+      if(target&&(!dest||dest.deleted))return;
+      const parent=inside?dest?.id:dest?.parent;
+      if(!store.canMoveCollection(source,parent))return;
+      if(inside||group!==("folder-siblings:"+(parent||""))){captureNavigation();store.moveCollection(source,parent,inside?undefined:target,after);return;}
+    }
+    reorder(source,target,after,group);
+  }));
   const dragAttrs=(id:string,group:string,enabled:boolean,horizontal=false)=>enabled?{"data-cw-reorder-id":id,"data-cw-reorder-group":group,"data-cw-reorder-axis":horizontal?"x":"y"}:{};
   const handle=(id:string,group:string,label:string)=><ReorderHandle drag={dragReorder} label={label} onStep={offset=>runWorkspace(()=>moveStep(id,group,offset))}/>;
   const navEnabled=navReorder&&!store.storageBlocked;
@@ -764,6 +795,16 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
     addMenu(menu,tr("Move actual file to trash","将实际文件移入回收站"),"trash-2",()=>new ConfirmPrompt(store.app,tr("Trash resource","移入回收站"),
       tr("This removes the actual file from every collection and may break references. Unreferenced files are never deleted automatically.","这将移除所有入口对应的实际文件，并可能导致引用失效。系统不会自动删除未引用文件。"),async()=>{const file=store.fileFor(r.id);if(file)await store.app.fileManager.trashFile(file);}).open());
   });
+  const deleteCollection=(folder:CollectionRecord,recursive=false)=>new ConfirmPrompt(store.app,recursive?tr("Remove folder and all subfolders","移除文件夹及全部子层级"):tr("Remove folder","移除文件夹"),recursive?tr("Remove this virtual folder and all its descendants. Actual files and other memberships are kept.","移除此虚拟文件夹及全部子层级；实际文件及其他组织中的成员关系保留。"):tr("Only this virtual folder is removed. Its children move to the parent level; actual files are kept.","仅移除此虚拟文件夹，子层级提升至父级，实际文件保留。"),()=>store.removeCollection(folder.id,recursive)).open();
+  const deleteResources=(ids:string[],membershipOnly=false)=>{
+    const targets=[...new Set(ids)].filter(id=>!!store.fileFor(id));if(!targets.length)return;
+    if(membershipOnly&&c){
+      const members=targets.filter(id=>c.members.includes(id));if(!members.length){new Notice(tr("These resources are included by a query or attachment reference. Use Shift+Delete to trash actual files.","这些资源通过查询规则或附件引用显示。若需删除实际文件，请使用 Shift+Delete。"));return;}
+      new ConfirmPrompt(store.app,tr("Remove from folder","从文件夹移除"),tr("Remove the selected memberships without deleting the files.","移除所选资源的组织关系，保留实际文件。"),async()=>{for(const id of members)store.removeMember(c.id,id);await store.flush();setSelection(new Set());}).open();
+      return;
+    }
+    new ConfirmPrompt(store.app,tr("Trash resources","将资源移入回收站"),targets.length+" "+tr("files will be moved to the Obsidian trash and removed from all organizations.","个实际文件将移入 Obsidian 回收站，并从所有组织入口消失。"),async()=>{for(const id of targets){const f=store.fileFor(id);if(f)await store.app.fileManager.trashFile(f);}setSelection(new Set());}).open();
+  };
   const buildCollectionMenu=(folder:CollectionRecord,menu:Menu,header=false)=>{
     addMenu(menu,tr("Export and share organization","导出并共享组织"),"share-2",()=>exportResources(store.baseResources(COLLECTION_SCOPE+folder.id).map(r=>r.id),folder.title));
     addMenu(menu,tr("Icon and color","图标与颜色"),"palette",()=>new AppearancePanel(store.app,folder.title,folder,patch=>store.updateCollection(folder.id,patch)).open());
@@ -794,7 +835,11 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
     else menu.addItem(item=>item.setTitle(folder.archived?tr("Restore organization","取消归档组织"):tr("Archive organization","归档组织")).setIcon(folder.archived?"archive-restore":"archive").setDisabled(store.storageBlocked).onClick(()=>runWorkspace(()=>{
       store.updateCollection(folder.id,{archived:!folder.archived});if(!folder.archived)navigate(ARCHIVED_SCOPE);
     })));
-    addMenu(menu,tr("Remove virtual folder","移除虚拟文件夹"),"trash-2",()=>new ConfirmPrompt(store.app,tr("Remove folder","移除文件夹"),tr("Only the virtual organization is removed. All real files and subfolders are kept.","仅移除虚拟组织关系；实际文件及子文件夹全部保留。"),()=>{store.removeCollection(folder.id);}).open());
+    addMenu(menu,tr("Remove virtual folder","移除虚拟文件夹"),"trash-2",()=>deleteCollection(folder));
+    if(store.collectionDescendants(folder.id).length)addMenu(menu,tr("Remove folder and all subfolders","移除文件夹及全部子层级"),"trash-2",()=>deleteCollection(folder,true));
+    if(folder.parent)addMenu(menu,tr("Move to top level","移至顶层"),"arrow-up",()=>store.moveCollection(folder.id));
+    addMenu(menu,tr("Move to another folder","移动到其他文件夹"),"folder-input",()=>new CollectionPicker(store,target=>{if(store.canMoveCollection(folder.id,target.id))store.moveCollection(folder.id,target.id);else new Notice(tr("Cannot move into itself or a descendant.","不能移动到自身或子级。"));},folder.id).open());
+
   };
   const collectionMenu=(folder:CollectionRecord,element:HTMLElement)=>showMenu(element,menu=>buildCollectionMenu(folder,menu));
   const toggleSelection=(id:string)=>setSelection(old=>{const next=new Set(old);if(next.has(id))next.delete(id);else next.add(id);return next;});
@@ -803,8 +848,8 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
     const group=resourceGroup(r);
     return <div className={"cw-tile-wrap"+(selecting?" cw-selecting":"")} {...dragAttrs(r.id,group,enabled,mode==="cards"||mode==="gallery")} onContextMenu={e=>{e.preventDefault();resourceMenu(r,e.currentTarget);}}>
     {selecting&&<input type="checkbox" checked={selection.has(r.id)} aria-label={store.displayTitle(r)} onChange={()=>toggleSelection(r.id)}/>}
-    <ResourceTile store={store} r={r} mode={override} depth={depth} view={view} edit={editing?.where==="resource"&&editing.id===r.id?editing:undefined} closeEdit={closeEdit} onOpen={()=>selecting?toggleSelection(r.id):runWorkspace(()=>openFile(r))}
-    expanded={expanded.has(r.id)} onExpand={["list","tree","summary"].includes(override)?()=>setExpanded(old=>{const next=new Set(old);if(next.has(r.id))next.delete(r.id);else next.add(r.id);return next;}):undefined}/>
+    <ResourceTile store={store} r={r} mode={override} depth={depth} sourceCollection={c?.members.includes(r.id)?c.id:undefined} view={view} edit={editing?.where==="resource"&&editing.id===r.id?editing:undefined} closeEdit={closeEdit} onOpen={()=>selecting?toggleSelection(r.id):runWorkspace(()=>openFile(r))}
+    expanded={expanded.has(r.id)} onExpand={["tree","summary"].includes(override)?()=>setExpanded(old=>{const next=new Set(old);if(next.has(r.id))next.delete(r.id);else next.add(r.id);return next;}):undefined}/>
     {enabled&&handle(r.id,group,store.displayTitle(r))}</div>;
   };
   const navigationRow=(id:string,label:string,icon:string,depth=0,shortcut=false)=> {
@@ -848,9 +893,28 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
     await openFile(store.resourceFor(file),previous?scope:store.dailyScope(scope),!previous);
   };
   const resizeNav=(e:PointerEvent<HTMLDivElement>)=>{const el=e.currentTarget,start=e.clientX,width=rootView.navWidth;el.setPointerCapture(e.pointerId);const move=(ev:globalThis.PointerEvent)=>{const w=Math.max(160,Math.min(500,width+ev.clientX-start));if(ref.current)ref.current.style.setProperty("--cw-nav-width",w+"px");};const end=(ev:globalThis.PointerEvent)=>{el.removeEventListener("pointermove",move);el.removeEventListener("pointerup",end);el.removeEventListener("pointercancel",end);runWorkspace(()=>store.setView(ROOT_SCOPE,{navWidth:Math.max(160,Math.min(500,width+ev.clientX-start))}));};el.addEventListener("pointermove",move);el.addEventListener("pointerup",end);el.addEventListener("pointercancel",end);};
-  const onKeys=(e:import("react").KeyboardEvent<HTMLDivElement>)=>{const target=e.target as HTMLElement;if(target.matches("input,select,textarea,[contenteditable=true]"))return;const focused=target.closest(".cw-resource"),id=focused?.getAttribute("data-resource-id");const idx=resources.findIndex(r=>r.id===id);if((e.metaKey||e.ctrlKey)&&id&&view.sort==="manual"&&mode!=="canvas"&&(e.key==="ArrowUp"||e.key==="ArrowDown")){
-    e.preventDefault();e.stopPropagation();const r=store.resources.get(id);if(r){runWorkspace(()=>moveStep(id,resourceGroup(r),e.key==="ArrowUp"?-1:1));const container=e.currentTarget;requestAnimationFrame(()=>[...container.querySelectorAll<HTMLElement>(".cw-resource-open")].find(el=>el.closest(".cw-resource")?.getAttribute("data-resource-id")===id)?.focus({preventScroll:true}));}
-  }else if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="a"){e.preventDefault();setSelecting(true);setSelection(new Set(resources.map(r=>r.id)));}else if(e.key==="F2"&&id){e.preventDefault();const r=store.resources.get(id);if(r)renameResource(r);}else if(["ArrowDown","ArrowUp","Home","End"].includes(e.key)){const buttons=[...e.currentTarget.querySelectorAll<HTMLElement>(".cw-resource-open,.cw-nav-row,.cw-collection-open")].filter(el=>el.getBoundingClientRect().height>0);const index=buttons.indexOf(target);const next=e.key==="Home"?0:e.key==="End"?buttons.length-1:Math.max(0,Math.min(buttons.length-1,index+(e.key==="ArrowDown"?1:-1)));if(buttons[next]){e.preventDefault();buttons[next]?.focus();}}else if(e.key==="ArrowLeft"&&!wide){e.preventDefault();navigate(scope,"nav");}else if(e.key==="ArrowRight"&&!wide&&pane==="nav"){e.preventDefault();navigate(scope,"list");}};
+  const onKeys=(e:import("react").KeyboardEvent<HTMLDivElement>)=>{
+    const target=e.target as HTMLElement;
+    if(e.nativeEvent.isComposing||e.keyCode===229||target.closest("input:not([type=checkbox]),select,textarea,[contenteditable=true]"))return;
+    const focused=target.closest(".cw-resource")??target.closest(".cw-tile-wrap")?.querySelector(".cw-resource"),id=focused?.getAttribute("data-resource-id")??target.closest("[data-recent-id]")?.getAttribute("data-recent-id")??undefined;
+    const folderId=target.closest("[data-collection-id]")?.getAttribute("data-collection-id"),folder=folderId?store.collections.get(folderId):undefined;
+    const stop=()=>{e.preventDefault();e.stopPropagation();};
+    if(e.key==="Delete"||e.key==="Backspace"&&(e.metaKey||e.ctrlKey)){
+      if(store.storageBlocked)return;
+      if(folder&&!folder.deleted){stop();deleteCollection(folder,e.shiftKey);return;}
+      const shortcut=target.closest("[data-shortcut-id]")?.getAttribute("data-shortcut-id");
+      if(shortcut&&!e.shiftKey){stop();runWorkspace(()=>store.toggleShortcut(shortcut));return;}
+      const ids=selection.size?[...selection]:id?[id]:[];
+      if(ids.length){stop();deleteResources(ids,!!c&&!e.shiftKey&&!!target.closest(".cw-list-pane"));}return;
+    }
+    if(e.key==="Escape"&&(selecting||editing)){stop();setSelecting(false);setSelection(new Set());setEditing(null);return;}
+    if(e.key==="F2"&&(id||folder)){stop();if(folder)renameCollection(folder);else{const r=store.resources.get(id!);if(r)renameResource(r);}return;}
+    if((e.metaKey||e.ctrlKey)&&id&&view.sort==="manual"&&mode!=="canvas"&&(e.key==="ArrowUp"||e.key==="ArrowDown")){
+      stop();const r=store.resources.get(id);if(r){runWorkspace(()=>moveStep(id,resourceGroup(r),e.key==="ArrowUp"?-1:1));const container=e.currentTarget;requestAnimationFrame(()=>[...container.querySelectorAll<HTMLElement>(".cw-resource-open")].find(el=>el.closest(".cw-resource")?.getAttribute("data-resource-id")===id)?.focus({preventScroll:true}));}
+    }else if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="a"&&target.closest(".cw-list-pane")){stop();setSelecting(true);setSelection(new Set(resources.map(r=>r.id)));}
+    else if(["ArrowDown","ArrowUp","Home","End"].includes(e.key)){const container=target.closest(".cw-nav-pane,.cw-list-pane")??e.currentTarget;const buttons=[...container.querySelectorAll<HTMLElement>(".cw-resource-open,.cw-nav-row,.cw-collection-open")].filter(el=>el.getBoundingClientRect().height>0);const index=buttons.indexOf(target);const next=e.key==="Home"?0:e.key==="End"?buttons.length-1:Math.max(0,Math.min(buttons.length-1,index+(e.key==="ArrowDown"?1:-1)));if(buttons[next]){stop();buttons[next]?.focus();}}
+    else if(e.key==="ArrowLeft"&&!wide){stop();navigate(scope,"nav");}else if(e.key==="ArrowRight"&&!wide&&pane==="nav"){stop();navigate(scope,"list");}
+  };
   const changeSort=(sort:SortMode)=>update({sort,...(sort==="manual"&&!view.order.length?{order:visibleResources(store.baseResources(scope),{...view,filter:"",kind:"all",showHidden:true,descending:false}).map(r=>r.id)}:{})});
   const toggleSelectionMode=()=>{setSelecting(!selecting);setSelection(new Set());};
   const buildViewMenu=(menu:Menu,el:HTMLElement)=>{
@@ -945,11 +1009,15 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
           </div>}
         </div>
         {navigationRow(UNREFERENCED_SCOPE,tr("Unreferenced attachments","未引用附件"),"paperclip")}
-        <div className="cw-nav-divider">{tr("Organization","组织")}</div>
+        <div className="cw-nav-divider cw-organization-root" onDragOver={e=>collectionDrop(e)} onDrop={e=>collectionDrop(e,undefined,true)} onDragLeave={clearCollectionDrop} title={tr("Drop a folder here to move it to the top level","将文件夹拖到这里移至顶层")}>{tr("Organization","组织")}</div>
         {tree.map(({folder,depth,children})=><div key={folder.id} className={"cw-collection-row"+(scope===COLLECTION_SCOPE+folder.id?" is-active":"")} style={{"--cw-depth":Math.min(depth,12),"--cw-custom-color":folder.color||activeCollections.find(c=>c.id===folder.parent)?.color,"--cw-custom-background":folder.backgroundColor} as CSSProperties}
-          data-collection-id={folder.id} data-depth={depth} {...dragAttrs(folder.id,folderGroup(folder),navEnabled)} onContextMenu={e=>{e.preventDefault();collectionMenu(folder,e.currentTarget);}} onDragOver={e=>{if(e.dataTransfer.types.includes(dragType)){e.preventDefault();e.dataTransfer.dropEffect="link";}}} onDrop={e=>{const id=e.dataTransfer.getData(dragType);if(id){e.preventDefault();runWorkspace(()=>store.addMembers(folder.id,[id]));}}}>
+          data-collection-id={folder.id} data-depth={depth} {...dragAttrs(folder.id,folderGroup(folder),navEnabled)} draggable={!mobile&&!store.storageBlocked&&!navReorder&&!editing}
+          onDragStart={e=>{if(mobile||store.storageBlocked||navReorder||editing){e.preventDefault();return;}collectionDrag.current=folder.id;e.dataTransfer.setData(collectionDragType,folder.id);e.dataTransfer.effectAllowed="move";}}
+          onDragEnd={()=>{collectionDrag.current=undefined;clearCollectionDrop();}}
+          onDragLeave={e=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))clearCollectionDrop();}}
+          onContextMenu={e=>{e.preventDefault();collectionMenu(folder,e.currentTarget);}} onDragOver={e=>{if(collectionDrop(e,folder))return;if(e.dataTransfer.types.includes(dragType)&&!store.storageBlocked){e.preventDefault();e.dataTransfer.dropEffect=e.dataTransfer.types.includes(memberDragType)&&!e.ctrlKey&&!e.metaKey&&!e.altKey?"move":"link";}}} onDrop={e=>{if(collectionDrop(e,folder,true))return;const id=e.dataTransfer.getData(dragType);if(id&&!store.storageBlocked&&store.fileFor(id)){e.preventDefault();const origin=e.dataTransfer.getData(memberDragType),copy=e.ctrlKey||e.metaKey||e.altKey;runWorkspace(()=>store.moveMember(id,folder.id,copy?undefined:origin));}}}>
           {children?<IconButton icon="chevron-right" extra="cw-tree-chevron" expanded={!closed.has(folder.id)} label={closed.has(folder.id)?tr("Expand folder","展开文件夹"):tr("Collapse folder","折叠文件夹")} onClick={()=>setClosed(old=>{const n=new Set(old);if(n.has(folder.id))n.delete(folder.id);else n.add(folder.id);return n;})}/>:<span className="cw-nav-spacer"/>}
-          {editing?.where==="collection"&&editing.id===folder.id&&(wide||pane==="nav")?<div className="cw-collection-open"><span className="cw-custom-icon"><EditorIcon name={collectionIcon(folder)}/></span><InlineField edit={editing} close={closeEdit} compact/></div>:<button className="cw-collection-open" onClick={()=>navigate(COLLECTION_SCOPE+folder.id,"list",true,true)}><span className="cw-custom-icon"><EditorIcon name={collectionIcon(folder)}/></span><span className="cw-nav-label">{folder.title}</span><span className="cw-nav-count">{folder.members.length||""}</span></button>}
+          {editing?.where==="collection"&&editing.id===folder.id&&(wide||pane==="nav")?<div className="cw-collection-open"><span className="cw-custom-icon"><EditorIcon name={collectionIcon(folder)}/></span><InlineField edit={editing} close={closeEdit} compact/></div>:<button className="cw-collection-open" onClick={()=>navigate(COLLECTION_SCOPE+folder.id,"list",true,true)}><span className="cw-custom-icon"><EditorIcon name={collectionIcon(folder)}/></span><span className="cw-nav-label">{folder.title}</span><span className="cw-nav-count">{collectionCounts.get(folder.id)||""}</span></button>}
           {navEnabled?handle(folder.id,folderGroup(folder),folder.title):null}
         </div>)}
         {sectionHeader("tags",tr("Tags","标签"),"tags")}

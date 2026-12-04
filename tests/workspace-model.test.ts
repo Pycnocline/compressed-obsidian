@@ -162,7 +162,7 @@ test("virtual row heights reserve all configured lines, metadata, thumbnail and 
     assert(resourceRowHeight("summary",view,m)>=2*m.title+5*m.preview+m.meta+20);
     assert(resourceRowHeight("cards",view,m)>=88+2*m.title+5*m.preview+m.meta+25);
     assert(resourceRowHeight("gallery",view,m)>=96+2*m.title+25);
-    assert(resourceRowHeight("list",view,m,true)>=resourceRowHeight("list",view,m));
+    assert.equal(resourceRowHeight("list",view,m,true),resourceRowHeight("list",view,m));
     assert(resourceRowHeight("timeline",view,m)>=2*m.title+m.meta+20);
   }
   const compact={...defaultView(),previewLines:2};

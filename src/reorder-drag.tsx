@@ -2,12 +2,12 @@ import { useEffect, useRef, type RefObject, type PointerEvent } from "react";
 import { EditorIcon } from "./editor-icons";
 import { tr } from "./settings";
 
-type Drop = (source:string,target:string,after:boolean,group:string)=>void;
+type Drop = (source:string,target:string,after:boolean,group:string,inside?:boolean)=>void;
 const rowSelector="[data-cw-reorder-id][data-cw-reorder-group]";
-type Gesture={pointer:number;handle:HTMLButtonElement;source:HTMLElement;group:string;id:string;target?:HTMLElement;after:boolean;x:number;y:number;frame:number;scroll:HTMLElement|null;horizontal:boolean};
+type Gesture={pointer:number;handle:HTMLButtonElement;source:HTMLElement;group:string;id:string;target?:HTMLElement;after:boolean;x:number;y:number;frame:number;scroll:HTMLElement|null;horizontal:boolean;inside?:boolean};
 export function useReorderDrag(root:RefObject<HTMLDivElement|null>,drop:Drop){
   const active=useRef<Gesture|null>(null),callback=useRef(drop);callback.current=drop;
-  const clearTarget=(g:Gesture)=>{g.target?.classList.remove("cw-drop-before","cw-drop-after","cw-drop-horizontal");g.target=undefined;};
+  const clearTarget=(g:Gesture)=>{g.target?.classList.remove("cw-drop-before","cw-drop-after","cw-drop-horizontal","cw-folder-drop-inside");g.target=undefined;};
   const cleanup=()=>{
     const g=active.current;if(!g)return;active.current=null;
     const win=g.handle.ownerDocument.defaultView;win?.cancelAnimationFrame(g.frame);
@@ -15,14 +15,20 @@ export function useReorderDrag(root:RefObject<HTMLDivElement|null>,drop:Drop){
     if(g.handle.hasPointerCapture(g.pointer))g.handle.releasePointerCapture(g.pointer);
   };
   const locate=(g:Gesture)=>{
-    const hit=g.handle.ownerDocument.elementFromPoint(g.x,g.y)?.closest<HTMLElement>(rowSelector);
-    const valid=!!hit&&root.current?.contains(hit)&&hit.dataset.cwReorderGroup===g.group&&hit.dataset.cwReorderId!==g.id;
+    const under=g.handle.ownerDocument.elementFromPoint(g.x,g.y);
+    const folder=g.group.startsWith("folder-siblings:");
+    const hit=under?.closest<HTMLElement>(folder?rowSelector+",.cw-organization-root":rowSelector);
+    const rootTarget=!!hit?.classList.contains("cw-organization-root");
+    const valid=!!hit&&root.current?.contains(hit)&&(folder?(rootTarget||!!hit.dataset.cwReorderGroup?.startsWith("folder-siblings:")):hit.dataset.cwReorderGroup===g.group)&&hit.dataset.cwReorderId!==g.id;
     if(!valid||!hit){clearTarget(g);return;}
-    const r=hit.getBoundingClientRect();
+    const r=hit.getBoundingClientRect(),fraction=(g.y-r.top)/Math.max(1,r.height);
+    const inside=folder&&(rootTarget||fraction>=.28&&fraction<=.72);
     const after=g.horizontal?g.x>(r.left+r.right)/2:g.y>(r.top+r.bottom)/2;
-    if(g.target===hit&&g.after===after&&hit.classList.contains(after?"cw-drop-after":"cw-drop-before"))return;
-    clearTarget(g);g.after=after;
-    g.target=hit;hit.classList.add(g.after?"cw-drop-after":"cw-drop-before");if(g.horizontal)hit.classList.add("cw-drop-horizontal");
+    const marker=inside?"cw-folder-drop-inside":after?"cw-drop-after":"cw-drop-before";
+    if(g.target===hit&&g.after===after&&g.inside===inside&&hit.classList.contains(marker))return;
+    clearTarget(g);g.after=after;g.inside=inside;
+    g.target=hit;hit.classList.add(marker);if(g.horizontal)hit.classList.add("cw-drop-horizontal");
+
   };
   const frame=(g:Gesture)=>{
     if(active.current!==g)return;
@@ -46,7 +52,7 @@ export function useReorderDrag(root:RefObject<HTMLDivElement|null>,drop:Drop){
   const move=(e:globalThis.PointerEvent)=>{const g=active.current;if(!g||g.pointer!==e.pointerId)return;e.preventDefault();e.stopImmediatePropagation();g.x=e.clientX;g.y=e.clientY;locate(g);};
   const end=(e:globalThis.PointerEvent)=>{
     const g=active.current;if(!g||g.pointer!==e.pointerId)return;e.preventDefault();e.stopImmediatePropagation();
-    g.x=e.clientX;g.y=e.clientY;locate(g);const target=g.target?.dataset.cwReorderId;cleanup();if(target)callback.current(g.id,target,g.after,g.group);
+    g.x=e.clientX;g.y=e.clientY;locate(g);const target=g.target?.classList.contains("cw-organization-root")?"":g.target?.dataset.cwReorderId;cleanup();if(target!==undefined)callback.current(g.id,target,g.after,g.group,g.inside);
   };
   useEffect(()=>{
     const win=root.current?.ownerDocument.defaultView;if(!win)return;
