@@ -91,6 +91,12 @@ jobs:
           done
           docker logs cw-office-ci
           exit 1
+      - name: Verify startup and deferred libraries
+        if: matrix.suite == 'test:host'
+        env:
+          CW_BENCH_VERIFY: '1'
+        run: npm run test:startup-host
+
       - name: Run selected Obsidian suite
         env:
           TEST_SUITE: ${{ matrix.suite }}

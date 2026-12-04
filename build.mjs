@@ -1,6 +1,7 @@
 import { copyFile, mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { build, context } from "esbuild";
+import {optionalLibraries} from "./build-optional.mjs";
 
 const options = {
   entryPoints: { main: "src/main.ts", styles: "src/editor.css" },
@@ -9,8 +10,9 @@ const options = {
   platform: "browser",
   format: "cjs",
   target: "es2020",
+  charset: "utf8",
   external: ["obsidian"],
-  plugins: [{
+  plugins: [optionalLibraries(),{
     name: "agent-runner-source",
     setup(builder) {
       builder.onResolve({filter:/\.mjs\?raw$/}, args => ({path:resolve(args.resolveDir,args.path.slice(0,-4)),namespace:"runner-source"}));

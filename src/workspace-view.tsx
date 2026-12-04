@@ -616,7 +616,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const resources=useMemo(()=>store.entries(scope),[store,scope,revision]);
   const title=c?.title||(scope===ROOT_SCOPE?tr("All resources","全部资源"):scope===RECENT_SCOPE?tr("Recent","最近打开"):scope===SHORTCUT_SCOPE?tr("Shortcuts","快捷入口"):scope===UNTAGGED_SCOPE?tr("Untagged","未标记"):scope===UNREFERENCED_SCOPE?tr("Unreferenced attachments","未引用附件"):scope===ARCHIVED_SCOPE?tr("Archived","已归档"):scope.startsWith(TAG_SCOPE)?"#"+scope.slice(TAG_SCOPE.length).replace(/^#/,""):scope.startsWith(PHYSICAL_SCOPE)?tr("Original folders","原始目录"):scope.startsWith(PROPERTY_SCOPE)?scope.slice(PROPERTY_SCOPE.length).replace("\u0000"," = "):scope);
   const activeCollections=useMemo(()=>store.listCollections().filter(c=>rootView.showHidden||!c.hidden),[store,revision]);
-  const collectionCounts=useMemo(()=>new Map(activeCollections.map(c=>[c.id,store.collectionCount(c.id)])),[store,revision,activeCollections]);
+
   const archiveCollections=useMemo(()=>store.listCollections(true).filter(c=>store.isArchived(c.id)),[store,revision]);
   const mode=view.mode;
   const columns=mode==="cards"||mode==="gallery"?Math.max(1,Math.floor(Math.max(listSize.width,180)/(mode==="gallery"?128:180))):1;
@@ -893,6 +893,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
     const walk=(parent:string,depth:number)=>{for(const folder of byParent.get(parent)||[]){if(visited.has(folder.id))continue;visited.add(folder.id);const children=!!byParent.get(folder.id)?.length;rows.push({folder,depth,children});if(!closed.has(folder.id)&&depth<100)walk(folder.id,depth+1);}};
     walk("",0);return rows;
   },[activeCollections,closed,rootView.navOrder]);
+  const collectionCounts=useMemo(()=>new Map(tree.map(({folder})=>[folder.id,store.collectionCount(folder.id)])),[store,revision,tree]);
   const toggleSection=(key:string)=>setSection(old=>{const next=new Set(old);if(next.has(key))next.delete(key);else next.add(key);return next;});
   const propertyKeys=useMemo(()=>section.has("properties")?orderedIds(store.propertyKeys().map(key=>PROPERTY_SCOPE+key),rootView.navOrder).map(id=>id.slice(PROPERTY_SCOPE.length)):[],[store,revision,section,rootView.navOrder]);
   const tags=useMemo(()=>section.has("tags")?treeOrder(store.tags(),tag=>TAG_SCOPE+tag,tag=>tagParent(tag)?TAG_SCOPE+tagParent(tag):"",rootView.navOrder):[],[store,revision,section,rootView.navOrder]);

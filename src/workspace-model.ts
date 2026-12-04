@@ -263,10 +263,15 @@ export function virtualCollectionPath(resource:Resource,collections:CollectionRe
   options.sort((a,b)=>a.extra.length-b.extra.length||a.path.length-b.path.length||a.path.map(c=>c.id).join("/").localeCompare(b.path.map(c=>c.id).join("/")));
   const best=options[0];return best?[...best.path.map(c=>c.title),...best.extra]:[];
 }
-export function visibleResources(resources:Resource[],view:ViewConfig):Resource[] {
+export function visibleResources(resources:Resource[],view:ViewConfig,sort=true):Resource[] {
+  const query={...defaultQuery(),text:view.filter,kind:view.kind};
+  const hasText=!!query.text.trim(),filterKind=query.kind!=="all",hasPattern=!!view.hiddenPattern.trim();
+  const result=resources.filter(r=>(view.showHidden||!r.hidden&&(!hasPattern||!hiddenMatch(r,view.hiddenPattern)))&&
+    (!filterKind||r.kind===query.kind)&&(!hasText||matchesRule(r,query)));
+  if(!sort||result.length<2)return result;
   const pinned=new Set(view.pinned),order=new Map(view.order.map((id,i)=>[id,i]));
   const direction=view.descending?-1:1;
-  return resources.filter(r=>(view.showHidden||!hiddenMatch(r,view.hiddenPattern))&&matchesRule(r,{...defaultQuery(),text:view.filter,kind:view.kind})).sort((a,b)=>{
+  return result.sort((a,b)=>{
     const p=Number(pinned.has(b.id))-Number(pinned.has(a.id));if(p)return p;
     let v=0;
     if(view.sort==="name")v=collator.compare(a.title||a.path,b.title||b.path);

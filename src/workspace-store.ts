@@ -64,6 +64,7 @@ export class WorkspaceStore extends Component {
   private refScan=0;
   private recentIds:string[]=[];
   private activeScope = ROOT_SCOPE;
+  private readonly defaultViewConfig=defaultView();
   enabled = true;
   openSearch?:(query:string,mode:SearchMode)=>void;
   layoutWidth=defaults.workspaceTwoColumnWidth;
@@ -84,8 +85,9 @@ export class WorkspaceStore extends Component {
 
   constructor(readonly app:App) {
     super();
-    // File names and types are available before metadata, summaries or hashes.
-    for(const file of app.vault.getFiles())this.indexFile(file);
+    // resourceFor can resolve an individual open file immediately. The full
+    // inventory is built once, after the persisted identities are loaded.
+    // Do not construct a provisional inventory just to replace it.
     stores.set(app,this);
     this.ready=this.initialize();
   }
@@ -94,7 +96,7 @@ export class WorkspaceStore extends Component {
   get referencesReady(){return this.refReady;}
   get storageBlocked(){return this.blocked;}
   get scope(){return this.activeScope;}
-  setScope(scope:string){this.activeScope=scope;this.changed();}
+  setScope(scope:string){if(this.activeScope===scope)return;this.activeScope=scope;this.changed();}
   notifyResourceOpen(){this.changed();}
   subscribe=(fn:()=>void)=>{this.listeners.add(fn);return()=>this.listeners.delete(fn);};
   getSnapshot=()=>this.generation;
@@ -110,8 +112,8 @@ export class WorkspaceStore extends Component {
   private async initialize(){
     try{
       const file=this.app.vault.getFileByPath(INDEX_PATH);
-      if(file)this.applyIndex(readIndex(await this.app.vault.read(file)));
-      else if(await this.app.vault.adapter.exists(INDEX_PATH))this.applyIndex(readIndex(await this.app.vault.adapter.read(INDEX_PATH)));
+      if(file)this.applyIndex(readIndex(await this.app.vault.read(file)),false);
+      else if(await this.app.vault.adapter.exists(INDEX_PATH))this.applyIndex(readIndex(await this.app.vault.adapter.read(INDEX_PATH)),false);
       this.indexReady=true;
       this.blocked=false;
     }catch(error){this.blocked=true;this.report(error);}
@@ -203,7 +205,7 @@ export class WorkspaceStore extends Component {
     for(const [id,r] of this.resources)if(!present.has(r.path))this.resources.set(id,{...r,available:false});
     for(const f of files)this.indexFile(f);
   }
-  private applyIndex(index:WorkspaceIndex){
+  private applyIndex(index:WorkspaceIndex,refreshFiles=true){
     const previous=new Map(this.records);
     const merged=mergeIndex(index,{version:1,resources:[...this.records.values()],collections:[...this.collections.values()],scopes:[...this.scopes.values()]});
     this.records.clear();this.collections.clear();this.scopes.clear();
@@ -216,7 +218,7 @@ export class WorkspaceStore extends Component {
       const old=this.paths.get(r.path);
       if(old&&old!==r.id){this.resources.delete(old);this.clearReferences(old);}
       this.paths.set(r.path,r.id);
-      if(old!==r.id||before?.updated!==r.updated){
+      if(refreshFiles&&(old!==r.id||before?.updated!==r.updated)){
         const file=this.app.vault.getFileByPath(r.path);
         if(file)this.indexFile(file);
         else if(this.resources.has(r.id))this.resources.set(r.id,{...this.resources.get(r.id)!,...r,available:false});
@@ -478,7 +480,7 @@ export class WorkspaceStore extends Component {
     if(rid){const r=this.resources.get(rid);if(r?.kind!=="note")throw Error("Homepage must be a note");this.addMembers(id,[rid]);}
     this.updateCollection(id,{home:rid});
   }
-  view(scope:string):ViewConfig{return this.collection(scope)?.view||this.scopes.get(scope)?.view||defaultView();}
+  view(scope:string):ViewConfig{return this.collection(scope)?.view||this.scopes.get(scope)?.view||this.defaultViewConfig;}
   setView(scope:string,patch:Partial<ViewConfig>){
     this.requireWritable();
     const previous=this.view(scope);
@@ -564,12 +566,12 @@ export class WorkspaceStore extends Component {
     }
     return all;
   }
-  entries(scope:string){
+  entries(scope:string,sort=true){
     const view=scope===ARCHIVED_SCOPE?{...this.view(scope),showHidden:true,hiddenPattern:""}:this.view(scope),base=this.baseResources(scope);
     const c=this.collection(scope);
     let candidates=base;
-    if(scope!==ARCHIVED_SCOPE&&["tree","list","summary"].includes(view.mode)&&view.kind==="all"&&!view.filter){
-      const visibleNotes=new Set(visibleResources(base,view).filter(r=>r.kind==="note").map(r=>r.id));
+    if(scope!==ARCHIVED_SCOPE&&["tree","list","summary"].includes(view.mode)&&view.kind==="all"&&!view.filter&&base.some(r=>r.kind!=="note")){
+      const visibleNotes=new Set(visibleResources(base.filter(r=>r.kind==="note"),view,false).map(r=>r.id));
       const nested=(r:Resource)=>[...this.parents.get(r.id)||[],...r.derivedFrom||[]].some(id=>visibleNotes.has(id));
       if(view.mode==="tree"||view.mode==="list"&&scope!==RECENT_SCOPE&&scope!==SHORTCUT_SCOPE)candidates=base.filter(r=>r.kind==="note"||!nested(r));
       else if(c&&view.mode==="summary"){
@@ -577,7 +579,7 @@ export class WorkspaceStore extends Component {
         candidates=base.filter(r=>r.kind==="note"||explicit.has(r.id)||!nested(r));
       }
     }
-    return visibleResources(candidates,view);
+    return visibleResources(candidates,view,sort);
   }
   recentResources():Resource[]{
     // Opening history is already bounded and ordered newest first. Use
@@ -588,7 +590,7 @@ export class WorkspaceStore extends Component {
     this.reindex();
     this.changed();void this.scanReferences();
   }
-  collectionCount(id:string):number{return this.entries(COLLECTION_SCOPE+id).length;}
+  collectionCount(id:string):number{return this.entries(COLLECTION_SCOPE+id,false).length;}
   tags():string[]{return unique(this.all.filter(r=>!r.archived).flatMap(r=>r.tags.flatMap(t=>{const parts=t.split("/");return parts.map((_,i)=>parts.slice(0,i+1).join("/"));}))).sort((a,b)=>a.localeCompare(b));}
   propertyValues(key:string):string[]{return unique(this.all.filter(r=>!r.archived).flatMap(r=>{const value=r.properties[key];return value===undefined||value===null?[]:(Array.isArray(value)?value:[value]).filter(x=>typeof x==="string"||typeof x==="number"||typeof x==="boolean").map(String);})).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));}
   async setResourceArchived(id:string,archived:boolean){
@@ -668,7 +670,11 @@ export class WorkspaceStore extends Component {
     this.setReferenceTargets(source,targets);
   }
   private async scanReferences(){
-    const serial=++this.refScan;const files=this.app.vault.getMarkdownFiles();
+    if(!this.indexReady&&!this.blocked)return;
+    const serial=++this.refScan;
+    await new Promise<void>(r=>setTimeout(r,0));
+    if(this.disposed||serial!==this.refScan)return;
+    const files=this.app.vault.getMarkdownFiles();
     for(let i=0;i<files.length;i+=200){
       if(this.disposed||serial!==this.refScan)return;
       for(const f of files.slice(i,i+200))this.indexReferences(f);

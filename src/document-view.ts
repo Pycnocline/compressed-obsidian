@@ -1,3 +1,4 @@
+import {loadOptionalDependency} from "./optional-dependencies";
 import { App, Component, FileView, Notice, Plugin, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import JSZip, { type JSZipObject } from "jszip";
 import { workspaceStore,rememberResourceOpen } from "./workspace-store";
@@ -361,7 +362,7 @@ class DocumentView extends FileView {
   }
   private async richText(bytes:ArrayBuffer,host:HTMLElement,generation:number){
     if(this.mode==="edit"){let value=rtfSource(bytes);host.createEl("p",{cls:"cdv-help",text:tr("Edit RTF source; existing control words preserve formatting.","编辑 RTF 源码，保留控制字可保留排版。")});this.textEditor(value,v=>value=v,host);this.editing=async()=>{if(!/^\{\\rtf[0-9]/.test(value))throw Error("Invalid RTF header");return encodeRtf(value);};return;}
-    const {RTFJS}=await import("rtf.js");
+    const {RTFJS}=await loadOptionalDependency("rtf.js");
     RTFJS.loggingEnabled(false);const nodes=await new RTFJS.Document(bytes,{onImport:(_url,callback)=>callback({error:new Error("External resources disabled")})}).render();
     const surface=document.createElement("div");surface.append(...nodes);
     const html=await safeMarkup(surface.innerHTML);if(generation===this.generation)this.frame(html,host);

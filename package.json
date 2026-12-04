@@ -1,12 +1,13 @@
 {
   "name": "compressed-obsidian",
-  "version": "0.16.15",
+  "version": "0.16.16",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "dev": "node build.mjs --watch",
     "test": "node --experimental-transform-types --disable-warning=ExperimentalWarning --test tests/*.test.ts",
+    "test:startup-host": "node tests/startup-host.mjs",
     "test:host": "node --experimental-transform-types --disable-warning=ExperimentalWarning tests/obsidian-smoke.mjs",
     "sync:server": "node sync-server/server.mjs",
     "agent:server": "node agent-server/server.mjs",
@@ -31,6 +32,7 @@
     "docx": "9.16.2",
     "docx-preview": "0.4.1",
     "dompurify": "3.5.0",
+    "fflate": "0.8.3",
     "fast-xml-parser": "5.12.1",
     "html2canvas": "1.4.1",
     "jspdf": "4.2.1",

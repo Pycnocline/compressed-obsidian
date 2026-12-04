@@ -1,3 +1,4 @@
+import {loadOptionalDependency} from "./optional-dependencies.ts";
 import { parseCustomOptions, type FormatSettings } from "./format-settings.ts";
 import { applySourceEdits, parseNote, visitNote, type SourceEdit } from "./note-ast.ts";
 import { formatMarkdownSpacing } from "./spacing.ts";
@@ -12,9 +13,9 @@ const nativeSyntax = [
   /==[^=\r\n]+==/g,
 ];
 const fencedParsers = () => Promise.all([
-  import("prettier/plugins/babel"), import("prettier/plugins/estree"), import("prettier/plugins/typescript"),
-  import("prettier/plugins/postcss"), import("prettier/plugins/html"), import("prettier/plugins/graphql"),
-  import("prettier/plugins/angular"), import("prettier/plugins/flow"), import("prettier/plugins/glimmer"),
+  loadOptionalDependency("prettier/plugins/babel"), loadOptionalDependency("prettier/plugins/estree"), loadOptionalDependency("prettier/plugins/typescript"),
+  loadOptionalDependency("prettier/plugins/postcss"), loadOptionalDependency("prettier/plugins/html"), loadOptionalDependency("prettier/plugins/graphql"),
+  loadOptionalDependency("prettier/plugins/angular"), loadOptionalDependency("prettier/plugins/flow"), loadOptionalDependency("prettier/plugins/glimmer"),
 ]);
 
 function protectSource(source: string, settings: FormatSettings, preserveCode: boolean) {
@@ -81,7 +82,7 @@ export async function formatNote(source: string, settings: FormatSettings): Prom
   };
   if (effective.checkIgnorePragma && /^\s*<!--(?:(?!-->)[\s\S])*?@(noprettier|noformat)\b/.test(source)) return source;
   const [{ format }, markdown, yaml, code] = await Promise.all([
-    import("prettier/standalone"), import("prettier/plugins/markdown"), import("prettier/plugins/yaml"),
+    loadOptionalDependency("prettier/standalone"), loadOptionalDependency("prettier/plugins/markdown"), loadOptionalDependency("prettier/plugins/yaml"),
     effective.embeddedLanguageFormatting === "auto" ? fencedParsers() : Promise.resolve([]),
   ]);
   const normalized = source.replace(/\r\n?/g, "\n");

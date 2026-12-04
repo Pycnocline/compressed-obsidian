@@ -72,6 +72,8 @@ export class NoteEditor {
   private snapshot: Snapshot | undefined;
   private syncedDoc: Text | undefined;
   private failedDoc: Text | undefined;
+  private checkedDoc?:Text;
+  private checkedReason?:NativeReason;
   private writing = false;
   private queued = false;
   private destroyed = false;
@@ -354,7 +356,8 @@ export class NoteEditor {
     // without changing its contents. Do not tear down a focused editor
     // or its CRDT session just because the backing object was recreated.
     if(this.snapshot?.path===path&&this.syncedDoc&&this.syncedDoc!==doc&&this.syncedDoc.eq(doc))this.syncedDoc=doc;
-    const reason = nativeReason(markdown);
+    if(this.checkedDoc!==doc){this.checkedDoc=doc;this.checkedReason=nativeReason(markdown);}
+    const reason=this.checkedReason;
     if (reason || this.failedDoc === doc) {
       this.deactivate();
       this.cm.dom.classList.add("cw-native-ready");
@@ -766,6 +769,7 @@ export class NoteEditor {
 
   destroy(): void {
     this.destroyed = true;
+    this.checkedDoc=undefined;
     this.disposeMobileTap();
     clearTimeout(this.tapTimer);
     this.chromeObserver.disconnect();

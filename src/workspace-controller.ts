@@ -48,7 +48,7 @@ export class WorkspaceController extends Component {
     this.unsubscribe=this.store.subscribe(this.schedule);
     const root=document.body;
     this.observer=new MutationObserver(changes=>{
-      if(!this.enabled||this.disposed)return;
+      if(!this.enabled||this.disposed||!this.store.initialized&&!this.store.storageBlocked)return;
       const selector=".inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text,.metadata-container,.workspace-leaf-content,.view-header,.compressed-title-slot";
       if(changes.some(change=>{
         const target=change.target instanceof HTMLElement?change.target:change.target.parentElement;
