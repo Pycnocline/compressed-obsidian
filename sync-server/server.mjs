@@ -1,7 +1,7 @@
 import http from "node:http";
 import {attachRealtime} from "./realtime.mjs";
 import {createAdministration} from "./admin.mjs";
-import {createHash,randomUUID} from "node:crypto";
+import {createHash,randomUUID,randomBytes} from "node:crypto";
 import {createReadStream} from "node:fs";
 import {mkdir,open,readFile,readdir,rename,stat,unlink} from "node:fs/promises";
 import {resolve,join} from "node:path";
@@ -65,8 +65,38 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
     if(!m){req.resume();end(404);return;}
     const [,namespace,metaPrefix,name]=m,meta=!!metaPrefix,dir=meta?join(root,namespace,".peer-meta"):join(root,namespace),path=join(dir,name),method=req.method;
     const checkDelete=meta&&/^delete-check-[bh]-[a-f0-9]{64}$/.test(name);
-    if(!safe.test(name)&&!(name==="gc"&&!meta)&&!(meta&&(name==="inventory"||name==="gc-check"||checkDelete))){req.resume();end(404);return;}
+    const keyRequest=!meta&&name==="repository-key";
+    if(!keyRequest&&!safe.test(name)&&!(name==="gc"&&!meta)&&!(meta&&(name==="inventory"||name==="gc-check"||checkDelete))){req.resume();end(404);return;}
     if(!management.active(namespace)||!account.vaults.has("*")&&!account.vaults.has(namespace)){req.resume();end(403);return;}
+    // The self-hosted server is the trusted repository authority. Every
+    // authorized account gets the same random, persistent repository key.
+    // The key is never an ordinary object or included in a GC inventory.
+    if(keyRequest){
+      req.resume();
+      if(method!=="POST"){end(405);return;}
+      if(req.headers["x-cw-key"]!=="1"||req.headers.origin){end(403);return;}
+      try{
+        await serialized(dir,async()=>{
+          const keyPath=join(dir,".repository-key");
+          let key=await readFile(keyPath,"utf8").catch(e=>{if(!missing(e))throw e;return "";});
+          if(!key){
+            const existing=await readdir(dir).catch(e=>{if(!missing(e))throw e;return [];});
+            // Do not reinterpret old ciphertext or silently replace a key.
+            if(existing.some(n=>n==="head.json"||collectible.test(n)||n===".realtime"||n===".peer-meta")){end(409);return;}
+            if(req.headers["x-cw-create"]!=="1"){end(404);return;}
+            await mkdir(dir,{recursive:true,mode:0o700});
+            key=randomBytes(32).toString("hex");
+            const tmp=join(dir,".key-"+randomUUID());let h;
+            try{h=await open(tmp,"wx",0o600);await h.writeFile(key);await h.sync();await h.close();h=undefined;await rename(tmp,keyPath);}
+            finally{await h?.close().catch(()=>{});await unlink(tmp).catch(()=>{});}
+          }
+          if(!/^[a-f0-9]{64}$/.test(key))throw Error("Invalid repository key");
+          const body=Buffer.from(JSON.stringify({version:1,key}));
+          res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});res.end(body);
+        });
+      }catch{if(!res.headersSent)end(500);else res.destroy();}
+      return;
+    }
     const json=(value)=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store"});res.end(body);};
     // Metadata-only coordinator: a durable CAS head plus opaque object
     // markers. File ciphertext is never uploaded to this endpoint.
