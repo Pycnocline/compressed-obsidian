@@ -105,13 +105,13 @@ class SearchView extends ItemView{
 
 type SearchHost={commands?:{commands?:Record<string,{callback?:()=>unknown}>};internalPlugins?:{plugins?:Record<string,{instance?:{openGlobalSearch?:(query?:string)=>unknown;getGlobalSearchQuery?:()=>string}}>}};
 export class WorkspaceSearch extends Component{
-  private enabled:boolean;private disposed=false;private pending?:Promise<WorkspaceLeaf|undefined>;private undo:(()=>void)[]=[];private old=new Map<WorkspaceLeaf,ViewState>();private owned=new Set<WorkspaceLeaf>();
+  private enabled:boolean;private disposed=false;private autoPending=true;private pending?:Promise<WorkspaceLeaf|undefined>;private undo:(()=>void)[]=[];private old=new Map<WorkspaceLeaf,ViewState>();private owned=new Set<WorkspaceLeaf>();
   constructor(private plugin:Plugin,private store:WorkspaceStore,enabled:boolean){
     super();this.enabled=enabled;plugin.registerView(SEARCH_VIEW,leaf=>new SearchView(leaf,store));
     plugin.addCommand({id:"search-resources",name:tr("Search all resources","搜索全部资源"),checkCallback:checking=>{if(!this.enabled)return false;if(!checking)void this.open();return true;}});
   }
   onload(){this.registerEvent(this.plugin.app.workspace.on("layout-change",()=>this.schedule()));this.plugin.app.workspace.onLayoutReady(()=>this.schedule());}
-  setEnabled(enabled:boolean){if(this.enabled===enabled)return;this.enabled=enabled;if(enabled)this.schedule();else void this.restore();}
+  setEnabled(enabled:boolean){if(this.enabled===enabled)return;this.enabled=enabled;if(enabled){this.autoPending=true;this.schedule();}else{this.autoPending=false;void this.restore();}}
   private hook(){
     if(this.undo.length)return;
     const app=this.plugin.app as App&SearchHost,command=app.commands?.commands?.["global-search:open"],native=app.internalPlugins?.plugins?.["global-search"]?.instance;
@@ -119,7 +119,17 @@ export class WorkspaceSearch extends Component{
     if(native?.openGlobalSearch){const original=native.openGlobalSearch,replace=(query?:string)=>this.open(query);native.openGlobalSearch=replace;this.undo.push(()=>{if(native.openGlobalSearch===replace)native.openGlobalSearch=original;});}
     if(native?.getGlobalSearchQuery){const original=native.getGlobalSearchQuery,replace=()=>{const v=app.workspace.getLeavesOfType(SEARCH_VIEW)[0]?.view;return v instanceof SearchView?v.getQuery():original.call(native);};native.getGlobalSearchQuery=replace;this.undo.push(()=>{if(native.getGlobalSearchQuery===replace)native.getGlobalSearchQuery=original;});}
   }
-  private schedule(){if(this.disposed||!this.enabled||!this.plugin.app.workspace.layoutReady)return;this.hook();if(this.plugin.app.workspace.getLeavesOfType("search").length)void this.ensure(false).catch(console.warn);}
+  private schedule(){
+    if(this.disposed||!this.enabled||!this.plugin.app.workspace.layoutReady)return;
+    this.hook();
+    // Hot reload unregisters our custom leaf before native restore can
+    // finish. Recreate a single search tab at startup when core search is
+    // enabled, without revealing it or repeatedly reopening closed tabs.
+    const app=this.plugin.app as App&SearchHost;
+    const create=this.autoPending&&!!app.internalPlugins?.plugins?.["global-search"]?.instance;
+    if(this.autoPending)this.autoPending=false;
+    if(create||app.workspace.getLeavesOfType("search").length)void this.ensure(create).catch(console.warn);
+  }
   private ensure(create:boolean){
     if(this.pending)return this.pending;
     const app=this.plugin.app,run=async()=>{
@@ -146,7 +156,7 @@ export class WorkspaceSearch extends Component{
       if(this.owned.delete(leaf)){leaf.detach();continue;}
       await leaf.setViewState(this.old.get(leaf)??{type:"search",state:{query:""},active:false}).catch(()=>{});
     }
-    this.old.clear();
+    this.old.clear();if(this.enabled&&!this.disposed){this.autoPending=true;this.schedule();}
   }
   onunload(){this.disposed=true;this.enabled=false;void this.restore();}
 }
