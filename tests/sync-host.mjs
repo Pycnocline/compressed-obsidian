@@ -200,6 +200,37 @@ try{
     assert(await click("Confirm","[...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))"));
     await wait(async()=> (await disk(b,next))==="remote conflicting replacement\n"&&await b.ev("!"+controller+".busy&&"+controller+".report.conflicts.length===0"),"keep remote action completes",30000);
     assert(await b.ev(expression("return (await "+controller+".list()).some(s=>s.reason==='before-sync')")),"safety backup retained");
+    // Resolve structural conflicts through the same user-visible controls.
+    await modify(b,next,"local edit during rename\n");
+    const moved="Issue-renamed-again.md";
+    await a.ev(expression("await app.fileManager.renameFile(app.vault.getFileByPath("+JSON.stringify(next)+"),"+JSON.stringify(moved)+")"));
+    await modify(a,moved,"remote renamed body\n");
+    assertClean(await sync(a));
+    let grouped=await sync(b);
+    assert(grouped.conflicts.some(c=>c.group&&c.path==="vault/"+next)&&grouped.conflicts.some(c=>c.group&&c.path==="vault/"+moved),JSON.stringify(grouped));
+    await wait(()=>b.ev(page+".textContent.includes('Related path conflict')"),"group displayed");
+    assert(await click("Keep remote group"));
+    await wait(()=>b.ev("!![...document.querySelectorAll('.modal-container .modal button')].find(e=>e.textContent==='Confirm')"),"group confirmation");
+    assert(await click("Confirm","[...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))"));
+    await wait(()=>b.ev("!"+controller+".busy&&!!app.vault.getFileByPath("+JSON.stringify(moved)+")&&!app.vault.getFileByPath("+JSON.stringify(next)+")"),"native group move",30000);
+    assert.equal(await disk(b,moved),"remote renamed body\n");
+    assertClean(await sync(b));assertClean(await sync(a));
+    assert(await b.ev(expression("const rows=await "+controller+".list();return rows.some(s=>s.reason==='conflict-local')&&rows.some(s=>s.reason==='conflict-remote')")),"both conflict snapshots retained");
+    const collision="Issue-folder-collision";
+    await a.ev(expression("await app.vault.create("+JSON.stringify(collision)+",'remote flat file')"));
+    await b.ev(expression("await app.vault.createFolder("+JSON.stringify(collision)+");await app.vault.create("+JSON.stringify(collision+"/child.txt")+",'local child')"));
+    assertClean(await sync(a));
+    grouped=await sync(b);
+    assert(grouped.conflicts.some(c=>c.group&&c.path==="vault/"+collision)&&grouped.conflicts.some(c=>c.group&&c.path==="vault/"+collision+"/child.txt"),JSON.stringify(grouped));
+    await wait(()=>b.ev(page+".textContent.includes('Related path conflict')"),"folder conflict displayed");
+    assert(await click("Keep remote group"));
+    await wait(()=>b.ev("!![...document.querySelectorAll('.modal-container .modal button')].find(e=>e.textContent==='Confirm')"),"folder confirmation");
+    assert(await click("Confirm","[...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))"));
+    await wait(()=>b.ev("!"+controller+".busy"),"folder resolution job",30000);
+    const folderReport=await b.ev(controller+".report");assert.deepEqual(folderReport.errors,[],JSON.stringify(folderReport));assert.deepEqual(folderReport.deferred,[],JSON.stringify(folderReport));
+    assert.equal(await disk(b,collision),"remote flat file");
+    assertClean(await sync(b));assertClean(await sync(a));
+    console.log("PASS grouped rename and file/folder collision resolved through mobile issue controls");
     // Restore a missing protected file from remote without publishing a deletion.
     await create(a,fresh,"recover missing file\n");assertClean(await sync(a));assertClean(await sync(b));
     await b.ev(expression("const c="+controller+";await c.engine.protectNote("+JSON.stringify("vault/"+fresh)+");c.paused.set("+JSON.stringify(fresh)+","+JSON.stringify(fresh)+");await c.persistPaused();await app.vault.trash(app.vault.getFileByPath("+JSON.stringify(fresh)+"),false)"));
@@ -1274,8 +1305,10 @@ try{
         assert(await h.ev("document.querySelector('.workspace-leaf.mod-active .compressed-title-slot .inline-title').textContent==='航空训练记录'"));
         if(mobile){
           await h.ev("app.workspace.rightSplit.expand()");
-          await wait(()=>h.ev("document.querySelector('.workspace-drawer-header-name-text')?.textContent==='航空训练记录'"),"logical right drawer title");
-          await h.ev("app.workspace.rightSplit.collapse()");
+          await wait(()=>h.ev("document.querySelector('.workspace-drawer.mod-right .workspace-drawer-header-name-text')?.textContent==='航空训练记录'"),"logical right drawer title");
+          await h.ev("app.workspace.rightSplit.collapse();app.workspace.leftSplit.expand()");
+          await wait(()=>h.ev("document.querySelector('.workspace-drawer.mod-left .workspace-drawer-header-name-text')?.textContent===app.vault.getName()"),"left drawer retains vault name");
+          await h.ev("app.workspace.leftSplit.collapse()");
           await h.ev(expression("await app.plugins.disablePluginAndSave('compressed-obsidian')"));
           const frames=await h.ev(expression(`const read=app.vault.read,adapterRead=app.vault.adapter.read;const delay=()=>new Promise(r=>setTimeout(r,650));
             app.vault.read=async function(f){if(f.path==='Compressed Workspace/index.json')await delay();return read.call(this,f)};
@@ -1290,17 +1323,38 @@ try{
         const setMode=mode=>h.ev(expression("const l=app.workspace.getLeaf(false),s=l.getViewState();await l.setViewState({...s,state:{...s.state,mode:"+JSON.stringify(mode)+",source:false}});"));
         const toolbar=position=>h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:"+JSON.stringify(position)+"});"));
         const width=()=>h.ev("document.querySelector('.compressed-collab-indicator-phone:not([hidden])')?.getBoundingClientRect().width||0");
+        const statusGeometry=()=>h.ev("(()=>{const e=document.querySelector('.compressed-collab-indicator-phone:not([hidden])');if(!e)return null;const h=e.parentElement,l=h.querySelector('.view-header-left'),r=h.querySelector('.view-actions'),t=h.querySelector('.compressed-toolbar-slot:not([hidden])'),v=[...e.children].find(x=>getComputedStyle(x).display!=='none');const a=e.getBoundingClientRect(),b=l.getBoundingClientRect(),c=r.getBoundingClientRect();return {w:a.width,available:c.left-b.right,gap:parseFloat(getComputedStyle(h).columnGap)||0,full:!!v&&v.scrollWidth<=v.clientWidth+1,inside:a.left>=b.right-1&&a.right<=c.left+1,toolbar:!!t}})()");
+        const checkStatus=async()=>{const g=await statusGeometry();assert(g?.inside&&g.full,JSON.stringify(g));if(!g.toolbar)assert(g.w>=g.available-2*g.gap-2,JSON.stringify(g));return g;};
         for(const position of mobile?["keyboard","header"]:["header"]){
           await toolbar(position);
           await wait(()=>h.ev("!!"+tagButton+"&&!!"+tagButton+".closest('.compressed-toolbar')"),"tag belongs to editor toolbar");
           if(mobile)await wait(async()=>await width()>30,"collaboration indicator in source mode");
-          const before=mobile?await width():0;
+          const before=mobile?await checkStatus():null;
           await setMode("preview");
           await wait(()=>h.ev("!!document.querySelector('.workspace-leaf.mod-active .markdown-reading-view')&&![...document.querySelectorAll('.cw-note-tags-button')].some(b=>b.getBoundingClientRect().width>0&&b.getBoundingClientRect().height>0)"),"no tag button in reading mode");
-          if(mobile){await wait(async()=>await width()>30,"collaboration indicator in reading mode");await sleep(150);assert(Math.abs(await width()-before)<=2,"reading mode changed collaboration width: "+before+" -> "+await width());}
+          if(mobile){await wait(async()=>await width()>30,"collaboration indicator in reading mode");await sleep(150);const after=await checkStatus();if(!before.toolbar)assert(Math.abs(after.w-before.w)<=2,"reading mode changed collaboration width: "+JSON.stringify({before,after}));}
           await setMode("source");
           await wait(()=>h.ev("!!"+rich+"&&!!"+tagButton+"&&!!"+tagButton+".closest('.compressed-toolbar')"),"editor toolbar returns");
-          if(mobile){await wait(async()=>await width()>30,"collaboration indicator restored");await sleep(150);assert(Math.abs(await width()-before)<=2,"source mode changed collaboration width");}
+          if(mobile){await wait(async()=>await width()>30,"collaboration indicator restored");await sleep(150);const after=await checkStatus();assert(Math.abs(after.w-before.w)<=2,"source mode changed collaboration width: "+JSON.stringify({before,after}));}
+        }
+        if(mobile){
+          // Exercise the exact long connection-failure label from the mobile report.
+          const label="协作连接失败，点击查看详细信息";
+          await toolbar("keyboard");
+          await h.ev(expression("const c="+controller+";window.__statusOriginal=c.collaborationStatus;c.collaborationStatus=()=>({state:'error',label:"+JSON.stringify(label)+",detail:'fixture'});"+appPlugin+".collaborationIndicator.refresh()"));
+          try{
+            for(const pixels of [402,360,320]){
+              await h.send("Emulation.setDeviceMetricsOverride",{width:pixels,height:874,screenWidth:pixels,screenHeight:874,deviceScaleFactor:1,mobile:true});
+              await sleep(150);await checkStatus();
+              await setMode("preview");await sleep(150);await checkStatus();
+              assert(await h.ev("document.querySelector('.compressed-collab-indicator-phone').getAttribute('aria-label').includes("+JSON.stringify(label)+")"),"full failure diagnostic retained");
+              await setMode("source");await wait(()=>h.ev("!!"+rich),"editor returns after failure label check");await sleep(120);
+            }
+          }finally{
+            await h.send("Emulation.setDeviceMetricsOverride",{width:402,height:874,screenWidth:402,screenHeight:874,deviceScaleFactor:1,mobile:true});
+            await h.ev(expression("const c="+controller+";c.collaborationStatus=window.__statusOriginal;delete window.__statusOriginal;"+appPlugin+".collaborationIndicator.refresh()"));
+            await toolbar("header");
+          }
         }
         console.log("PASS editor-only tags and stable collaboration width",mobile?"phone":"desktop");
         await h.send("Page.bringToFront");await h.ev("window.focus();"+tagButton+".focus()");await sleep(150);

@@ -580,7 +580,7 @@ body .cw-workspace :is(.cw-resource,.cw-collection-row) > button:is(.cw-resource
 /* Guard restored mobile chrome before its first logical-title binding. A
  * source-view fallback explicitly reveals native properties; the internal
  * storage ID is never shown as a user-facing property. */
-body.is-mobile:not(.cw-workspace-disabled) .workspace-leaf-content[data-type="markdown"] :is(.inline-title,.view-header-title):not(.cw-title-ready),body.is-mobile:not(.cw-workspace-disabled) .workspace-drawer-header-name-text:not(.cw-title-ready){visibility:hidden!important;}
+body.is-mobile:not(.cw-workspace-disabled) .workspace-leaf-content[data-type="markdown"] :is(.inline-title,.view-header-title):not(.cw-title-ready),body.is-mobile:not(.cw-workspace-disabled) .workspace-drawer.mod-right .workspace-drawer-header-name-text:not(.cw-title-ready){visibility:hidden!important;}
 body.is-mobile:not(.cw-workspace-disabled) .workspace-tab-header[data-type="markdown"] .workspace-tab-header-inner-title:not(.cw-title-ready){visibility:hidden!important;}
 body.is-mobile:not(.cw-editor-disabled) .markdown-source-view.is-live-preview .cm-editor:not(.cw-native-ready) .metadata-container{visibility:hidden!important;}
 body:not(.cw-workspace-disabled) .metadata-property[data-property-key="compressed-id"]{display:none!important;}

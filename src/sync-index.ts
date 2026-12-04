@@ -83,6 +83,34 @@ function mergeRecords<T extends {id:string}>(base:T[],local:T[],remote:T[],name:
 function normalize(index:WorkspaceIndex):WorkspaceIndex{
   return {...index,collections:index.collections.map(c=>({...c,membership:membership(c)}))};
 }
+/** Validate structural metadata before accepting a conflict choice. */
+export function validateWorkspaceIndex(raw:string):WorkspaceIndex{
+  const index=readIndex(raw);
+  asMap(index.resources);asMap(index.collections);asMap(index.scopes);
+  const paths=new Set<string>();
+  for(const r of index.resources.filter(r=>!r.deleted)){
+    const path=r.path.normalize("NFC").toLowerCase();
+    if(paths.has(path))throw new IndexConflict("Duplicate live resource path "+r.path);
+    paths.add(path);
+  }
+  for(const c of index.collections.filter(c=>!c.deleted))if(wouldCycle(c.id,c.parent,index.collections))throw new IndexConflict("Organization cycle "+c.id);
+  return index;
+}
+/** Change only paths of existing live records whose stable identity has
+ * just been explicitly resolved. Preserve all independent metadata fields. */
+export function retargetWorkspaceIndex(raw:string,paths:ReadonlyMap<string,string>):string{
+  validateWorkspaceIndex(raw);
+  const value=JSON.parse(raw) as WorkspaceIndex;
+  let changed=false;
+  for(const record of value.resources){
+    const path=paths.get(record.id);
+    if(!record.deleted&&path!==undefined&&path!==record.path){record.path=path;changed=true;}
+  }
+  if(!changed)return raw;
+  const result=JSON.stringify(value,null,2)+"\n";
+  validateWorkspaceIndex(result);
+  return result;
+}
 export function mergeWorkspaceIndex(baseRaw:string|undefined,localRaw:string,remoteRaw:string):{text?:string;conflict?:string}{
   try{
     const base=normalize(baseRaw===undefined?emptyIndex():readIndex(baseRaw)),local=normalize(readIndex(localRaw)),remote=normalize(readIndex(remoteRaw));

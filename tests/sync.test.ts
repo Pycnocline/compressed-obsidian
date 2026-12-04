@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import {mkdtemp,mkdir,stat,readFile,writeFile,readdir,rename,rm,access,unlink} from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
-import {SyncEngine,type Source,type Scope,type Mutation} from "../src/sync-engine.ts";
+import {SyncEngine,type Source,type Scope,type Mutation,type Resolution} from "../src/sync-engine.ts";
 import {SnapshotRepository,type LocalStorageAdapter} from "../src/sync-storage.ts";
 import {WebDavRepository,RemoteChanged,type Transport} from "../src/sync-remote.ts";
-import {validateEntries,planMoves,reconcile,readSyncConfig,availableSyncSchedules,backendCapabilities,limitBytes,zipInputLimit,sha256,textBytes,decodeText,INDEX_KEY,type Entry} from "../src/sync-model.ts";
+import {validateEntries,planMoves,reconcile,groupStructuralConflicts,readSyncConfig,availableSyncSchedules,backendCapabilities,limitBytes,zipInputLimit,sha256,textBytes,decodeText,INDEX_KEY,type Entry,type Change} from "../src/sync-model.ts";
 import {mergeNoteText} from "../src/sync-text.ts";
 import {findPluginRepo,pluginKey,profileIds,readPluginProfile,releaseManifest} from "../src/sync-plugin-model.ts";
 import {mergeWorkspaceIndex} from "../src/sync-index.ts";
@@ -37,9 +37,10 @@ class MemorySource implements Source{
   }
   text(path:string){const item=this.files.get(path);return item?decodeText(item.bytes):undefined;}
   async flush(){}
-  async list(scope:Scope){this.scans++;return [...this.files].filter(([path])=>path.startsWith("vault/")||scope.config&&path.startsWith("config/")).map(([path,s])=>({path,mtime:s.mtime,size:s.size,id:s.id}));}
+  async list(scope:Scope){this.scans++;return [...this.files].filter(([path])=>path.startsWith("vault/")||scope.config&&path.startsWith("config/")||!!pluginKey(path)&&!!scope.profiles?.includes(pluginKey(path)!.id)&&(pluginKey(path)!.kind==="metadata"||!!scope.profileData)).map(([path,s])=>({path,mtime:s.mtime,size:s.size,id:s.id}));}
   async listChanges(scope:Scope,paths:readonly string[]){this.deltaScans++;return paths.flatMap(path=>{const s=this.files.get(path);return s?[{path,mtime:s.mtime,size:s.size,id:s.id}]:[];});}
   async read(path:string){this.reads++;const f=this.files.get(path);if(!f)throw Error("missing");return {...f,bytes:f.bytes.slice(0)};}
+  canApplyGroup(paths:readonly string[]){return !paths.some(path=>this.open.has(path));}
   async move(old:Entry,target:Entry,data:ArrayBuffer){
     if(this.open.has(old.path)||this.files.has(target.path)||!this.files.has(old.path)||await sha256(this.files.get(old.path)!.bytes)!==old.hash)return false;
     this.files.delete(old.path);this.files.set(target.path,{bytes:data.slice(0),mtime:++this.clock,size:data.byteLength,id:target.id});return true;
@@ -301,7 +302,7 @@ test("coupled renames never create a second version and block divergent moves",a
   changes=reconcile([{...old,hash:next.hash}],[next],[old]);assert.equal(planMoves(changes).length,0);
   assert(changes.every(c=>c.action==="conflict"&&c.related));
   changes=reconcile([{...next,path:"vault/other.md"}],[next],[old]);assert.equal(planMoves(changes).length,0);
-  assert.equal(changes.filter(c=>c.related).length,2);
+  assert.equal(changes.filter(c=>c.related).length,3);
   const other={...old,path:"vault/identical.md",id:"different-id"};
   changes=reconcile([old],[other],[old]);assert.equal(planMoves(changes).length,0,"identical content with different resource ID is not a rename");
 });
@@ -620,4 +621,179 @@ test("backend capabilities constrain saved schedules and collaboration",()=>{
     assert.equal(readSyncConfig({...config,collaborationMode:"server"}).collaborationMode,"server");
   }
   assert.equal(readSyncConfig({autoSync:true,liveSync:true}).autoSync,false);
+});
+
+async function conflictFixture(t:import("node:test").TestContext){
+  const dir=await mkdtemp(join(tmpdir(),"compressed-conflict-matrix-"));
+  const server=createSyncServer({root:join(dir,"remote"),username:"sync",password:"test-secret"});
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));await rm(dir,{recursive:true,force:true});});
+  let n=0;return ()=>{
+    const name="case-"+(++n),url="http://127.0.0.1:"+(server.address() as {port:number}).port+"/vault/"+name+"/";
+    const creds={password:"test-secret",passphrase:"test encryption phrase 12345"};
+    const a=new MemorySource(),b=new MemorySource(),sa=new SnapshotRepository(new FileAdapter(dir),name+"/a"),sb=new SnapshotRepository(new FileAdapter(dir),name+"/b");
+    return {a,b,sa,sb,A:new SyncEngine(a,sa),B:new SyncEngine(b,sb),ra:new WebDavRepository(url,true,"sync",creds,transport),rb:new WebDavRepository(url,true,"sync",creds,transport)};
+  };
+}
+const choice=(c:Change,keep:Resolution["keep"],group?:Change[]):Resolution=>({path:c.path,local:c.local,remote:c.remote,keep,...(group?{group:group.map(({path,local,remote})=>({path,local,remote}))}:{})});
+const unchanged=async(repo:WebDavRepository,before:Entry[])=>assert.deepEqual((await repo.head()).entries,before);
+const moveMemory=(s:MemorySource,e:SyncEngine,from:string,to:string,body?:string)=>{
+  s.files.set(to,s.files.get(from)!);s.files.delete(from);e.rename(from,to);if(body!==undefined)s.set(to,body);
+};
+const assertConflictBackups=async(repo:SnapshotRepository,local:string|undefined,remote:string|undefined,path:string)=>{
+  const backups=await repo.list();
+  for(const [side,expected] of [["local",local],["remote",remote]] as const){
+    if(expected===undefined)continue;
+    const snapshot=backups.find(x=>x.reason==="conflict-"+side&&x.entries.some(e=>e.path===path));
+    assert(snapshot,"missing conflict "+side+" backup");await repo.verify(snapshot);
+    assert.equal(decodeText(await repo.get(snapshot.entries.find(e=>e.path===path)!)),expected);
+  }
+};
+
+test("conflict matrix: divergent create, text, binary, delete/edit, and config choices retain both versions",async t=>{
+  const create=await conflictFixture(t);
+  const cases=[
+    {name:"new file same path",path:"vault/New.md",base:undefined,local:"Local new",remote:"Remote new"},
+    {name:"overlapping text",path:"vault/Note.md",base:"Base",local:"Local",remote:"Remote"},
+    {name:"binary",path:"vault/Attachment.bin",base:"Base",local:"Local bytes",remote:"Remote bytes"},
+    {name:"local delete / remote edit",path:"vault/Note.md",base:"Base",local:undefined,remote:"Remote edit"},
+    {name:"remote delete / local edit",path:"vault/Note.md",base:"Base",local:"Local edit",remote:undefined},
+    {name:"configuration",path:"config/app.json",base:'{"theme":0}',local:'{"theme":1}',remote:'{"theme":2}'},
+  ];
+  for(const x of cases)for(const keep of ["local","remote"] as const)await t.test(x.name+" / "+keep,async()=>{
+    const {a,b,A,B,ra,rb,sb}=create(),configScope={config:x.path.startsWith("config/"),plugins:false};
+    if(x.base!==undefined)a.set(x.path,x.base);
+    await A.sync(ra,configScope);await B.sync(rb,configScope);
+    if(x.remote===undefined)a.files.delete(x.path);else a.set(x.path,x.remote);
+    if(x.local===undefined)b.files.delete(x.path);else b.set(x.path,x.local);
+    A.mark(x.path);B.mark(x.path);await A.sync(ra,configScope);
+    const head=(await ra.head()).entries,report=await B.sync(rb,configScope);
+    const c=report.conflicts.find(c=>c.path===x.path);assert(c,JSON.stringify(report));
+    assert.equal(b.text(x.path),x.local);await unchanged(ra,head);
+    const result=await B.sync(rb,configScope,choice(c,keep));assert.deepEqual(result.conflicts,[]);assert.deepEqual(result.errors,[]);
+    assert.equal(b.text(x.path),x[keep]);await A.sync(ra,configScope);assert.equal(a.text(x.path),x[keep]);
+    await assertConflictBackups(sb,x.local,x.remote,x.path);
+  });
+});
+
+test("conflict matrix: grouped rename/edit, rename/delete and divergent moves resolve atomically on the remote manifest",async t=>{
+  const create=await conflictFixture(t);
+  for(const variant of ["rename/edit","rename/delete","divergent"] as const)for(const keep of ["local","remote"] as const)await t.test(variant+" / "+keep,async()=>{
+    const {a,b,A,B,ra,rb,sb}=create(),old="vault/Old.md",remote="vault/Remote.md",local="vault/Local.md";
+    a.set(old,"ancestor");a.files.get(old)!.id="stable-note";await A.sync(ra,scope);await B.sync(rb,scope);
+    moveMemory(a,A,old,remote,"remote version");
+    if(variant==="rename/edit"){b.set(old,"local version");B.mark(old);}
+    else if(variant==="rename/delete"){b.files.delete(old);B.mark(old);}
+    else moveMemory(b,B,old,local,"local version");
+    await A.sync(ra,scope);
+    const head=(await ra.head()).entries,r=await B.sync(rb,scope);
+    const group=r.conflicts.filter(c=>c.group);assert(group.length>=2,JSON.stringify(r));assert.equal(new Set(group.map(c=>c.group)).size,1);
+    assert.deepEqual(r.errors,[]);await unchanged(ra,head);
+    await assert.rejects(B.sync(rb,scope,choice(group[0]!,keep)),/Conflict group changed/);
+    const result=await B.sync(rb,scope,choice(group[0]!,keep,group));assert.deepEqual(result.errors,[],JSON.stringify(result));assert.equal(result.followup,true);
+    await B.sync(rb,scope);await A.sync(ra,scope);await B.sync(rb,scope);
+    const path=keep==="remote"?remote:variant==="rename/edit"?old:variant==="divergent"?local:undefined;
+    const live=(await ra.head()).entries.filter(e=>e.id==="stable-note");assert.deepEqual(live.map(e=>e.path),path?[path]:[]);
+    assert.deepEqual([...b.files.keys()].sort(),path?[path]:[]);
+    if(path)assert.equal(b.text(path),keep==="remote"?"remote version":"local version");
+    await assertConflictBackups(sb,variant==="rename/delete"?undefined:"local version",undefined,variant==="divergent"?local:old);
+    await assertConflictBackups(sb,undefined,"remote version",remote);
+  });
+});
+
+test("conflict matrix: case, Unicode, file/folder and duplicate identity are actionable path groups",async t=>{
+  const create=await conflictFixture(t);
+  for(const x of [
+    {name:"case",local:"vault/Report.txt",remote:"vault/report.txt"},
+    {name:"unicode",local:"vault/caf\u00e9.txt",remote:"vault/cafe\u0301.txt"},
+    {name:"folder to file",local:"vault/Report/a.txt",remote:"vault/Report"},
+    {name:"file to folder",local:"vault/Report",remote:"vault/Report/a.txt"},
+    {name:"duplicate identity",local:"vault/A.md",remote:"vault/B.md",id:"same"},
+  ])for(const keep of ["local","remote"] as const)await t.test(x.name+" / "+keep,async()=>{
+    const {a,b,A,B,ra,rb,sb}=create();a.set(x.remote,"remote");b.set(x.local,"local");
+    if(x.id){a.files.get(x.remote)!.id=x.id;b.files.get(x.local)!.id=x.id;}
+    await A.sync(ra,scope);
+    const head=(await ra.head()).entries,r=await B.sync(rb,scope);
+    const group=r.conflicts.filter(c=>c.group);assert.equal(group.length,2,JSON.stringify(r));assert.deepEqual(r.errors,[]);await unchanged(ra,head);
+    const result=await B.sync(rb,scope,choice(group[0]!,keep,group));assert.deepEqual(result.errors,[],JSON.stringify(result));assert.equal(result.followup,true);
+    await B.sync(rb,scope);await A.sync(ra,scope);
+    assert.deepEqual([...b.files.keys()],[x[keep]]);assert.deepEqual((await ra.head()).entries.map(e=>e.path),[x[keep]]);
+    await assertConflictBackups(sb,"local",undefined,x.local);await assertConflictBackups(sb,undefined,"remote",x.remote);
+  });
+});
+
+test("stale conflict groups, protected paths, open tabs and interrupted application never overwrite unselected data",async t=>{
+  const create=await conflictFixture(t),{a,b,A,B,ra,rb,sb}=create(),old="vault/Old.md",next="vault/New.md";
+  a.set(old,"ancestor");a.files.get(old)!.id="stable";await A.sync(ra,scope);await B.sync(rb,scope);
+  b.set(old,"local edit");B.mark(old);moveMemory(a,A,old,next,"remote edit");await A.sync(ra,scope);
+  let r=await B.sync(rb,scope),group=r.conflicts.filter(c=>c.group);assert.equal(group.length,2);
+  const head=(await ra.head()).entries;b.open.add(old);
+  r=await B.sync(rb,scope,choice(group[0]!,"remote",group));assert(r.deferred.length);assert.equal(b.text(old),"local edit");await unchanged(ra,head);
+  b.open.clear();
+  await assert.rejects(B.sync(rb,scope,choice(group[0]!,"local",group),false,false,true,()=>false,path=>path===old),/Conflict changed|collaboration/);
+  b.set(old,"newer local edit");B.mark(old);
+  await assert.rejects(B.sync(rb,scope,choice(group[0]!,"remote",group)),/Conflict changed|Conflict group changed/);
+  await unchanged(ra,head);assert.equal(b.text(old),"newer local edit");
+  r=await B.sync(rb,scope);group=r.conflicts.filter(c=>c.group);
+  const original=b.move.bind(b);b.move=async()=>false;
+  const interrupted=await B.sync(rb,scope,choice(group[0]!,"remote",group));assert(interrupted.deferred.length);assert.equal(b.text(old),"newer local edit");await unchanged(ra,head);
+  b.move=original;r=await B.sync(rb,scope);group=r.conflicts.filter(c=>c.group);
+  assert.deepEqual((await B.sync(rb,scope,choice(group[0]!,"remote",group))).errors,[]);
+  assert.equal(b.text(next),"remote edit");assert.equal(b.text(old),undefined);
+  await assertConflictBackups(sb,"newer local edit",undefined,old);
+});
+
+test("required index and plugin metadata deletion or corruption can restore a valid side or common ancestor",async t=>{
+  const create=await conflictFixture(t);
+  const profile="profiles/example/metadata.json",settings="profiles/example/settings.json",profileScope={config:false,plugins:false,profiles:["example"],profileData:true};
+  const index=JSON.stringify(emptyIndex()),validProfile=JSON.stringify({version:1,id:"example",pluginVersion:"1.0.0",enabled:true});
+  for(const x of [{path:INDEX_KEY,valid:index,scope},{path:profile,valid:validProfile,scope:profileScope}]){
+    for(const variant of ["local missing","remote missing","both missing","local invalid","remote invalid","both invalid"] as const)await t.test(x.path+" / "+variant,async()=>{
+      const {a,b,A,B,ra,rb}=create();a.set(x.path,x.valid);await A.sync(ra,x.scope);await B.sync(rb,x.scope);
+      const local=variant.startsWith("local")||variant.startsWith("both"),remote=variant.startsWith("remote")||variant.startsWith("both"),bad=variant.endsWith("invalid");
+      if(local){if(bad)b.set(x.path,"broken local metadata");else b.files.delete(x.path);B.mark(x.path);}
+      // Simulate another client or administrator damaging required remote metadata.
+      if(remote){const head=await ra.head(),entries=head.entries.filter(e=>e.path!==x.path);if(bad){const value="broken remote metadata",e=await entry(x.path,value);await ra.putBlob(e,textBytes(value),head.salt);entries.push(e);}await ra.commit(head,entries);}
+      const report=await B.sync(rb,x.scope),c=report.conflicts.find(c=>c.path===x.path);assert(c,JSON.stringify(report));
+      if(local&&!remote)await assert.rejects(B.sync(rb,x.scope,choice(c,"local")),/valid metadata/);
+      if(remote&&!local)await assert.rejects(B.sync(rb,x.scope,choice(c,"remote")),/valid metadata/);
+      const keep=local&&remote?"base":local?"remote":"local";
+      const r=await B.sync(rb,x.scope,choice(c,keep));assert.deepEqual(r.errors,[],JSON.stringify(r));assert.equal(b.text(x.path),x.valid);
+      const head=await ra.head(),e=head.entries.find(e=>e.path===x.path);assert(e);assert.equal(decodeText(await ra.getBlob(e,head.salt)),x.valid);
+    });
+  }
+  await t.test("metadata conflict fences settings deletion",async()=>{
+    const {a,b,A,B,ra,rb}=create();a.set(profile,validProfile);a.set(settings,'{"value":1}');await A.sync(ra,profileScope);await B.sync(rb,profileScope);
+    b.files.delete(profile);b.files.delete(settings);B.mark(profile);B.mark(settings);
+    const report=await B.sync(rb,profileScope);assert(report.conflicts.some(c=>c.path===profile));assert(report.deferredDetails?.some(d=>d.path===settings&&d.reason==="profile"));assert((await ra.head()).entries.some(e=>e.path===settings));
+  });
+});
+
+test("identity collision at the same path is never considered equal just because bytes match",async()=>{
+  const x={...await entry("vault/Same.md","same bytes"),id:"A"},y={...x,id:"B"};
+  const actions=reconcile([x],[y],[]);assert.equal(actions[0]?.action,"conflict");
+  assert.equal(groupStructuralConflicts(actions,[x],[y]).length,0);
+});
+
+
+test("divergent path resolution aligns the workspace index without replacing unrelated metadata",async t=>{
+  const create=await conflictFixture(t);
+  for(const keep of ["local","remote"] as const)await t.test(keep,async()=>{
+    const {a,b,A,B,ra,rb,sb}=create(),old="vault/Old.md",local="vault/Local.md",remote="vault/Remote.md",id="stable-note";
+    const index=(path:string,title:string,names:string[]=[])=>JSON.stringify({...emptyIndex(),resources:[{id,path:path.slice(6),title,names,updated:1}]});
+    a.set(old,"ancestor");a.files.get(old)!.id=id;a.set(INDEX_KEY,index(old,"Original"));
+    await A.sync(ra,scope);await B.sync(rb,scope);
+    moveMemory(a,A,old,remote,"remote version");a.set(INDEX_KEY,index(remote,"Remote title"));A.mark(INDEX_KEY);
+    moveMemory(b,B,old,local,"local version");b.set(INDEX_KEY,index(local,"Original",["local alias"]));B.mark(INDEX_KEY);
+    await A.sync(ra,scope);
+    const r=await B.sync(rb,scope),group=r.conflicts.filter(c=>c.group);
+    assert(group.length>=2,JSON.stringify(r));
+    const resolved=await B.sync(rb,scope,choice(group[0]!,keep,group));assert.deepEqual(resolved.errors,[],JSON.stringify(resolved));
+    const selected=keep==="local"?local:remote,head=await ra.head(),record=readIndex(decodeText(await ra.getBlob(head.entries.find(e=>e.path===INDEX_KEY)!,head.salt))).resources[0];
+    assert.equal(record.path,selected.slice(6));assert.equal(record.title,"Remote title");
+    const localRecord=readIndex(b.text(INDEX_KEY)!).resources[0];assert.equal(localRecord.path,selected.slice(6));assert.deepEqual(localRecord.names,["local alias"]);
+    assert.equal(b.text(selected),keep==="local"?"local version":"remote version");
+    const follow=await B.sync(rb,scope);assert.deepEqual(follow.errors,[],JSON.stringify(follow));
+    await assertConflictBackups(sb,index(local,"Original",["local alias"]),index(remote,"Remote title"),INDEX_KEY);
+  });
 });

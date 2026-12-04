@@ -932,9 +932,18 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 .compressed-collab-indicator[data-state="online"]{color:var(--text-success,var(--text-normal));}
 .compressed-collab-indicator[data-state="error"],.compressed-collab-indicator[data-state="paused"]{color:var(--text-warning,var(--text-muted));}
 .compressed-collab-indicator[data-state="connecting"],.compressed-collab-indicator[data-state="offline"]{color:var(--text-accent);}
-body.is-mobile .compressed-collab-indicator-phone{box-sizing:border-box;flex:0 1 clamp(72px,30%,128px);width:clamp(72px,30%,128px);min-width:0;max-width:128px;padding-inline:4px;text-align:center;align-self:center;}
-body.is-mobile .compressed-collab-header>.view-header-title-container{flex:1 1 0;min-width:0;}
+/* The status occupies the actual remaining header space, not a fixed
+   128px cap. A visible header formatting strip shares the center slot;
+   use a short label only when the measured slot cannot fit the full one. */
+body.is-mobile .compressed-collab-indicator-phone{box-sizing:border-box;display:block;flex:1 1 0;width:0;min-width:0;max-width:none;padding-inline:4px;text-align:start;align-self:center;}
+body.is-mobile .compressed-collab-indicator-phone>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+body.is-mobile .compressed-collab-indicator-phone>.compressed-collab-compact{display:none;}
+body.is-mobile .compressed-collab-indicator-phone.compressed-collab-short>.compressed-collab-full{display:none;}
+body.is-mobile .compressed-collab-indicator-phone.compressed-collab-short>.compressed-collab-compact{display:block;}
+body.is-phone .compressed-collab-header>.view-header-title-container{display:none!important;}
+body.is-mobile:not(.is-phone) .compressed-collab-header>.view-header-title-container{flex:1 1 0;min-width:0;}
 body.is-mobile .compressed-collab-header>.view-header-left,body.is-mobile .compressed-collab-header>.view-actions{flex:0 0 auto;}
+body.is-mobile .compressed-collab-header:has(>.compressed-toolbar-slot:not([hidden]))>.compressed-collab-indicator-phone{flex:1 1 0;}
 .compressed-collab-cursors{pointer-events:none;position:absolute;inset:0;z-index:var(--layer-popover,30);}
 
 /* Floating phone navigation overlays the native view content. Reserve the

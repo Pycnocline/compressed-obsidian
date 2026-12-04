@@ -7,12 +7,15 @@ import {tr,type EditorSettings} from "./settings";
 export class CollaborationIndicator {
   private readonly phone:HTMLElement;
   private header?:HTMLElement;
+  private readonly phoneFull:HTMLElement;
+  private readonly phoneCompact:HTMLElement;
   private view?:MarkdownView;
   private session?:CollaborationSession;
   private unsubscribe?:()=>void;
   private unsubscribeController:()=>void;
   private observer:MutationObserver;
   private headerObserver:MutationObserver;
+  private widthObserver:ResizeObserver;
   private frame?:number;
   private disposed=false;
   constructor(private app:App,private desktop:HTMLElement,private settings:()=>EditorSettings,private controller:SyncController){
@@ -21,6 +24,9 @@ export class CollaborationIndicator {
     this.phone=desktop.ownerDocument.createElement("span");
     this.phone.className="compressed-collab-indicator compressed-collab-indicator-phone";
     this.phone.hidden=true;
+    this.phoneFull=this.phone.createSpan({cls:"compressed-collab-full"});
+    this.phoneCompact=this.phone.createSpan({cls:"compressed-collab-compact"});
+    this.phoneFull.setAttribute("aria-hidden","true");this.phoneCompact.setAttribute("aria-hidden","true");
     for(const el of [desktop,this.phone]){
       el.setAttribute("role","button");el.tabIndex=0;
       el.addEventListener("click",this.showDetails);
@@ -29,6 +35,8 @@ export class CollaborationIndicator {
     this.unsubscribeController=controller.subscribe(this.schedule);
     this.observer=new MutationObserver(this.schedule);
     this.headerObserver=new MutationObserver(this.schedule);
+    this.widthObserver=new ResizeObserver(()=>this.fitPhoneLabel());
+    this.widthObserver.observe(this.phone);
     this.observer.observe(desktop.ownerDocument.body,{attributes:true,attributeFilter:["class"]});
   }
   private readonly schedule=()=>{
@@ -54,6 +62,13 @@ export class CollaborationIndicator {
     }
     this.render();
   }
+  private fitPhoneLabel(){
+    if(this.disposed||this.phone.hidden||!this.phone.isConnected)return;
+    // Measure the real localized text rather than imposing a fixed width or
+    // guessing from character count. Keep the whole remaining flex slot.
+    this.phone.classList.remove("compressed-collab-short");
+    if(this.phoneFull.scrollWidth>this.phoneFull.clientWidth+1)this.phone.classList.add("compressed-collab-short");
+  }
   private render(){
     const view=this.view,path=view?.file?.path;
     const config=this.settings().sync;
@@ -65,7 +80,17 @@ export class CollaborationIndicator {
     const set=(el:HTMLElement,show:boolean)=>{
       el.hidden=!show;
       if(show&&state){
-        if(el.textContent!==state.label)el.textContent=state.label;
+        if(el===this.phone){
+          if(this.phoneFull.textContent!==state.label)this.phoneFull.textContent=state.label;
+          const short:Record<string,string>={
+            online:Math.max(1,this.session?.members.length??1)+tr(" online"," 人在线"),
+            connecting:tr("Connecting","连接中"),offline:tr("Reconnecting","重连中"),
+            error:tr("Failed","连接失败"),paused:tr("Paused","已暂停"),
+            idle:tr("Idle","协作待机"),off:tr("Off","协作关闭")
+          };
+          const label=short[state.state]??state.label;
+          if(this.phoneCompact.textContent!==label)this.phoneCompact.textContent=label;
+        }else if(el.textContent!==state.label)el.textContent=state.label;
         const detail=state.label+(state.detail?"\n"+state.detail:"");
         if(el.title!==detail)el.title=detail;
         if(el.dataset.state!==state.state)el.dataset.state=state.state;
@@ -80,11 +105,12 @@ export class CollaborationIndicator {
       const anchor=this.header?.querySelector(":scope > .compressed-toolbar-slot:not([hidden])")??this.header?.querySelector(":scope > .view-actions");
       if(anchor&&this.phone.nextElementSibling!==anchor)anchor.before(this.phone);
       else if(!anchor&&this.phone.parentElement!==this.header)this.header?.append(this.phone);
+      this.fitPhoneLabel();
     }else this.phone.remove();
   }
   dispose(){
     this.disposed=true;if(this.frame!==undefined)cancelAnimationFrame(this.frame);
-    this.unsubscribe?.();this.unsubscribeController();this.observer.disconnect();this.headerObserver.disconnect();
+    this.unsubscribe?.();this.unsubscribeController();this.observer.disconnect();this.headerObserver.disconnect();this.widthObserver.disconnect();
     this.header?.classList.remove("compressed-collab-header");this.phone.remove();this.desktop.remove();
   }
 }

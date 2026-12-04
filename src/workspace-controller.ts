@@ -26,7 +26,7 @@ export class WorkspaceController extends Component {
   private createdLeaves=new Set<WorkspaceLeaf>();
   private disposed=false;
   private enabled:boolean;
-  private drawerTitles=new Map<HTMLElement,string>();
+  private drawerTitles=new Map<HTMLElement,{original:string;applied:string}>();
   constructor(private readonly plugin:Plugin,private readonly app:App,enabled:boolean){
     super();
     this.enabled=enabled;
@@ -203,13 +203,25 @@ export class WorkspaceController extends Component {
       }
       if(tab){tabs.add(tab);this.tabTitles.set(tab,view);if(tab.textContent!==title)tab.textContent=title;}
     });
-    const active=this.app.workspace.getActiveFile();
-    if((this.store.initialized||this.store.storageBlocked)&&active){
-      for(const el of document.querySelectorAll<HTMLElement>(".workspace-drawer-header-name-text")){
-        if(!this.drawerTitles.has(el))this.drawerTitles.set(el,el.textContent??"");
-        const title=this.store.titleFor(active);
-        if(el.textContent!==title)el.textContent=title;el.classList.add("cw-title-ready");
+    const active=this.app.workspace.getActiveFile(),ready=this.store.initialized||this.store.storageBlocked;
+    // The primary drawer names the VAULT, not the active note. Only the
+    // secondary drawer tracks the active resource.
+    for(const el of document.querySelectorAll<HTMLElement>(".workspace-drawer.mod-left .workspace-drawer-header-name-text")){
+      const name=this.app.vault.getName();if(el.textContent!==name)el.textContent=name;
+    }
+    const right=new Set(document.querySelectorAll<HTMLElement>(".workspace-drawer.mod-right .workspace-drawer-header-name-text"));
+    for(const [el,binding] of this.drawerTitles)if(!right.has(el)||!active){
+      if(el.isConnected&&el.textContent===binding.applied)el.textContent=binding.original;
+      this.drawerTitles.delete(el);
+    }
+    if(ready)for(const el of right){
+      if(active){
+        const title=this.store.titleFor(active),old=this.drawerTitles.get(el);
+        const original=old&&el.textContent===old.applied?old.original:el.textContent??"";
+        this.drawerTitles.set(el,{original,applied:title});
+        if(el.textContent!==title)el.textContent=title;
       }
+      el.classList.add("cw-title-ready");
     }
     // Drawer tab selectors for non-file views do not need logical titles.
     for(const el of document.querySelectorAll<HTMLElement>(".workspace-tab-header-inner-title"))if(!el.closest(".workspace-tab-header[data-type=markdown]")&&this.store.initialized)el.classList.add("cw-title-ready");
@@ -286,7 +298,7 @@ export class WorkspaceController extends Component {
   }
 
   private restoreTitles(){
-    for(const [el,old] of this.drawerTitles){if(el.isConnected){el.textContent=this.app.workspace.getActiveFile()?.basename??old;el.classList.remove("cw-title-ready");}}this.drawerTitles.clear();
+    for(const [el,binding] of this.drawerTitles){if(el.isConnected){if(el.textContent===binding.applied)el.textContent=this.app.workspace.getActiveFile()?.basename??binding.original;el.classList.remove("cw-title-ready");}}this.drawerTitles.clear();
     document.querySelectorAll(".cw-title-ready").forEach(el=>el.classList.remove("cw-title-ready"));
 
     for(const [container,entry] of this.breadcrumbs){entry.element.remove();container.classList.remove("cw-virtual-path-active");}this.breadcrumbs.clear();

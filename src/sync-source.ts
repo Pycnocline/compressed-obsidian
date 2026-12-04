@@ -119,15 +119,18 @@ export class ObsidianSyncSource implements Source{
       try{await vault.createFolder(path);}catch(e){if(!(vault.getAbstractFileByPath(path) instanceof TFolder))throw e;}
     }
   }
+  canApplyGroup(paths:readonly string[]){return paths.every(path=>!path.startsWith("vault/")||!this.open(this.physical(path)));}
   async move(old:Entry,target:Entry,data:ArrayBuffer){
     const from=this.physical(old.path),to=this.physical(target.path),vault=this.app.vault;
     if(!old.path.startsWith("vault/")||!target.path.startsWith("vault/")||old.path===INDEX_KEY||target.path===INDEX_KEY)return false;
-    if(this.open(from)||this.open(to)||await this.adapter.exists(to))return false;
+    const caseOnly=from!==to&&from.normalize("NFC").toLowerCase()===to.normalize("NFC").toLowerCase();
+    const occupied=async()=>!!vault.getAbstractFileByPath(to)||!caseOnly&&await this.adapter.exists(to);
+    if(this.open(from)||this.open(to)||await occupied())return false;
     const file=vault.getFileByPath(from);if(!file)return false;
     if(await sha256((await this.read(old.path)).bytes)!==old.hash)return false;
     if(data.byteLength!==target.size||await sha256(data)!==target.hash)throw Error("Incoming rename content verification failed");
     await this.ensureFolder(to.slice(0,Math.max(0,to.lastIndexOf("/"))),false);
-    this.check();if(this.open(from)||this.open(to)||await this.adapter.exists(to))return false;
+    this.check();if(this.open(from)||this.open(to)||await occupied())return false;
     if(await sha256((await this.read(old.path)).bytes)!==old.hash)return false;
     // Native rename preserves TFile identity, and performs the host's link
     // rewrite policy. Incoming link edits subsequently compare their actual
@@ -230,7 +233,15 @@ export class ObsidianSyncSource implements Source{
       }
     }
     this.check();
-    const before=await this.adapter.stat(path);
+    let before=await this.adapter.stat(path);
+    if(!expected&&target&&change.replaceEmptyFolder&&before?.type==="folder"&&!config){
+      const folder=vault.getAbstractFileByPath(path),children=await this.adapter.list(path);
+      if(!(folder instanceof TFolder)||folder.children.length||children.files.length||children.folders.length)return false;
+      // Native local trash maintains the host file tree and retains the folder
+      // even if a concurrent hidden file appears after the emptiness check.
+      this.check();await vault.trash(folder,false);before=await this.adapter.stat(path);
+      if(before)return false;
+    }
     let old:ArrayBuffer|undefined;
     if(expected){
       if(before?.type!=="file")return false;

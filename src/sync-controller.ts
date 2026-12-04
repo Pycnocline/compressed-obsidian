@@ -751,7 +751,10 @@ export class SyncController extends Component{
       this.lastGcAttempt=Date.now();return result;
     });
   }
-  async resolve(change:Change,keep:"local"|"remote"){return this.sync({path:change.path,local:change.local,remote:change.remote,keep});}
+  async resolve(change:Change,keep:"local"|"remote"|"base"){
+    const group=change.group?this.report?.conflicts.filter(c=>c.group===change.group):undefined;
+    return this.sync({path:change.path,local:change.local,remote:change.remote,keep,...(group?{group:group.map(c=>({path:c.path,local:c.local,remote:c.remote}))}:{})});
+  }
   async conflictVersions(change:Change){return this.job(tr("Reading conflict versions","读取冲突版本"),async()=>this.engine.conflictVersions(await this.remote(),change));}
   installedPlugins(){return this.source.profiles.installedIds();}
   async remotePlugins(){return this.job(tr("Reading remote plugin profiles","读取远端插件配置"),async()=>{

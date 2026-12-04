@@ -112,12 +112,17 @@ export function readSnapshot(raw:string):Snapshot{
 }
 export const entriesByPath=(entries:readonly Entry[])=>new Map(entries.map(e=>[e.path,e]));
 export const sameEntry=(a:Entry|undefined,b:Entry|undefined)=>a?.hash===b?.hash&&a?.size===b?.size;
-export type Change={path:string;local?:Entry;remote?:Entry;base?:Entry;action:"equal"|"push"|"pull"|"conflict";related?:string;reason?:string};
+/** Content equality alone cannot authorize a destructive conflict choice. */
+export const sameVersion=(a:Entry|undefined,b:Entry|undefined)=>sameEntry(a,b)&&a?.id===b?.id;
+export type Change={path:string;local?:Entry;remote?:Entry;base?:Entry;action:"equal"|"push"|"pull"|"conflict";related?:string;group?:string;invalid?:("local"|"remote")[];reason?:string};
+export type ConflictChoice={path:string;local?:Entry;remote?:Entry};
+export const requiresVersion=(path:string)=>path===INDEX_KEY||pluginKey(path)?.kind==="metadata";
 export function reconcile(local:Entry[],remote:Entry[],base:Entry[],include:(path:string)=>boolean=()=>true):Change[]{
   const l=entriesByPath(local),r=entriesByPath(remote),b=entriesByPath(base);
   return [...new Set([...l.keys(),...r.keys(),...b.keys()])].sort().filter(include).map(path=>{
     const local=l.get(path),remote=r.get(path),base=b.get(path);
-    const action=sameEntry(local,remote)?"equal":sameEntry(local,base)?"pull":sameEntry(remote,base)?"push":"conflict";
+    const matches=(a:Entry|undefined,b:Entry|undefined)=>sameEntry(a,b)&&(!a?.id||!b?.id||a.id===b.id);
+    const action=matches(local,remote)?"equal":matches(local,base)?"pull":matches(remote,base)?"push":"conflict";
     return {path,local,remote,base,action};
   });
 }
@@ -171,7 +176,7 @@ export function planMoves(actions:Change[]):MovePair[]{
     const l=find(old,"local",local),r=find(old,"remote",remote);
     if(!l&&!r)continue;
     if(l&&r){
-      if(l.path!==r.path){block(l,r,"Divergent rename");if(old.action!=="equal"){old.action="conflict";old.reason="Divergent rename";old.related=l.path;}}
+      if(l.path!==r.path){block(l,r,"Divergent rename");old.action="conflict";old.reason="Divergent rename";old.related=l.path;}
       continue;
     }
     const next=(l||r)!,direction=l?"push":"pull";
@@ -180,6 +185,63 @@ export function planMoves(actions:Change[]):MovePair[]{
     if(old.action===direction&&next.action===direction&&!(direction==="pull"?next.local:next.remote)){
       result.push({old,next,direction});
     }else block(old,next,"Rename conflicts with a modification or deletion");
+  }
+  return result;
+}
+
+/** Find conflicts that cannot be handled by independent path decisions.
+ * Each side is valid on its own. Detect collisions in the proposed merged
+ * namespace before any blob upload, destructive write or checkpoint change. */
+export function groupStructuralConflicts(actions:Change[],local:readonly Entry[],remote:readonly Entry[]):string[][]{
+  const parents=new Map<string,string>(),flags=new Set<string>(),reasons=new Map<string,string>();
+  const root=(x:string):string=>{
+    let r=x;while(parents.has(r)&&parents.get(r)!==r)r=parents.get(r)!;
+    let p=x;while(parents.has(p)&&parents.get(p)!==p){const n=parents.get(p)!;parents.set(p,r);p=n;}
+    return r;
+  };
+  const link=(a:string,b:string,reason?:string)=>{
+    if(a===b)return;const x=root(a),y=root(b);if(x!==y)parents.set(y,x);parents.set(x,x);
+    if(reason){flags.add(a);flags.add(b);reasons.set(a,reason);reasons.set(b,reason);}
+  };
+  for(const c of actions)if(c.related)link(c.path,c.related,c.reason??"Related rename");
+  const check=(entries:Iterable<Entry>)=>{
+    const paths=new Map<string,string>(),ids=new Map<string,string>();
+    for(const e of entries){
+      const key=e.path.normalize("NFC").toLowerCase(),old=paths.get(key);
+      if(old&&old!==e.path)link(old,e.path,"Case or Unicode path collision");
+      paths.set(key,e.path);
+      if(e.id){const other=ids.get(e.id);if(other&&other!==e.path)link(other,e.path,"Duplicate resource identity");else ids.set(e.id,e.path);}
+    }
+    // Check ancestors in the completed path map, independent of iteration order.
+    for(const [key,path] of paths){
+      for(let at=key.lastIndexOf("/");at>=0;at=key.lastIndexOf("/",at-1)){
+        const parent=paths.get(key.slice(0,at));if(parent)link(parent,path,"File/folder path collision");
+      }
+    }
+  };
+  const l=entriesByPath(local),r=entriesByPath(remote);
+  for(const c of actions){
+    if(c.action==="push"){if(c.local)r.set(c.path,c.local);else r.delete(c.path);}
+    if(c.action==="pull"){if(c.remote)l.set(c.path,c.remote);else l.delete(c.path);}
+  }
+  check(l.values());check(r.values());
+  // A conflicted identity includes its old baseline path even if both
+  // devices already removed that path. Otherwise checkpointing a chosen
+  // rename would leave two entries for the same resource.
+  const byId=new Map<string,string>();
+  for(const c of actions)for(const e of [c.local,c.remote,c.base])if(e?.id){
+    const old=byId.get(e.id);if(old)link(old,c.path);else byId.set(e.id,c.path);
+  }
+  const flagged=new Set([...flags].map(root)),groups=new Map<string,string[]>();
+  for(const path of new Set([...parents.keys(),...flags])){
+    const key=root(path);if(!flagged.has(key))continue;
+    const group=groups.get(key)??[];group.push(path);groups.set(key,group);
+  }
+  const byPath=new Map(actions.map(c=>[c.path,c]));
+  const result=[...groups.values()].map(paths=>paths.sort()).sort((a,b)=>a[0]!.localeCompare(b[0]!));
+  for(const paths of result){
+    const group=paths[0]!,reason=paths.map(p=>reasons.get(p)).find(Boolean)??"Related path conflict";
+    for(const path of paths){const c=byPath.get(path);if(c){c.action="conflict";c.group=group;c.related=c.related??paths.find(p=>p!==path);c.reason=c.reason??reason;}}
   }
   return result;
 }

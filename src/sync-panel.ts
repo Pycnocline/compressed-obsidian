@@ -2,7 +2,7 @@ import {Modal,Notice,Setting,type App} from "obsidian";
 import type {SyncController} from "./sync-controller";
 import {tr,type EditorSettings,type SyncSettingsSection} from "./settings";
 import type {DeferredReason} from "./sync-engine";
-import {archiveUrl,normalizeRemoteUrl,readSyncConfig,limitBytes,zipInputLimit,validLimitMiB,MAX_LIMIT_MIB,syncSchedule,backendCapabilities,availableSyncSchedules,type SyncSchedule,type RemoteSelection,type RemoteBackend,INDEX_KEY,type SyncConfig,type Snapshot} from "./sync-model";
+import {archiveUrl,normalizeRemoteUrl,readSyncConfig,limitBytes,zipInputLimit,validLimitMiB,MAX_LIMIT_MIB,syncSchedule,backendCapabilities,availableSyncSchedules,type SyncSchedule,type RemoteSelection,type RemoteBackend,INDEX_KEY,requiresVersion,type SyncConfig,type Snapshot} from "./sync-model";
 import {cloudFolder} from "./sync-cloud";
 import {realtimeUrl} from "./collaboration-session";
 import {pluginKey,profileIds,validPluginId} from "./sync-plugin-model";
@@ -473,7 +473,7 @@ export class SyncSettingsView {
         collaboration:tr("This note has an active or interrupted collaboration session.","此笔记存在进行中或中断的实时协作。"),
         "related-collaboration":tr("Another path of this resource is protected by collaboration.","此资源的关联路径处于协作保护状态。"),
         rename:tr("A related rename or backlink update must be completed safely first.","须先安全处理关联重命名或回链更新。"),
-        index:tr("Automatically follows the related note. Resolve that note first; the workspace index needs no separate resolution.","处理关联笔记后会自动同步工作台索引，无需单独处理。"),
+        index:tr("Automatically follows the related note. Resolve that note first; any remaining index conflict can then be reviewed separately.","先处理关联笔记；如仍有独立索引冲突，可继续查看并解决。"),
         profile:tr("The associated plugin configuration is pending.","关联插件配置尚未同步。"),
         "open-or-changed":tr("An open editor or a changed local version prevented a safe write. Close the affected tab, then retry.","打开的编辑器或本地版本变化阻止了安全写入。请关闭对应标签页后重试。"),
       };
@@ -509,11 +509,23 @@ export class SyncSettingsView {
     for(const e of r.errors.slice(0,30))this.reportEl.createEl("p",{text:e});
     if(r.conflicts.length)new Setting(this.reportEl).setName(tr("Conflicts","冲突")+" ("+r.conflicts.length+")").setHeading();
     if(!r.deferred.length&&!r.conflicts.length&&!r.errors.length)this.reportEl.createEl("p",{text:tr("No unresolved synchronization issues.","没有待处理的同步问题。")});
+    const grouped=new Map<string,typeof r.conflicts>();
+    for(const conflict of r.conflicts)if(conflict.group){
+      const group=grouped.get(conflict.group)??[];group.push(conflict);grouped.set(conflict.group,group);
+    }
+    const groupHeads=new Set<string>();
     for(const conflict of r.conflicts.slice(0,100)){
-      const row=new Setting(this.reportEl).setName(c.syncIssueTitle(conflict.path)).setDesc(tr("Local: ","本地：")+(conflict.local?.hash.slice(0,12)??tr("deleted","已删除"))+tr(" • Remote: "," · 远端：")+(conflict.remote?.hash.slice(0,12)??tr("deleted","已删除"))+(conflict.reason?" · "+conflict.reason:""));
+      const group=conflict.group?grouped.get(conflict.group)??[conflict]:[conflict];
+      const primary=!conflict.group||!groupHeads.has(conflict.group);
+      if(conflict.group)groupHeads.add(conflict.group);
+      const localLabel=conflict.local?(conflict.invalid?.includes("local")?tr("invalid metadata","元数据损坏"):fmt(conflict.local.size)+" · "+conflict.local.hash.slice(0,12)):tr("deleted / absent","已删除或不存在");
+      const remoteLabel=conflict.remote?(conflict.invalid?.includes("remote")?tr("invalid metadata","元数据损坏"):fmt(conflict.remote.size)+" · "+conflict.remote.hash.slice(0,12)):tr("deleted / absent","已删除或不存在");
+      const row=new Setting(this.reportEl).setName(c.syncIssueTitle(conflict.path)).setDesc(tr("Local: ","本地：")+localLabel+tr(" • Remote: "," · 远端：")+remoteLabel+(conflict.reason?" · "+conflict.reason:""));
       row.descEl.createDiv({cls:"compressed-sync-issue-path",text:conflict.path});
-      if(conflict.related){
-        row.setDesc(tr("Coupled rename conflict: ","关联重命名冲突：")+conflict.related+" · "+tr("Neither path is changed automatically. Resolve the original names on the two devices before syncing again.","不会自动改动任一路径。请在两台设备将关联文件整理为同一个真实路径，再重新同步。"));row.descEl.createDiv({cls:"compressed-sync-issue-path",text:conflict.path});continue;
+      if(conflict.group&&primary){
+        row.descEl.createDiv({text:tr("Related path conflict — choose a complete side for all ","关联路径冲突：必须整组选择版本，共 ")+group.length+tr(" paths."," 条路径。")});
+        const paths=row.descEl.createEl("details");paths.createEl("summary",{text:tr("Affected paths","涉及路径")});
+        for(const item of group)paths.createDiv({cls:"compressed-sync-issue-path",text:item.path});
       }
       const key=conflict.path+"|"+(conflict.local?.hash??"")+"|"+(conflict.remote?.hash??"");
       row.addButton(b=>b.setButtonText(tr("View versions","查看版本")).setDisabled(c.busy||this.unsaved).onClick(()=>void this.run(()=>c.conflictVersions(conflict),versions=>{this.previews.set(key,versions);this.renderedReport=undefined;this.renderReport();})));
@@ -522,14 +534,25 @@ export class SyncSettingsView {
         const container=this.reportEl.createDiv({cls:"compressed-conflict-preview"});
         for(const v of preview){
           const detail=container.createEl("details");detail.createEl("summary",{text:tr(v.side==="base"?"Common ancestor":v.side==="local"?"Local version":"Remote version",v.side==="base"?"共同历史版本":v.side==="local"?"本地版本":"远端版本")+(v.entry?" · "+fmt(v.entry.size):tr(" · Deleted"," · 已删除"))});
-          if(v.entry&&v.text!==undefined)detail.createEl("pre",{text:v.text+(v.truncated?"\n…":"")});
+          if(v.unavailable)detail.createEl("p",{text:tr("Version unavailable: ","无法读取此版本：")+v.unavailable});
+          else if(v.entry&&v.text!==undefined)detail.createEl("pre",{text:v.text+(v.truncated?"\n…":"")});
           else if(v.entry)detail.createEl("p",{text:tr("Binary or large file; SHA-256: ","二进制或较大文件；SHA-256：")+v.entry.hash});
         }
-        container.createEl("p",{cls:"setting-item-description",text:tr("These are the captured conflict versions; resolution rechecks both sides.","下列内容为检测冲突时记录的版本。应用解决方案前重新校验两端状态。")});
+        container.createEl("p",{cls:"setting-item-description",text:tr("These are captured versions. Resolution rechecks both sides.","以上为检测冲突时记录的版本，应用选择前会重新校验两端状态。")});
       }
-      for(const keep of ["local","remote"] as const){
-        if((conflict.path===INDEX_KEY||pluginKey(conflict.path)?.kind==="metadata")&&!(keep==="local"?conflict.local:conflict.remote))continue;
-        row.addButton(b=>b.setButtonText(keep==="local"?tr("Keep local","保留本地"):tr("Keep remote","保留远端")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Resolve conflict","解决冲突"),tr("The other version is retained in local or encrypted remote history. The selected version replaces the other copy.","另一版本保留在本地备份或加密远端历史中。选择的版本将替换另一端。"),async()=>{await c.resolve(conflict,keep);await this.refreshBackups();})));
+      if(!primary)continue;
+      const choices=(["local","remote"] as const).filter(keep=>group.every(x=>!x.invalid?.includes(keep)&&(!requiresVersion(x.path)||!!x[keep])));
+      for(const keep of choices){
+        const label=conflict.group?(keep==="local"?tr("Keep local group","整组保留本地"):tr("Keep remote group","整组保留远端")):(keep==="local"?tr("Keep local","保留本地"):tr("Keep remote","保留远端"));
+        const closePaths=conflict.group&&keep==="remote"?group.filter(x=>x.path.startsWith("vault/")&&x.path!==INDEX_KEY).map(x=>x.path.slice(6)).filter(path=>c.hasOpenSyncNote(path)):[];
+        const extra=closePaths.length?tr(" Save and close the related Markdown tabs first."," 将先保存并关闭关联的 Markdown 标签页。"):"";
+        const description=tr("Both existing versions are verified and saved as local conflict backups before applying your selection. The unselected version is not kept in the live repository.","应用选择前会校验并将双方现存版本保存为本地冲突备份。未选版本不会继续保留在正在使用的仓库中。")+extra;
+        row.addButton(b=>b.setButtonText(label).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Resolve conflict","解决冲突"),description,async()=>{for(const path of new Set(closePaths))await c.closeSyncNote(path);await c.resolve(conflict,keep);await this.refreshBackups();})));
+      }
+      if(!choices.length){
+        if(!conflict.group&&requiresVersion(conflict.path)&&conflict.base){
+          row.addButton(b=>b.setButtonText(tr("Restore common version","恢复共同历史版本")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Restore required metadata","恢复必要元数据"),tr("Restore the verified common version on both sides. Existing damaged versions are preserved in local backups.","将经过校验的共同历史版本恢复到两端，损坏版本保留在本地冲突备份中。"),()=>c.resolve(conflict,"base"))));
+        }else row.descEl.createDiv({text:tr("No valid safe selection. Restore a valid local backup or move the obstructing path, then run synchronization again. No file is changed automatically.","没有可安全选择的有效版本。请恢复有效备份或移动阻塞路径，然后重新同步；不会自动改动文件。")});
       }
     }
     if(r.conflicts.length>100)this.reportEl.createEl("p",{text:tr("Showing the first 100 conflicts; resolve and rescan to continue.","仅显示前 100 项冲突，处理后重新同步以继续。")});
@@ -573,7 +596,7 @@ export class SyncSettingsView {
   private renderBackups(){
     this.backupEl.empty();if(!this.rows.length)this.backupEl.createEl("p",{text:tr("No backups yet.","尚无备份。")});
     for(const s of this.rows.slice(0,this.backupLimit)){
-      const reason:Record<string,string>={manual:tr("Manual","手动"),scheduled:tr("Scheduled","定时"),"before-sync":tr("Before sync","同步前"),"before-restore":tr("Before restore","恢复前"),"remote-history":tr("Remote version","远端版本"),"remote-backup":tr("Off-device backup","异地备份"),imported:tr("Imported","导入")};
+      const reason:Record<string,string>={manual:tr("Manual","手动"),scheduled:tr("Scheduled","定时"),"before-sync":tr("Before sync","同步前"),"conflict-local":tr("Conflict — local version","冲突保护 · 本地版本"),"conflict-remote":tr("Conflict — remote version","冲突保护 · 远端版本"),"before-restore":tr("Before restore","恢复前"),"remote-history":tr("Remote version","远端版本"),"remote-backup":tr("Off-device backup","异地备份"),imported:tr("Imported","导入")};
       const row=new Setting(this.backupEl).setName(date(s.created)+" · "+(reason[s.reason]??s.reason)).setDesc(s.count+tr(" files · "," 个文件 · ")+fmt(s.bytes));
       this.button(row,tr("Verify","校验"),()=>void this.run(()=>this.controller.verify(s.id),()=>{new Notice(tr("Backup verified.","备份完整性验证通过。"));}));
       this.button(row,tr("Browse / restore","浏览 / 恢复"),()=>void this.run(()=>this.controller.snapshotInfo(s.id),snapshot=>this.browse(snapshot)));
