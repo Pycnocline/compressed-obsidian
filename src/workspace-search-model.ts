@@ -11,12 +11,29 @@ export function searchTerms(query:string,mode:SearchMode):SearchTerm[]{
   }
   return terms;
 }
-export function searchBody(markdown:string):string{
+/** Internal storage identifiers are never user-visible search labels. */
+const uuid="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const identifier="(?:"+uuid+"|[0-9a-f]{64}(?:-"+uuid+")?)(?:\\.[a-z0-9]{1,16})?";
+const storageName=new RegExp("^(?:Compressed(?:%20| )Workspace/(?:notes|assets)/)?"+identifier+"$","i");
+const storageToken=new RegExp("(?<![0-9a-f])(?:Compressed(?:%20| )Workspace/(?:notes|assets)/)?"+identifier+"(?![0-9a-f])","gi");
+export function isStorageIdentifier(value:string){return storageName.test(value.trim());}
+export function searchBody(markdown:string,resolve?:(name:string)=>string|undefined):string{
+  const targetText=(target:string)=>{
+    const key=target.trim().split("#")[0]??"";
+    return resolve?.(key)??(isStorageIdentifier(key)?"":target);
+  };
   return markdown.replace(/^(?:\uFEFF)?---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)(?:\r?\n|$)/,"")
     .replace(/!?\[\[([^\]\n]+)\]\]/g,(_whole:string,target:string)=>{
       const split=target.lastIndexOf("|");
-      return split>=0?target.slice(split+1):target.replace(/^Compressed Workspace\/notes\/[a-f0-9-]{36}(?:\.md)?(?:#.*)?$/i,"");
-    });
+      const alias=split>=0?target.slice(split+1):"";
+      return alias&&!isStorageIdentifier(alias)?alias:targetText(split>=0?target.slice(0,split):target);
+    })
+    .replace(/!?\[([^\]\n]*)\]\(([^)\n]+)\)/g,(whole:string,label:string,target:string)=>{
+      const key=target.replace(/^<|>$/g,"").split("#")[0]??"";
+      const resolved=resolve?.(key);
+      return resolved!==undefined||isStorageIdentifier(key)?(!isStorageIdentifier(label)&&label?label:resolved??""):whole;
+    })
+    .replace(storageToken,(value:string)=>resolve?.(value)??(value.includes("/")?"":value));
 }
 export function searchDocument(doc:SearchDocument,terms:SearchTerm[]){
   if(!terms.length)return null;

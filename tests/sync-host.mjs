@@ -226,12 +226,16 @@ try{
     await settings(b,{collaborationMode:"sync"});
     await open(b,"preview");
     await wait(()=>b.ev("document.querySelector('.compressed-collab-indicator-phone:not([hidden])')?.textContent.includes('reading')"),"reading mode explains how to join");
+    const readingWidth=await b.ev("document.querySelector('.compressed-collab-indicator-phone').getBoundingClientRect().width");
     await b.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:'header'});"));
     await open(b);
     await wait(()=>b.ev(room+"?.adopted&&"+room+"?.members.length===2"),"new room discovered and joined");
     await wait(()=>b.ev("(()=>{const e=document.querySelector('.compressed-collab-indicator-phone:not([hidden])');return e?.dataset.state==='online'&&e.textContent.includes('2 online')&&e.getBoundingClientRect().width>0})()"),"top-toolbar mode still shows collaboration status");
     await b.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:'keyboard'});"));
     await wait(()=>b.ev("document.querySelector('.compressed-collab-indicator-phone:not([hidden])')?.dataset.state==='online'"),"keyboard-toolbar mode shows status");
+    await sleep(200);
+    const editingWidth=await b.ev("document.querySelector('.compressed-collab-indicator-phone').getBoundingClientRect().width");
+    assert(Math.abs(readingWidth-editingWidth)<=2,"actual collaboration width changed between reading and editing: "+readingWidth+" -> "+editingWidth);
     for(const host of [a,b]){
       await close(host,newRoom);
       await wait(()=>host.ev("!"+room+"&&!"+controller+".paused.has("+JSON.stringify(newRoom)+")"),"new room safely closed");
@@ -1282,6 +1286,23 @@ try{
           await wait(()=>h.ev("!!"+rich+"&&!!"+tagButton),"rich editor and tags restored after reload");
           console.log("PASS mobile delayed-index startup: no visible physical title or native metadata");
         }
+        await settings(h,{url,allowHttp:true,autoSync:false,autoBackup:false,collaborationMode:"off",showCollaborationStatus:true});
+        const setMode=mode=>h.ev(expression("const l=app.workspace.getLeaf(false),s=l.getViewState();await l.setViewState({...s,state:{...s.state,mode:"+JSON.stringify(mode)+",source:false}});"));
+        const toolbar=position=>h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,mobileToolbarPosition:"+JSON.stringify(position)+"});"));
+        const width=()=>h.ev("document.querySelector('.compressed-collab-indicator-phone:not([hidden])')?.getBoundingClientRect().width||0");
+        for(const position of mobile?["keyboard","header"]:["header"]){
+          await toolbar(position);
+          await wait(()=>h.ev("!!"+tagButton+"&&!!"+tagButton+".closest('.compressed-toolbar')"),"tag belongs to editor toolbar");
+          if(mobile)await wait(async()=>await width()>30,"collaboration indicator in source mode");
+          const before=mobile?await width():0;
+          await setMode("preview");
+          await wait(()=>h.ev("!!document.querySelector('.workspace-leaf.mod-active .markdown-reading-view')&&![...document.querySelectorAll('.cw-note-tags-button')].some(b=>b.getBoundingClientRect().width>0&&b.getBoundingClientRect().height>0)"),"no tag button in reading mode");
+          if(mobile){await wait(async()=>await width()>30,"collaboration indicator in reading mode");await sleep(150);assert(Math.abs(await width()-before)<=2,"reading mode changed collaboration width: "+before+" -> "+await width());}
+          await setMode("source");
+          await wait(()=>h.ev("!!"+rich+"&&!!"+tagButton+"&&!!"+tagButton+".closest('.compressed-toolbar')"),"editor toolbar returns");
+          if(mobile){await wait(async()=>await width()>30,"collaboration indicator restored");await sleep(150);assert(Math.abs(await width()-before)<=2,"source mode changed collaboration width");}
+        }
+        console.log("PASS editor-only tags and stable collaboration width",mobile?"phone":"desktop");
         await h.send("Page.bringToFront");await h.ev("window.focus();"+tagButton+".focus()");await sleep(150);
         await h.ev(tagButton+".click()");
         await wait(()=>h.ev("!!document.querySelector('.cw-action-page input[aria-label=\"New tag\"]')"),"tags action page");
@@ -1309,6 +1330,10 @@ try{
         await h.ev("app.commands.executeCommandById('global-search:open')");
         await wait(()=>h.ev("!!document.querySelector('.cw-global-search input')"),"core command replaced by logical search");
         const input=q(".cw-global-search input");
+        await h.ev("app.commands.executeCommandById('switcher:open')");
+        await wait(()=>h.ev("!!"+input+"&&app.internalPlugins.plugins.switcher.instance.activeModal==null"),"quick switcher command uses logical search");
+        await h.ev("document.querySelector('.side-dock-ribbon-action:has(svg.lucide-file-search)').click()");
+        await wait(()=>h.ev("!!"+input+"&&app.internalPlugins.plugins.switcher.instance.activeModal==null&&app.workspace.getLeavesOfType('search').length===0"),"native ribbon uses logical search");
         await h.ev(input+".focus()");
         await h.send("Input.imeSetComposition",{text:"hangkong",selectionStart:8,selectionEnd:8});
         await sleep(300);
@@ -1318,6 +1343,12 @@ try{
         const getResults=()=>h.ev("[...document.querySelectorAll('.cw-search-hit')].map(e=>({id:e.dataset.resourceId,text:e.innerText}))");
         assert.equal((await getResults()).length,1);
         const search=async query=>{await h.ev(input+".focus();"+input+".select()");await h.send("Input.insertText",{text:query});};
+        await h.ev("document.querySelector('.cw-search-modes [data-mode=content]').click()");
+        await search("独特全文标记");
+        await wait(()=>h.ev("document.querySelector('.cw-search-hit-snippet')?.textContent.includes('独特全文标记')"),"plain text in full-text mode");
+        await search("航空训练记录");
+        await wait(()=>h.ev("document.querySelector('.cw-global-search-status')?.textContent==='0 results'"),"full-text mode excludes title-only matches");
+        await h.ev("document.querySelector('.cw-search-modes [data-mode=all]').click()");
         await search("content:独特全文标记");
         await wait(()=>h.ev("document.querySelector('.cw-search-hit-snippet')?.textContent.includes('独特全文标记')"),"full body result");
         assert(!(await getResults())[0].text.includes(fixture.base));
@@ -1334,6 +1365,13 @@ try{
         await wait(()=>h.ev("document.querySelector('.cw-search-hit-snippet')?.textContent.includes('fresh marker')"),"search refreshes after modify");
         await h.ev("document.querySelector('.cw-search-hit').click()");
         await wait(()=>h.ev("app.workspace.getActiveFile()?.path==="+JSON.stringify(fixture.path)),"open correct physical file from logical result");
+        await h.ev(expression("await "+appPlugin+".workspaceController.openScope('all');"));
+        await wait(()=>h.ev("!!document.querySelector('.cw-search input')&&!!document.querySelector('.cw-full-search')"),"workspace full text entry");
+        const filter=q(".cw-search input");
+        await h.ev(filter+".focus();"+filter+".select()");
+        await h.send("Input.insertText",{text:"fresh"});
+        await h.ev("document.querySelector('.cw-full-search').click()");
+        await wait(()=>h.ev("document.querySelector('.cw-search-modes [data-mode=content]')?.getAttribute('aria-pressed')==='true'&&document.querySelector('.cw-global-search input')?.value==='fresh'&&document.querySelector('.cw-search-hit-snippet')?.textContent.includes('fresh marker')"),"workspace full text entry carries query");
         // Toggle replacement off and on; core command and view lifecycle
         // must restore without losing other host tabs.
         await h.ev(expression("const p="+appPlugin+";await p.updateSettings({...p.editorSettings,workspaceEnabled:false});"));

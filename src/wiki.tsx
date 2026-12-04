@@ -15,7 +15,7 @@ import { useImageGestures } from "./image-gestures";
 import { parseImageAttributes, formatImageAttributes } from "./image-attributes";
 import { wikiFromMarkdown, wikiSyntax, wikiToMarkdown, type WikiLink } from "./wiki-syntax";
 
-export const NoteContext = createContext<{ app: App; view: MarkdownView; path: string; autoImageNameFromRemark?:boolean } | null>(null);
+export const NoteContext = createContext<{ app: App; view: MarkdownView; path: string; autoImageNameFromRemark?:boolean; editTags?:()=>void } | null>(null);
 
 function WikiLinkView({ raw, editor, nodeKey }: { raw: string; editor: LexicalEditor; nodeKey: NodeKey }) {
   const context = useContext(NoteContext);

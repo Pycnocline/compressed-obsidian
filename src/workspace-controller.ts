@@ -1,4 +1,4 @@
-import { Component, FileView, Notice, setIcon, type App, type Plugin, type View, type WorkspaceLeaf, type ViewState } from "obsidian";
+import { Component, FileView, Notice, type App, type Plugin, type View, type WorkspaceLeaf, type ViewState } from "obsidian";
 import { WorkspaceStore,collectionId,resourceOpenScope } from "./workspace-store";
 import { ResourceWorkspaceView, WORKSPACE_VIEW } from "./workspace-view";
 import { runWorkspace, reportWorkspaceError } from "./workspace-dialogs";
@@ -26,9 +26,7 @@ export class WorkspaceController extends Component {
   private createdLeaves=new Set<WorkspaceLeaf>();
   private disposed=false;
   private enabled:boolean;
-  openTags?:(file:import("obsidian").TFile)=>void;
   private drawerTitles=new Map<HTMLElement,string>();
-  private tagButtons=new Map<FileView,HTMLElement>();
   constructor(private readonly plugin:Plugin,private readonly app:App,enabled:boolean){
     super();
     this.enabled=enabled;
@@ -189,15 +187,6 @@ export class WorkspaceController extends Component {
       if(ready)for(const el of chrome)el.classList.add("cw-title-ready");
       const tab=(leaf as HostLeaf).tabHeaderEl?.querySelector<HTMLElement>(".workspace-tab-header-inner-title");
       if(tab&&ready)tab.classList.add("cw-title-ready");
-      if(file?.extension==="md"&&!isMetadata(file.path)&&view.getViewType()==="markdown"&&ready){
-        const inline=view.containerEl.querySelector<HTMLElement>(".compressed-title-slot:has(.inline-title)");
-        const host=inline??view.containerEl.querySelector<HTMLElement>(".view-header > .view-actions");
-        if(host){
-          let button=this.tagButtons.get(view);
-          if(!button){button=host.ownerDocument.createElement("button");button.className="cw-note-tags-button clickable-icon";button.setAttribute("type","button");button.setAttribute("aria-label",tr("Edit note tags","编辑笔记标签"));button.title=tr("Edit note tags","编辑笔记标签");setIcon(button,"tags");button.onclick=()=>{if(view.file)this.openTags?.(view.file);};this.tagButtons.set(view,button);}
-          if(button.parentElement!==host)host.append(button);
-        }
-      }
       if(!title||!ready)return;
       views.add(view);
       if(!this.displayMethods.has(view)){
@@ -224,7 +213,6 @@ export class WorkspaceController extends Component {
     }
     // Drawer tab selectors for non-file views do not need logical titles.
     for(const el of document.querySelectorAll<HTMLElement>(".workspace-tab-header-inner-title"))if(!el.closest(".workspace-tab-header[data-type=markdown]")&&this.store.initialized)el.classList.add("cw-title-ready");
-    for(const [view,button] of this.tagButtons)if(!view.containerEl.isConnected||!view.file||view.file.extension!=="md"){button.remove();this.tagButtons.delete(view);}
     for(const [container,entry] of this.breadcrumbs)if(!paths.has(container)){entry.element.remove();container.classList.remove("cw-virtual-path-active");this.breadcrumbs.delete(container);}
     for(const [element,binding] of this.titles)if(!seen.has(element)){binding.dispose();this.titles.delete(element);}
     for(const [view,method] of this.displayMethods)if(!views.has(view)){view.getDisplayText=method;this.displayMethods.delete(view);}
@@ -299,7 +287,6 @@ export class WorkspaceController extends Component {
 
   private restoreTitles(){
     for(const [el,old] of this.drawerTitles){if(el.isConnected){el.textContent=this.app.workspace.getActiveFile()?.basename??old;el.classList.remove("cw-title-ready");}}this.drawerTitles.clear();
-    for(const button of this.tagButtons.values())button.remove();this.tagButtons.clear();
     document.querySelectorAll(".cw-title-ready").forEach(el=>el.classList.remove("cw-title-ready"));
 
     for(const [container,entry] of this.breadcrumbs){entry.element.remove();container.classList.remove("cw-virtual-path-active");}this.breadcrumbs.clear();

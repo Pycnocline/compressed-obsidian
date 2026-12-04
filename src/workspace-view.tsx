@@ -38,7 +38,7 @@ function IconButton({icon,label,onClick,disabled=false,extra="",expanded}: {icon
 }
 /** Keep the native input DOM in control of its caret and IME composition.
  * The store only receives committed text, never interim phonetic input. */
-function ResourceSearch({value,commit,disabled}:{value:string;commit:(value:string)=>void;disabled:boolean}){
+function ResourceSearch({value,commit,disabled,fullSearch}:{value:string;commit:(value:string)=>void;disabled:boolean;fullSearch?: (query:string)=>void}){
   const input=useRef<HTMLInputElement>(null),composing=useRef(false),applied=useRef(value);
   useLayoutEffect(()=>{
     if(composing.current)return;
@@ -55,11 +55,12 @@ function ResourceSearch({value,commit,disabled}:{value:string;commit:(value:stri
     applied.current=next;commit(next);
   };
   return <div className="cw-search"><EditorIcon name="search"/>
-    <input ref={input} type="text" aria-label={tr("Search resources","搜索资源")} placeholder={tr("Search resources","搜索资源")} defaultValue={value} disabled={disabled}
+    <input ref={input} type="text" aria-label={tr("Search resources","搜索资源")} placeholder={tr("Filter current list","筛选当前列表")} defaultValue={value} disabled={disabled}
       onCompositionStart={()=>{composing.current=true;}}
       onCompositionEnd={e=>{composing.current=false;apply(e.currentTarget.value);}}
       onInput={e=>{if(!composing.current&&!(e.nativeEvent as InputEvent).isComposing)apply(e.currentTarget.value);}}
       onKeyDown={e=>e.stopPropagation()} onKeyUp={e=>e.stopPropagation()}/>
+    {fullSearch&&<IconButton icon="file-search" label={tr("Full-text search","全文搜索")} extra="cw-full-search" disabled={disabled} onClick={()=>fullSearch(input.current?.value??value)}/>}
     {value&&<IconButton icon="x" label={tr("Clear search","清除搜索")} disabled={disabled} onClick={()=>{composing.current=false;if(input.current)input.current.value="";apply("");}}/>}
   </div>;
 }
@@ -123,7 +124,7 @@ function HeaderActions({actions,pinned,width,mobile,back=false,label,scope}:{act
   // Header padding, title's minimum space, required back button, and the
   // exact control width + flex gap match the scoped CSS below.
   const narrow=width<=265,slot=mobile?(narrow?30:36):(narrow?26:28);
-  const capacity=Math.max(1,Math.floor((width-(narrow?8:16)-52-(back?slot:0))/slot));
+  const capacity=Math.max(1,Math.floor((width-(scope==="nav"?14:(narrow?8:16))-(scope==="nav"?32:52)-(back?slot:0))/slot));
   const {external,overflow}=partitionToolbar(actions.map(a=>a.id),pinned,capacity);
   const map=new Map(actions.map(a=>[a.id,a]));
   const launch=(a:HeaderAction,anchor:HTMLElement)=>{
@@ -943,7 +944,6 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   }};
   const toggleReorder=()=>{setNavReorder(!navReorder);if(!navReorder)setSection(old=>new Set([...old,"tags","properties"]));};
   const navActions:HeaderAction[]=[
-    layoutAction,
     {id:"reorder",label:navEnabled?tr("Finish navigation reordering","结束导航排序"):tr("Reorder navigation","重排导航"),icon:navEnabled?"check":"list-ordered",extra:"cw-nav-reorder-toggle",checked:navEnabled,active:navEnabled,disabled:store.storageBlocked,run:toggleReorder},
     {id:"calendar",label:tr("Calendar","日历"),icon:"calendar-days",extra:"cw-nav-calendar-action",checked:calendar,active:calendar,run:()=>setCalendar(!calendar)},
     {id:"newOrganization",label:tr("New folder or project","新建文件夹或项目"),icon:"folder-plus",extra:"cw-nav-new-action",disabled:store.storageBlocked,run:()=>createCollection(undefined)},
@@ -976,7 +976,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   return <div className={"cw-workspace"+(wide?" cw-wide":"")+(pane==="nav"?" cw-show-nav":" cw-show-list")} ref={ref} data-layout-mode={layoutMode} style={{"--cw-nav-width":rootView.navWidth+"px"} as CSSProperties} onKeyDown={onKeys}>
     <div className="cw-row-metrics" ref={metricRef} aria-hidden="true"><span className="cw-resource-title">M</span><span className="cw-summary">M</span><span className="cw-resource-meta">M</span><span className="cw-metric-control"/></div>
     <div className="cw-nav-pane" ref={navRef}>
-      <div className="cw-pane-heading"><strong>{tr("Workspace","工作台")}</strong><HeaderActions actions={navActions} pinned={store.toolbarPreferences.nav} width={navSize.width||size.width} mobile={mobile} label={tr("Workspace options","工作台操作")} scope="nav"/></div>
+      <div className="cw-pane-heading cw-nav-heading"><button type="button" className="clickable-icon cw-icon cw-header-action cw-layout-toggle" data-cw-action-id="layout" data-layout={layoutMode} aria-label={layoutAction.label} title={layoutAction.title} onClick={e=>{const anchor=e.currentTarget;showMenu(anchor,menu=>layoutAction.build!(menu,anchor));}}><EditorIcon name={layoutAction.icon}/></button><div className="cw-nav-header-spacer"/><HeaderActions actions={navActions} pinned={store.toolbarPreferences.nav} width={navSize.width||size.width} mobile={mobile} label={tr("Workspace options","工作台操作")} scope="nav"/></div>
       {editing?.where==="pane"&&!wide&&pane==="nav"&&<InlineField key={editing.label} edit={editing} close={closeEdit}/>}
       {store.calendarPosition==="top"&&calendarPanel}
       <div ref={navMotionRef} className="cw-nav-scroll">
@@ -1046,7 +1046,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
       {c?.kind==="project"&&<ProjectOverview key={c.id} store={store} project={c} open={r=>runWorkspace(()=>openFile(r))}/>}
       {c?.home&&store.resources.get(c.home)?.available&&!store.resources.get(c.home)?.archived&&<button className="cw-home" onClick={()=>runWorkspace(()=>openFile(store.resources.get(c.home!)!))}><EditorIcon name="home"/><span>{store.resources.get(c.home)?.title}</span></button>}
       {c?.related.length? <div className="cw-related">{c.related.map(id=>store.collections.get(id)).filter((x):x is CollectionRecord=>!!x&&!x.deleted).map(other=><button key={other.id} style={{color:other.color}} onClick={()=>navigate(COLLECTION_SCOPE+other.id,"list",true,true)}><EditorIcon name={collectionIcon(other)}/>{other.title}</button>)}</div>:null}
-      {!physicalScope&&<ResourceSearch key={scope} value={view.filter} commit={filter=>update({filter})} disabled={store.storageBlocked}/>}
+      {!physicalScope&&<ResourceSearch key={scope} value={view.filter} commit={filter=>update({filter})} disabled={store.storageBlocked} fullSearch={query=>store.openSearch?.(query,"content")}/>}
       </div>
       {physicalScope?<PhysicalDirectory key={scope} store={store} revision={revision} initialPath={scope.slice(PHYSICAL_SCOPE.length)} open={(file,created)=>runWorkspace(async()=>{
         // Even internal metadata files remain visible in the physical tree.

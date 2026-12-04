@@ -12,6 +12,7 @@ export class CollaborationIndicator {
   private unsubscribe?:()=>void;
   private unsubscribeController:()=>void;
   private observer:MutationObserver;
+  private headerObserver:MutationObserver;
   private frame?:number;
   private disposed=false;
   constructor(private app:App,private desktop:HTMLElement,private settings:()=>EditorSettings,private controller:SyncController){
@@ -27,6 +28,7 @@ export class CollaborationIndicator {
     }
     this.unsubscribeController=controller.subscribe(this.schedule);
     this.observer=new MutationObserver(this.schedule);
+    this.headerObserver=new MutationObserver(this.schedule);
     this.observer.observe(desktop.ownerDocument.body,{attributes:true,attributeFilter:["class"]});
   }
   private readonly schedule=()=>{
@@ -46,7 +48,10 @@ export class CollaborationIndicator {
     const view=this.view,session=view?.file?this.controller.collaborationFor(view.file.path):undefined;
     if(this.session!==session){this.unsubscribe?.();this.session=session;this.unsubscribe=session?.subscribe(this.schedule);}
     const header=view?.containerEl.querySelector<HTMLElement>(":scope > .view-header");
-    if(this.header!==header){this.header?.classList.remove("compressed-collab-header");this.phone.remove();this.header=header??undefined;}
+    if(this.header!==header){
+      this.headerObserver.disconnect();this.header?.classList.remove("compressed-collab-header");this.phone.remove();this.header=header??undefined;
+      if(header)this.headerObserver.observe(header,{childList:true,attributes:true,attributeFilter:["class"]});
+    }
     this.render();
   }
   private render(){
@@ -68,11 +73,9 @@ export class CollaborationIndicator {
       }
     };
     set(this.desktop,atDesktop);set(this.phone,atHeader);
-    // Preserve the native title in reading mode and avoid competing with
-    // the top formatting toolbar for the entire center of a phone header.
-    const expanded=atHeader&&view?.getMode()==="source"&&this.settings().mobileToolbarPosition==="keyboard"&&!!this.header?.classList.contains("compressed-has-inline-title");
-    this.header?.classList.toggle("compressed-collab-header",!!expanded);
-    this.phone.classList.toggle("compressed-collab-compact",!expanded);
+    // The indicator owns the same bounded slot in both reading and editing
+    // modes. Header reconstruction or toolbar relocation must not change it.
+    this.header?.classList.toggle("compressed-collab-header",!!atHeader);
     if(atHeader){
       const anchor=this.header?.querySelector(":scope > .compressed-toolbar-slot:not([hidden])")??this.header?.querySelector(":scope > .view-actions");
       if(anchor&&this.phone.nextElementSibling!==anchor)anchor.before(this.phone);
@@ -81,7 +84,7 @@ export class CollaborationIndicator {
   }
   dispose(){
     this.disposed=true;if(this.frame!==undefined)cancelAnimationFrame(this.frame);
-    this.unsubscribe?.();this.unsubscribeController();this.observer.disconnect();
+    this.unsubscribe?.();this.unsubscribeController();this.observer.disconnect();this.headerObserver.disconnect();
     this.header?.classList.remove("compressed-collab-header");this.phone.remove();this.desktop.remove();
   }
 }

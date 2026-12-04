@@ -1,3 +1,4 @@
+import {isStorageIdentifier} from "./workspace-search-model.ts";
 export const WORKSPACE_ROOT = "Compressed Workspace";
 export const INDEX_PATH = WORKSPACE_ROOT + "/index.json";
 export const NOTE_ROOT = WORKSPACE_ROOT + "/notes";
@@ -190,7 +191,10 @@ const valueText=(v:unknown):string=>Array.isArray(v)?v.map(valueText).join(" "):
  * Quoted phrases remain one term; OR groups are separated before matching. */
 export function matchesSearch(r:Resource,input:string):boolean{
   const tokens=(input.match(/(?:[^\s"]|"[^"]*")+/g)||[]).filter(t=>t.toUpperCase()!=="AND");
-  const hay=lower([r.title||"",r.path,...(r.names||[]),...r.tags,...Object.values(r.properties).map(valueText)].join(" "));
+  const managed=isManagedNote(r.path)||!!managedAssetHash(r.path);
+  const safe=(value:string)=>!managed||!isStorageIdentifier(value);
+  const props=Object.entries(r.properties).filter(([key])=>key!=="compressed-id");
+  const hay=lower([r.title||"",...(!managed?[r.path]:[]),...(r.names||[]),...r.tags,...props.flatMap(([,v])=>Array.isArray(v)?v.map(valueText):[valueText(v)])].filter(safe).join(" "));
   const term=(raw:string)=>{
     const exclude=raw.startsWith("-")&&raw.length>1;
     const quoted=raw.replace(/^-/,"").startsWith('"');
@@ -199,7 +203,7 @@ export function matchesSearch(r:Resource,input:string):boolean{
     if(!quoted&&v.startsWith("#")){
       const tag=v.slice(1);match=tag?r.tags.some(x=>{const n=lower(x.replace(/^#/,""));return n===tag||n.startsWith(tag+"/");}):!!r.tags.length;
     }else if(!quoted&&v.startsWith(".")){
-      const [key,...value]=t.slice(1).split("=");const keys=Object.keys(r.properties).filter(k=>lower(k).startsWith(lower(key||"")));
+      const [key,...value]=t.slice(1).split("=");const keys=props.map(([k])=>k).filter(k=>lower(k).startsWith(lower(key||"")));
       match=keys.some(k=>!value.length||lower(valueText(r.properties[k])).includes(lower(value.join("="))));
     }else if(!quoted&&v.startsWith("ext:"))match=r.extension.toLowerCase()===v.slice(4).replace(/^\./,"");
     else if(!quoted&&v.startsWith("folder:")){const path=r.path.includes("/")?r.path.slice(0,r.path.lastIndexOf("/")):"";const p=v.slice(7);match=p.startsWith("/")?lower(path)===p.slice(1):lower(path).includes(p);}

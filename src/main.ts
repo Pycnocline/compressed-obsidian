@@ -75,7 +75,6 @@ export default class CompressedObsidian extends Plugin {
     this.addCommand({id:"edit-note-tags",name:tr("Edit note tags","编辑笔记标签"),checkCallback:checking=>{
       const file=this.app.workspace.getActiveFile();if(!store.enabled||!file||file.extension!=="md"||isMetadata(file.path))return false;if(!checking)openTags(file);return true;
     }});
-    this.workspaceController.openTags=openTags;
     this.agentWorkspace=this.addChild(new AgentWorkspace(this,this.app,()=>this.editorSettings.agent,new AgentVault(this.app,path=>syncController.agentEditAccess(path),(view,previous,next)=>[...this.editors].find(e=>e.owner===view)?.applyAgentEdit(previous,next)??false),()=>this.editorSettings.sync.url,this.editorSettings.agentEnabled));
     const openAgent=()=>this.agentWorkspace?.open().catch(e=>{new Notice(String(e),8000);});
     this.addCommand({id:"open-agent-workspace",name:tr("Open agent collaboration (Claude Code / Codex)","打开智能体协作（Claude Code / Codex）"),checkCallback:checking=>{
@@ -88,7 +87,7 @@ export default class CompressedObsidian extends Plugin {
     this.register(()=>this.collaborationIndicator?.dispose());
     this.app.workspace.onLayoutReady(()=>this.collaborationIndicator?.refresh());
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
-    this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false,path=>this.syncController?.collaborationFor(path),()=>{this.syncController?.scheduleAutoCollaboration();this.noteCount?.schedule();}));
+    this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false,path=>this.syncController?.collaborationFor(path),()=>{this.syncController?.scheduleAutoCollaboration();this.noteCount?.schedule();},(view,path)=>{const file=view.file;if(store.enabled&&view.getMode()==="source"&&file?.path===path&&!isMetadata(path))openTags(file);}));
     const settingsTab = new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings), (container,section) => {
       const view = new SyncSettingsView(this.app, syncController, () => this.editorSettings, settings => this.updateSettings(settings), container,section,()=>settingsTab.openSyncSettings(this.manifest.id,"issues"));
       view.mount();

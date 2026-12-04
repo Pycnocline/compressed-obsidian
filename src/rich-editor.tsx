@@ -270,8 +270,8 @@ function focusInsertedBlock(editor: LexicalEditor, key: string) {
   win.requestAnimationFrame(tryFocus);
 }
 
-function ToolbarButton({title,onClick,disabled=false,children}:{title:string;onClick:()=>void;disabled?:boolean;children:ReactNode}){
-  return <ToolbarActionButton type="button" data-toolbar-item aria-label={title} disabled={disabled} onMouseDown={e=>e.preventDefault()} onClick={onClick}>{children}</ToolbarActionButton>;
+function ToolbarButton({title,onClick,disabled=false,children,className}:{title:string;onClick:()=>void;disabled?:boolean;children:ReactNode;className?:string}){
+  return <ToolbarActionButton type="button" className={className} data-toolbar-item aria-label={title} disabled={disabled} onMouseDown={e=>e.preventDefault()} onClick={onClick}>{children}</ToolbarActionButton>;
 }
 function Toolbar({ getEditor, getSelection }: { getEditor: () => LexicalEditor | null; getSelection: () => RangeSelection | null }) {
   const note = useContext(NoteContext);
@@ -355,6 +355,7 @@ function Toolbar({ getEditor, getSelection }: { getEditor: () => LexicalEditor |
   return (
     <>
       <UndoRedo />
+      {note?.editTags&&<ToolbarButton className="cw-note-tags-button" title={tr("Edit note tags","编辑笔记标签")} disabled={readOnly} onClick={note.editTags}><EditorIcon name="tags"/></ToolbarButton>}
       <Separator />
       <EditorChoice label={tr("Block type","段落样式")} value={blockType||"paragraph"} items={blockChoices} onChange={changeBlock} disabled={inCode||inTable||readOnly} />
       <BoldItalicUnderlineToggles options={["Bold", "Italic"]} />
@@ -405,13 +406,14 @@ interface RichEditorProps {
   toolbarHost: HTMLElement;
   contentLabelId: string;
   toolbarLabelId: string;
+  onEditTags:()=>void;
   onChange: (markdown: string, initial: boolean) => void;
   onError: (error: unknown) => void;
   onReady:(bridge:DraftBridge)=>void;
   collaboration?:CollaborationSession;
 }
 
-export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, toolbarLabelId, onChange, onError, onReady, collaboration }: RichEditorProps) {
+export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, toolbarLabelId, onEditTags, onChange, onError, onReady, collaboration }: RichEditorProps) {
   useEffect(()=>{
     const doc=toolbarHost.ownerDocument,win=doc.defaultView;
     if(!win)return;
@@ -453,7 +455,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
     win.addEventListener("resize",hide);win.visualViewport?.addEventListener("resize",hide);win.visualViewport?.addEventListener("scroll",hide);
     return()=>{hide();observer.disconnect();toolbarHost.removeEventListener("pointerover",over);toolbarHost.removeEventListener("pointerout",out);toolbarHost.removeEventListener("focusin",focus);toolbarHost.removeEventListener("focusout",hide);toolbarHost.removeEventListener("pointerdown",hide,true);doc.removeEventListener("scroll",hide,true);doc.removeEventListener("keydown",hide,true);win.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("scroll",hide);};
   },[toolbarHost]);
-  const note = useMemo(() => ({ app, view, path, autoImageNameFromRemark:settings.autoImageNameFromRemark }), [app, path, view,settings.autoImageNameFromRemark]);
+  const note = useMemo(() => ({ app, view, path, autoImageNameFromRemark:settings.autoImageNameFromRemark,editTags:settings.workspaceEnabled?onEditTags:undefined }), [app, path, view,settings.autoImageNameFromRemark,settings.workspaceEnabled,onEditTags]);
   const plugins = useMemo(() => {
     const openLink = (url: string) => {
       if (/^(?:https?:|mailto:|tel:|obsidian:)/i.test(url)) {

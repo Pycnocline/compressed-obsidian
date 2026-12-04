@@ -1,3 +1,4 @@
+import {isStorageIdentifier,type SearchMode} from "./workspace-search-model";
 import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView, type WorkspaceLeaf } from "obsidian";
 import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultProject, readProject, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type QueryRule, type ProjectDetails, type ProjectTask, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
 import {dayKey} from "./dashboard-model";
@@ -64,6 +65,7 @@ export class WorkspaceStore extends Component {
   private recentIds:string[]=[];
   private activeScope = ROOT_SCOPE;
   enabled = true;
+  openSearch?:(query:string,mode:SearchMode)=>void;
   layoutWidth=defaults.workspaceTwoColumnWidth;
   dailyNoteScope=defaults.dailyNoteScope;
   toolbarPreferences=defaults.workspaceToolbar;
@@ -297,7 +299,13 @@ export class WorkspaceStore extends Component {
   resourceFor(file:TFile):Resource{return this.resources.get(this.paths.get(file.path)||"")??this.indexFile(file);}
   resourceAt(path:string):Resource|undefined{const id=this.paths.get(path);return id?this.resources.get(id):undefined;}
   titleFor(file:TFile):string{return this.displayTitle(this.resourceFor(file));}
-  displayTitle(r:Resource):string{const title=r.title||r.path;return r.extension==="link"&&this.hideLinkExtension?title.replace(/\.link$/i,""):title;}
+  displayTitle(r:Resource):string{
+    const managed=isManagedNote(r.path)||!!managedAssetHash(r.path);
+    const aliases=Array.isArray(r.properties.aliases)?r.properties.aliases:typeof r.properties.aliases==="string"?[r.properties.aliases]:[];
+    const logical=[r.title,r.properties.title,...(r.names??[]),...aliases].find((value):value is string=>typeof value==="string"&&!!value.trim()&&(!managed||!isStorageIdentifier(value)));
+    const title=logical||(managed?(r.extension==="md"?tr("Untitled note","未命名笔记"):tr("Untitled attachment","未命名附件")):r.path);
+    return r.extension==="link"&&this.hideLinkExtension?title.replace(/\.link$/i,""):title;
+  }
 
   fileFor(id:string):TFile|null{const r=this.resources.get(id);return r?.available?this.app.vault.getFileByPath(r.path):null;}
   private saveResource(r:ResourceRecord){

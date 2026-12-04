@@ -584,9 +584,6 @@ body.is-mobile:not(.cw-workspace-disabled) .workspace-leaf-content[data-type="ma
 body.is-mobile:not(.cw-workspace-disabled) .workspace-tab-header[data-type="markdown"] .workspace-tab-header-inner-title:not(.cw-title-ready){visibility:hidden!important;}
 body.is-mobile:not(.cw-editor-disabled) .markdown-source-view.is-live-preview .cm-editor:not(.cw-native-ready) .metadata-container{visibility:hidden!important;}
 body:not(.cw-workspace-disabled) .metadata-property[data-property-key="compressed-id"]{display:none!important;}
-body .compressed-title-slot:has(.cw-note-tags-button){display:flex;align-items:center;gap:8px;}
-body .compressed-title-slot:has(.cw-note-tags-button) .inline-title{flex:1;min-width:0;}
-body .cw-note-tags-button{flex:0 0 30px;width:30px;height:30px;min-width:30px;padding:4px;align-self:center;}
 .cw-note-tags-list{display:flex;gap:6px;flex-wrap:wrap;padding-block:8px;}
 .cw-note-tag-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;background:var(--background-modifier-hover);border-radius:var(--radius-s);color:var(--text-normal);}
 .cw-note-tag-chip button{padding:2px;min-width:24px;min-height:24px;box-shadow:none;}
@@ -604,3 +601,14 @@ body .cw-global-search button.cw-search-hit:hover{background:var(--background-mo
 .cw-search-hit-folder,.cw-search-hit-tags,.cw-search-hit-snippet{color:var(--text-muted);font-size:var(--font-ui-smaller);overflow-wrap:anywhere;}
 .cw-search-hit-snippet{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;}
 .cw-search-more{width:100%;margin-block:8px;}
+
+/* The layout control replaces the navigation heading, aligned to its leading column. */
+body .cw-workspace .cw-nav-heading{padding-inline:7px;gap:4px;}
+body .cw-workspace .cw-nav-header-spacer{flex:1 1 0;min-width:0;}
+body .cw-workspace .cw-nav-heading>.cw-layout-toggle{margin-inline-start:0;width:28px;min-width:28px;flex:0 0 28px;}
+
+/* Never present a transient native search result while replacing its leaf. */
+body:not(.cw-workspace-disabled) .workspace-leaf-content[data-type="search"]>.view-content{visibility:hidden!important;}
+.cw-search-modes{display:flex;gap:4px;}
+.cw-search-modes>button{flex:1;min-width:0;box-shadow:none;}
+.cw-search-modes>button[aria-pressed=true]{color:var(--text-on-accent);background:var(--interactive-accent);}

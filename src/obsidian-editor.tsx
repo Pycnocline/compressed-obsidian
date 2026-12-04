@@ -85,6 +85,7 @@ export class NoteEditor {
     private readonly collaborating: (path: string) => boolean,
     private readonly collaborationFor:(path:string)=>CollaborationSession|undefined,
     private readonly richReady:()=>void,
+    private readonly editTags:(view:MarkdownView,path:string)=>void,
   ) {
     const document = cm.dom.ownerDocument;
     this.host = document.createElement("div");
@@ -453,6 +454,7 @@ export class NoteEditor {
         toolbarHost={surface.toolbar}
         contentLabelId={this.contentLabel.id}
         toolbarLabelId={this.toolbarLabel.id}
+        onEditTags={()=>{if(current()&&view.getMode()==="source")this.editTags(view,snapshot.path);}}
         onReady={bridge=>{if(current()){surface.bridge=bridge;if(!surface.ready){surface.ready=true;this.schedule();}}}}
         onChange={(value,initial)=>{
           if(!current())return;
@@ -745,6 +747,6 @@ export class NoteEditor {
   }
 }
 
-export function editorExtension(app: App, getSettings: () => EditorSettings, instances: Set<NoteEditor>, collaborating: (path: string) => boolean, collaborationFor:(path:string)=>CollaborationSession|undefined,richReady:()=>void) {
-  return ViewPlugin.define(cm => new NoteEditor(cm, app, getSettings, instances, collaborating,collaborationFor,richReady));
+export function editorExtension(app: App, getSettings: () => EditorSettings, instances: Set<NoteEditor>, collaborating: (path: string) => boolean, collaborationFor:(path:string)=>CollaborationSession|undefined,richReady:()=>void,editTags:(view:MarkdownView,path:string)=>void) {
+  return ViewPlugin.define(cm => new NoteEditor(cm, app, getSettings, instances, collaborating,collaborationFor,richReady,editTags));
 }

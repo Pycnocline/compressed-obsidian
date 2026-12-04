@@ -1021,6 +1021,8 @@ try {
       if(!wide)await ev('document.querySelector(".cw-list-heading .cw-icon").click()');
       await delay(300);
       await checkPartition("nav",["layout","reorder","calendar","newOrganization","collapse","hidden","migration"]);
+      const navAlign=await ev('(()=>{const h=document.querySelector(".cw-nav-heading"),b=h.firstElementChild,r=b.getBoundingClientRect(),s=document.querySelector(".cw-shortcuts-heading .cw-tree-chevron")?.getBoundingClientRect();return {first:b.dataset.cwActionId,title:!!h.querySelector("strong"),center:s?Math.abs(r.left+r.width/2-s.left-s.width/2):null}})()');
+      assert.equal(navAlign.first,"layout");assert.equal(navAlign.title,false);if(navAlign.center!==null)assert(navAlign.center<=2,JSON.stringify(navAlign));
       await headerAction("calendar","nav",profile);await waitFor(()=>ev('!!document.querySelector(".cw-calendar-wrap.is-open")&&!document.querySelector(".menu .menu-item-title [data-cw-action-id]")'),"calendar in overflow");
       await headerAction("calendar","nav",profile);await waitFor(()=>ev('!document.querySelector(".cw-calendar-wrap.is-open")&&!document.querySelector(".menu .menu-item-title [data-cw-action-id]")'),"calendar closed");
       await updateSettings({workspaceToolbar:preferences});
