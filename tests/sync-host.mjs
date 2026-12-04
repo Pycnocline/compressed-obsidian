@@ -1727,7 +1727,7 @@ try{
         await wait(()=>h.ev(store+".view(window.__imeScope).filter==='AYCD'"),"middle replacement");
         await sleep(500);
         assert.equal(await h.ev(search+".selectionStart"),2);
-        await h.ev("document.querySelector('.cw-search button').click()");
+        await h.ev("document.querySelector('.cw-search button[aria-label=\"Clear search\"]').click()");
         await wait(()=>h.ev(store+".view(window.__imeScope).filter===''&&"+search+".value===''"),"clear search");
         console.log("PASS native IME composition and middle caret",mobile?"phone":"desktop");
         if(mobile)continue;
