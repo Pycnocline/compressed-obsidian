@@ -30,16 +30,18 @@ node server.mjs
 
 ### Web 管理与多仓库
 
-从 0.16.0 起，可配置独立管理账号，使用服务端的 Web UI 创建、停用仓库和管理用户权限，无需手工编辑 accounts.json。请在私有环境变量或 Docker Compose 的本地 .env 中配置：
+Docker Compose 默认启用 Web 管理。首次访问 HTTPS 服务地址的 `/admin/`（根路径会跳转）时，由管理员自行创建用户名和密码，无需预先配置管理员账号。
 
 ```sh
-export SYNC_ADMIN_USERNAME=administrator
-read -r -s SYNC_ADMIN_PASSWORD
-export SYNC_ADMIN_PASSWORD
 docker compose up -d --build
+docker compose exec sync cat /data/.admin-setup-token
 ```
 
-管理员密码至少 16 字符；管理账号不能与同步账号同名。打开 HTTPS 服务地址的 /admin/（根路径会跳转），使用独立管理员账号登录。支持：
+将服务器生成的 64 位十六进制一次性初始化凭证填入网页，并设置管理员用户名、密码和确认密码。管理员密码至少 16 字符，用户名不能与同步账号同名。创建成功后，密码仅以随机盐 scrypt 哈希存储，初始化凭证自动删除，后续访问必须使用新账号登录。禁止在公网开放无凭证的首次注册。
+
+直接运行 Node.js 服务时设置 `SYNC_ADMIN_SETUP=1` 启用相同流程，初始化凭证位于 `SYNC_ROOT/.admin-setup-token`。原有部署的 `SYNC_ADMIN_USERNAME` / `SYNC_ADMIN_PASSWORD` 仍兼容；如需从旧预配置管理员迁移到首次设置模式，移除这两个环境变量并保留原数据卷。已有网页创建的管理员不会因此被重置。设 `SYNC_ADMIN_SETUP=0` 且不配置旧管理员变量可关闭 Web 管理，而不影响已经创建的同步账号。
+
+支持：
 
 - 创建命名仓库、编辑显示名、启用/停用（不删除密文或历史），按仓库统计对象、容量、协作日志和更新时间。
 - 创建独立同步账户、设置可访问仓库、启用/停用、重置密码、授予 GC 权限及删除账户。管理用户密码以随机盐 scrypt 哈希保存；部署配置中的原有账户只读、继续可用。

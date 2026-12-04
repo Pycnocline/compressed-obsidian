@@ -221,7 +221,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const port=Number(process.env.SYNC_PORT??8787),host=process.env.SYNC_HOST??"127.0.0.1";
   const accounts=process.env.SYNC_ACCOUNTS_FILE?JSON.parse(await readFile(process.env.SYNC_ACCOUNTS_FILE,"utf8")):undefined;
-  const admin=process.env.SYNC_ADMIN_USERNAME||process.env.SYNC_ADMIN_PASSWORD?{username:process.env.SYNC_ADMIN_USERNAME,password:process.env.SYNC_ADMIN_PASSWORD}:undefined;
+  const admin=process.env.SYNC_ADMIN_USERNAME||process.env.SYNC_ADMIN_PASSWORD?{username:process.env.SYNC_ADMIN_USERNAME,password:process.env.SYNC_ADMIN_PASSWORD}:process.env.SYNC_ADMIN_SETUP==="1"?{setup:true}:undefined;
   const server=createSyncServer({admin,root:process.env.SYNC_ROOT,username:process.env.SYNC_USERNAME,password:process.env.SYNC_PASSWORD,accounts,maxFileMiB:Number(process.env.SYNC_MAX_FILE_MIB??128),enableGc:process.env.SYNC_ENABLE_GC==="1",turn:process.env.SYNC_TURN_URLS?{urls:process.env.SYNC_TURN_URLS.split(",").map(x=>x.trim()),secret:process.env.SYNC_TURN_SECRET,ttl:Number(process.env.SYNC_TURN_TTL??86400)}:undefined});
   server.listen(port,host,()=>console.log("Compressed Sync listening on "+host+":"+port));
 }

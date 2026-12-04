@@ -25,6 +25,11 @@ const validHash=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 function validate(data,staticUsers){
   if(data?.version!==1||!Array.isArray(data.vaults)||data.vaults.length>256||!Array.isArray(data.users)||data.users.length>256)throw Error("Invalid administration registry");
   const ids=new Set(),users=new Set(staticUsers.map(u=>u.username));
+  if(data.admin!==undefined){
+    const a=data.admin;
+    if(!a||!validUser(a.username)||!validHash(a.salt)||!validHash(a.hash)||users.has(a.username))throw Error("Invalid persisted administrator");
+    users.add(a.username);
+  }
   for(const v of data.vaults){
     if(!validVault(v.id)||!validLabel(v.name)||typeof v.enabled!=="boolean"||ids.has(v.id))throw Error("Invalid repository registry");
     ids.add(v.id);
@@ -61,16 +66,33 @@ async function stats(root,id){
  * Registry is atomic and local to the encrypted object storage volume. */
 export function createAdministration({root,staticUsers,admin,enableGc}){
   const enabled=!!admin;
-  if(enabled&&(!validUser(admin.username)||!validPassword(admin.password)))throw Error("Admin username and password (at least 16 characters) required");
-  if(enabled&&staticUsers.some(u=>u.username===admin.username))throw Error("Use a separate administration account");
-  const file=join(root,".admin-registry.json");
-  let data=empty(),generation=0,queue=Promise.resolve(),revoke=()=>{},verifying=0;
+  const setupMode=admin?.setup===true;
+  if(enabled&&!setupMode&&(!validUser(admin.username)||!validPassword(admin.password)))throw Error("Admin username and password (at least 16 characters) required");
+  if(enabled&&!setupMode&&staticUsers.some(u=>u.username===admin.username))throw Error("Use a separate administration account");
+  const file=join(root,".admin-registry.json"),tokenFile=join(root,".admin-setup-token");
+  let data=empty(),generation=0,queue=Promise.resolve(),revoke=()=>{},verifying=0,setupToken="";
+  const removeSetupToken=async()=>{try{await unlink(tokenFile);}catch(e){if(e.code!=="ENOENT")console.warn("Could not remove obsolete setup token file");}};
   const cache=new Map();
   const ready=(async()=>{
     // Load managed credentials even if the web administration endpoint was
     // disabled later, so existing clients do not unexpectedly lose access.
-    try{const s=await stat(file);if(s.size>1024*1024)throw Error("Administration registry too large");data=validate(JSON.parse(await readFile(file,"utf8")),staticUsers);if(enabled&&data.users.some(u=>u.username===admin.username))throw Error("Administration account conflicts with a managed sync account");}
+    try{const s=await stat(file);if(s.size>1024*1024)throw Error("Administration registry too large");data=validate(JSON.parse(await readFile(file,"utf8")),staticUsers);}
     catch(e){if(e.code!=="ENOENT")throw e;}
+    if(data.admin){await removeSetupToken();return;}
+    if(!enabled)return;
+    if(!setupMode){
+      if(data.users.some(u=>u.username===admin.username))throw Error("Administration account conflicts with a managed sync account");
+      return;
+    }
+    await mkdir(root,{recursive:true,mode:0o700});
+    try{setupToken=(await readFile(tokenFile,"utf8")).trim();}
+    catch(e){
+      if(e.code!=="ENOENT")throw e;
+      setupToken=randomBytes(32).toString("hex");
+      const h=await open(tokenFile,"wx",0o600);
+      try{await h.writeFile(setupToken+"\n");await h.sync();}finally{await h.close();}
+    }
+    if(!validHash(setupToken))throw Error("Invalid initialization token file");
   })();
   // Mark the rejection observed; every endpoint still awaits the same promise.
   void ready.catch(()=>{});
@@ -94,16 +116,23 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
     if(legacy){if(!same(auth,legacy.token)||namespace&&!legacy.vaults.has("*")&&!legacy.vaults.has(namespace))return null;return legacy;}
     const user=data.users.find(u=>u.username===username&&u.enabled);
     if(!user||namespace&&!user.vaults.includes(namespace))return null;
-    const key=digest(auth).toString("hex"),hit=cache.get(key),rev=generation;
-    if(!hit||hit<Date.now()){
-      if(verifying>=8)return null;
-      verifying++;let actual;
-      try{actual=await derive(password,Buffer.from(user.salt,"hex"),32);}finally{verifying--;}
-      if(generation!==rev||!timingSafeEqual(actual,Buffer.from(user.hash,"hex")))return null;
-      if(cache.size>=512)cache.delete(cache.keys().next().value);
-      cache.set(key,Date.now()+5*60*1000);
-    }
+    if(!await verifyHash("sync",auth,password,user))return null;
     return {username:user.username,vaults:new Set(user.vaults),gc:enableGc&&user.gc};
+  }
+  async function verifyHash(domain,auth,password,record){
+    const key=domain+":"+digest(auth).toString("hex"),hit=cache.get(key),rev=generation;
+    if(hit&&hit>=Date.now())return true;
+    if(verifying>=8)return false;
+    verifying++;let actual;
+    try{actual=await derive(password,Buffer.from(record.salt,"hex"),32);}finally{verifying--;}
+    if(generation!==rev||!timingSafeEqual(actual,Buffer.from(record.hash,"hex")))return false;
+    if(cache.size>=512)cache.delete(cache.keys().next().value);
+    cache.set(key,Date.now()+5*60*1000);return true;
+  }
+  const sameOriginWrite=req=>req.headers["x-cw-admin"]==="1"&&/^application\/json(?:;|$)/i.test(req.headers["content-type"]??"")&&req.headers["sec-fetch-site"]!=="cross-site"&&(!req.headers.origin||sameOrigin(req.headers.origin,req.headers.host));
+  async function staticPage(res,name){
+    const body=await readFile(new URL("./admin-ui/"+name,import.meta.url));
+    res.writeHead(200,{"Content-Type":name.endsWith(".js")?"text/javascript; charset=utf-8":name.endsWith(".css")?"text/css; charset=utf-8":"text/html; charset=utf-8","Content-Length":body.length,"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY"});res.end(body);return true;
   }
   async function repositories(){
     const entries=await readdir(root,{withFileTypes:true}).catch(e=>{if(e.code==="ENOENT")return [];throw e;});
@@ -120,15 +149,34 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
     }
     if(route!=="/admin"&&!route.startsWith("/admin/"))return false;
     if(!enabled){json(res,404,{error:"Administration is disabled"});return true;}
-    if(!same(req.headers.authorization??"",basic(admin.username,admin.password))){
+    await ready;
+    const needsSetup=setupMode&&!data.admin;
+    if(route==="/admin/api/setup"){
+      if(!needsSetup){json(res,409,{error:"Administration is already initialized"});return true;}
+      if(req.method!=="POST"){json(res,405,{error:"POST required"});return true;}
+      if(!sameOriginWrite(req)){json(res,403,{error:"Same-origin initialization request required"});return true;}
+      const input=await readBody(req);
+      if(!input||typeof input!=="object"||typeof input.token!=="string"||!validHash(input.token)||!same(input.token,setupToken)){json(res,403,{error:"Invalid initialization token"});return true;}
+      if(!validUser(input.username)||input.username!==input.username.trim()||!validPassword(input.password)){json(res,400,{error:"Enter a valid username and password of at least 16 characters"});return true;}
+      await serialized(async()=>{
+        if(data.admin)throw fail("Administration is already initialized",409);
+        if(staticUsers.some(u=>u.username===input.username)||data.users.some(u=>u.username===input.username))throw fail("Choose a username different from sync accounts");
+        const salt=randomBytes(32).toString("hex"),hash=(await derive(input.password,Buffer.from(salt,"hex"),32)).toString("hex");
+        await persist({...data,admin:{username:input.username,salt,hash}});
+        setupToken="";await removeSetupToken();
+      });
+      json(res,201,{ok:true});return true;
+    }
+    if(needsSetup){
+      if(req.method==="GET"&&["/admin","/admin/","/admin/setup.js","/admin/style.css"].includes(route))return staticPage(res,route.endsWith(".js")?"setup.js":route.endsWith(".css")?"style.css":"setup.html");
+      json(res,403,{error:"Create the administrator before using management"});return true;
+    }
+    const auth=req.headers.authorization??"",stored=data.admin,parsed=parseBasic(auth);
+    const authorized=stored?!!parsed&&parsed.username===stored.username&&await verifyHash("admin",auth,parsed.password,stored):same(auth,basic(admin.username,admin.password));
+    if(!authorized){
       res.writeHead(401,{"WWW-Authenticate":'Basic realm="Compressed Sync Administration"',"Cache-Control":"no-store"});res.end("Administration authentication required");return true;
     }
-    await ready;
-    if(req.method==="GET"&&["/admin","/admin/","/admin/app.js","/admin/style.css"].includes(route)){
-      const name=route.endsWith(".js")?"app.js":route.endsWith(".css")?"style.css":"index.html";
-      const body=await readFile(new URL("./admin-ui/"+name,import.meta.url));
-      res.writeHead(200,{"Content-Type":name.endsWith(".js")?"text/javascript; charset=utf-8":name.endsWith(".css")?"text/css; charset=utf-8":"text/html; charset=utf-8","Content-Length":body.length,"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY"});res.end(body);return true;
-    }
+    if(req.method==="GET"&&["/admin","/admin/","/admin/app.js","/admin/style.css"].includes(route))return staticPage(res,route.endsWith(".js")?"app.js":route.endsWith(".css")?"style.css":"index.html");
     if(route==="/admin/api/state"&&req.method==="GET"){
       const vaults=await repositories();
       json(res,200,{vaults,users:[...staticUsers.map(u=>({username:u.username,vaults:[...u.vaults],gc:u.gc,enabled:true,managed:false})),...data.users.map(({username,vaults,gc,enabled})=>({username,vaults,gc,enabled,managed:true}))],gcEnabled:enableGc});return true;
@@ -141,7 +189,7 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
     if(req.method!=="POST"||!["/admin/api/vault","/admin/api/account","/admin/api/account-delete"].includes(route)){json(res,404,{error:"Unknown administration endpoint"});return true;}
     // Basic authentication is automatically sent by browsers. Require a
     // non-simple same-origin JSON request to prevent cross-origin form/CSRF.
-    if(req.headers["x-cw-admin"]!=="1"||!/^application\/json(?:;|$)/i.test(req.headers["content-type"]??"")||req.headers["sec-fetch-site"]==="cross-site"||req.headers.origin&&!sameOrigin(req.headers.origin,req.headers.host)){json(res,403,{error:"Same-origin administration request required"});return true;}
+    if(!sameOriginWrite(req)){json(res,403,{error:"Same-origin administration request required"});return true;}
     const input=await readBody(req);
     await serialized(async()=>{
       const next=structuredClone(data);
@@ -154,7 +202,7 @@ export function createAdministration({root,staticUsers,admin,enableGc}){
         await persist(next);
         if(!item.enabled)revoke(undefined,item.id);
       }else{
-        if(!validUser(input.username)||staticUsers.some(u=>u.username===input.username)||input.username===admin.username)throw fail("Static or administration accounts are not editable here");
+        if(!validUser(input.username)||staticUsers.some(u=>u.username===input.username)||input.username===(data.admin?.username??admin.username))throw fail("Static or administration accounts are not editable here");
         const previous=next.users.find(u=>u.username===input.username);
         if(route.endsWith("-delete")){
           if(!previous)throw fail("Managed account not found",404);

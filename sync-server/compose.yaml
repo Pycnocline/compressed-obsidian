@@ -6,6 +6,7 @@ services:
     ports:
       - "${SYNC_BIND:-127.0.0.1}:8787:8787"
     environment:
+      SYNC_ADMIN_SETUP: "${SYNC_ADMIN_SETUP:-1}"
       SYNC_ADMIN_USERNAME: "${SYNC_ADMIN_USERNAME:-}"
       SYNC_ADMIN_PASSWORD: "${SYNC_ADMIN_PASSWORD:-}"
       SYNC_USERNAME: "${SYNC_USERNAME:-}"
