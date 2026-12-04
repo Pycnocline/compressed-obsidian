@@ -318,7 +318,7 @@ export class SyncEngine {
     };
     // Validate the workspace index before downloading anything else.
     const index=incoming.get(INDEX_KEY);
-    if(index){const bytes=await remote.getBlob(index,head.salt);readIndex(decodeText(bytes));await this.storage.put(index.hash,bytes);}
+    if(index){const bytes=await remote.getBlob(index,head.salt);validateWorkspaceIndex(decodeText(bytes));await this.storage.put(index.hash,bytes);}
     if(safety.length)await this.protectSync(safety);
     for(const entry of gone)if(!current.has(entry.path)){previous.delete(entry.path);cache.delete(entry.path);}
     await persist(true);
@@ -386,7 +386,7 @@ export class SyncEngine {
     if(initialMode==="create"&&(!baseline||baseline.joining)&&head.etag)throw Error("Remote repository already exists. Choose Join existing repository or Merge local and remote.");
     if(initialMode==="join"&&(!baseline||baseline.joining)){
       if(resolution)throw Error("Complete the initial download before resolving ordinary sync conflicts");
-      if(localIndex)readIndex(decodeText(await this.storage.get(localIndex)));
+      if(localIndex)validateWorkspaceIndex(decodeText(await this.storage.get(localIndex)));
       return this.receiveInitial(remote,scope,head,local,baseline,paused);
     }
     const base=entriesByPath(baseline?.entries??[]),l=entriesByPath(local),target=entriesByPath(head.entries);
@@ -726,10 +726,10 @@ export class SyncEngine {
       // same CAS transaction. Independent titles, groups and tags stay intact.
       let adjustedIndex:Entry|undefined;
       if(keep==="local"&&remoteIndex&&canonicalPaths.size&&!selectedPaths.has(INDEX_KEY)){
-        const original=decodeText(await this.storage.get(remoteIndex));
+        const raw=await this.storage.get(remoteIndex);
         let adjusted:string|undefined;
-        try{adjusted=retargetWorkspaceIndex(original,canonicalPaths);}catch{/* damaged or colliding index remains a separate manual conflict */}
-        if(adjusted!==undefined&&adjusted!==original){
+        try{const original=decodeText(raw),next=retargetWorkspaceIndex(original,canonicalPaths);if(next!==original)adjusted=next;}catch{/* damaged or colliding index remains a separate manual conflict */}
+        if(adjusted!==undefined){
           const bytes=textBytes(adjusted);
           adjustedIndex={...remoteIndex,size:bytes.byteLength,hash:await sha256(bytes)};
           this.assertSizes([adjustedIndex]);await this.storage.put(adjustedIndex.hash,bytes,true);
@@ -766,10 +766,10 @@ export class SyncEngine {
         // deletion/create fallback, align only the matching stable records.
         if(keep==="remote"&&localIndex&&canonicalPaths.size&&!selectedPaths.has(INDEX_KEY)){
           await this.source.flush();
-          const current=await this.source.read(INDEX_KEY),original=decodeText(current.bytes);
+          const current=await this.source.read(INDEX_KEY);
           let adjusted:string|undefined;
-          try{adjusted=retargetWorkspaceIndex(original,canonicalPaths);}catch{/* review remaining metadata conflict separately */}
-          if(adjusted!==undefined&&adjusted!==original){
+          try{const original=decodeText(current.bytes),next=retargetWorkspaceIndex(original,canonicalPaths);if(next!==original)adjusted=next;}catch{/* review remaining metadata conflict separately */}
+          if(adjusted!==undefined){
             const expected={path:INDEX_KEY,hash:await sha256(current.bytes),size:current.size},bytes=textBytes(adjusted),target={path:INDEX_KEY,hash:await sha256(bytes),size:bytes.byteLength};
             this.assertSizes([target]);await this.storage.put(expected.hash,current.bytes,true);
             // Also protect changes generated after the initial full snapshot.

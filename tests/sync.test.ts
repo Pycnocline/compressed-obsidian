@@ -797,3 +797,26 @@ test("divergent path resolution aligns the workspace index without replacing unr
     await assertConflictBackups(sb,index(local,"Original",["local alias"]),index(remote,"Remote title"),INDEX_KEY);
   });
 });
+
+
+test("invalid UTF-8 index does not trap an independent rename conflict",async t=>{
+  const create=await conflictFixture(t);
+  for(const damaged of ["local","remote"] as const)await t.test(damaged,async()=>{
+    const {a,b,A,B,ra,rb}=create(),old="vault/Old.md",local="vault/Local.md",remote="vault/Remote.md",id="stable";
+    const index=JSON.stringify(emptyIndex()),invalid=new Uint8Array([255,254,253]).buffer;
+    a.set(old,"ancestor");a.files.get(old)!.id=id;a.set(INDEX_KEY,index);
+    await A.sync(ra,scope);await B.sync(rb,scope);
+    moveMemory(a,A,old,remote,"remote version");moveMemory(b,B,old,local,"local version");await A.sync(ra,scope);
+    if(damaged==="remote"){
+      const head=await ra.head(),e={path:INDEX_KEY,hash:await sha256(invalid),size:invalid.byteLength};
+      await ra.putBlob(e,invalid,head.salt);await ra.commit(head,[...head.entries.filter(e=>e.path!==INDEX_KEY),e]);
+    }else{
+      b.files.get(INDEX_KEY)!.bytes=invalid;b.files.get(INDEX_KEY)!.size=invalid.byteLength;B.mark(INDEX_KEY);
+    }
+    const r=await B.sync(rb,scope),group=r.conflicts.filter(c=>c.group);assert(group.length>=2,JSON.stringify(r));
+    const keep=damaged==="remote"?"local":"remote";
+    const resolved=await B.sync(rb,scope,choice(group[0]!,keep,group));assert.deepEqual(resolved.errors,[],JSON.stringify(resolved));
+    const follow=await B.sync(rb,scope),c=follow.conflicts.find(c=>c.path===INDEX_KEY);assert(c,JSON.stringify(follow));
+    const result=await B.sync(rb,scope,choice(c,keep));assert.deepEqual(result.errors,[],JSON.stringify(result));assert.equal(b.text(INDEX_KEY),index);
+  });
+});
