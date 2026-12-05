@@ -1380,6 +1380,29 @@ try{
         const width=()=>h.ev("document.querySelector('.compressed-collab-indicator-phone:not([hidden])')?.getBoundingClientRect().width||0");
         const statusGeometry=()=>h.ev("(()=>{const e=document.querySelector('.compressed-collab-indicator-phone:not([hidden])');if(!e)return null;const h=e.parentElement,l=h.querySelector('.view-header-left'),r=h.querySelector('.view-actions'),t=h.querySelector('.compressed-toolbar-slot:not([hidden])'),v=[...e.children].find(x=>getComputedStyle(x).display!=='none');const a=e.getBoundingClientRect(),b=l.getBoundingClientRect(),c=r.getBoundingClientRect();return {w:a.width,available:c.left-b.right,gap:parseFloat(getComputedStyle(h).columnGap)||0,full:!!v&&v.scrollWidth<=v.clientWidth+1,inside:a.left>=b.right-1&&a.right<=c.left+1,toolbar:!!t}})()");
         const checkStatus=async()=>{const g=await statusGeometry();assert(g?.inside&&g.full,JSON.stringify(g));if(!g.toolbar)assert(g.w>=g.available-2*g.gap-2,JSON.stringify(g));return g;};
+        if(mobile){
+          await toolbar("keyboard");
+          await wait(async()=>{const g=await statusGeometry();return g&&!g.toolbar&&g.full;},"keyboard layout settled");
+          const immediate=await h.ev(expression(`const c=${controller},indicator=${appPlugin}.collaborationIndicator,original=c.collaborationStatus;
+            c.collaborationStatus=()=>({state:"connecting",label:"Waiting for collaboration",detail:"fixture"});
+            indicator.refresh();
+            const phone=document.querySelector(".compressed-collab-indicator-phone"),header=phone.parentElement,actions=header.querySelector(".view-actions");
+            const slot=document.createElement("div");slot.className="compressed-toolbar-slot";
+            const sample=()=>{const child=[...phone.children].find(e=>getComputedStyle(e).display!=="none");return {compact:phone.classList.contains("compressed-collab-short"),fits:!!child&&child.scrollWidth<=child.clientWidth+1,width:phone.clientWidth};};
+            const flush=async()=>{await Promise.resolve();await Promise.resolve();};
+            try{
+              const wide=sample();actions.before(slot);await flush();const narrow=sample();
+              slot.hidden=true;await flush();const hidden=sample();
+              slot.hidden=false;await flush();const shown=sample();
+              slot.remove();await flush();const removed=sample();
+              return {wide,narrow,hidden,shown,removed};
+            }finally{slot.remove();c.collaborationStatus=original;indicator.refresh();}
+          `));
+          assert(immediate.wide.fits&&!immediate.wide.compact,JSON.stringify(immediate));
+          for(const key of ["narrow","shown"])assert(immediate[key].compact&&immediate[key].fits,JSON.stringify(immediate));
+          for(const key of ["hidden","removed"])assert(immediate[key].fits&&!immediate[key].compact&&immediate[key].width===immediate.wide.width,JSON.stringify(immediate));
+          console.log("PASS collaboration label fits synchronously on header toolbar mount, hide, show and removal");
+        }
         for(const position of mobile?["keyboard","header"]:["header"]){
           await toolbar(position);
           await wait(()=>h.ev("!!"+tagButton+"&&!!"+tagButton+".closest('.compressed-toolbar')"),"tag belongs to editor toolbar");

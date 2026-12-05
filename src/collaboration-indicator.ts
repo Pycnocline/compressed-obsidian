@@ -15,6 +15,8 @@ export class CollaborationIndicator {
   private unsubscribeController:()=>void;
   private observer:MutationObserver;
   private headerObserver:MutationObserver;
+  private toolbarObserver:MutationObserver;
+  private toolbar?:HTMLElement;
   private widthObserver:ResizeObserver;
   private frame?:number;
   private disposed=false;
@@ -34,7 +36,8 @@ export class CollaborationIndicator {
     }
     this.unsubscribeController=controller.subscribe(this.schedule);
     this.observer=new MutationObserver(this.schedule);
-    this.headerObserver=new MutationObserver(this.schedule);
+    this.headerObserver=new MutationObserver(this.headerLayoutChanged);
+    this.toolbarObserver=new MutationObserver(this.headerLayoutChanged);
     this.widthObserver=new ResizeObserver(()=>this.fitPhoneLabel());
     this.widthObserver.observe(this.phone);
     this.observer.observe(desktop.ownerDocument.body,{attributes:true,attributeFilter:["class"]});
@@ -43,6 +46,21 @@ export class CollaborationIndicator {
     if(this.disposed||this.frame!==undefined)return;
     this.frame=requestAnimationFrame(()=>{this.frame=undefined;this.refresh();});
   };
+  /** Header edits are delivered in a microtask, before the next paint. A
+   * ResizeObserver/animation frame alone is too late when the editor moves
+   * its toolbar into the header or toggles its visibility. */
+  private readonly headerLayoutChanged=()=>{
+    if(this.disposed)return;
+    this.watchToolbar();
+    this.fitPhoneLabel();
+    this.schedule();
+  };
+  private watchToolbar(){
+    const toolbar=this.header?.querySelector<HTMLElement>(":scope > .compressed-toolbar-slot")??undefined;
+    if(toolbar===this.toolbar)return;
+    this.toolbarObserver.disconnect();this.toolbar=toolbar;
+    if(toolbar)this.toolbarObserver.observe(toolbar,{attributes:true,attributeFilter:["hidden","class"]});
+  }
   private readonly showDetails=()=>{
     const view=this.view,path=view?.file?.path;
     if(!path)return;
@@ -59,6 +77,7 @@ export class CollaborationIndicator {
     if(this.header!==header){
       this.headerObserver.disconnect();this.header?.classList.remove("compressed-collab-header");this.phone.remove();this.header=header??undefined;
       if(header)this.headerObserver.observe(header,{childList:true,attributes:true,attributeFilter:["class"]});
+      this.watchToolbar();
     }
     this.render();
   }
@@ -110,7 +129,7 @@ export class CollaborationIndicator {
   }
   dispose(){
     this.disposed=true;if(this.frame!==undefined)cancelAnimationFrame(this.frame);
-    this.unsubscribe?.();this.unsubscribeController();this.observer.disconnect();this.headerObserver.disconnect();this.widthObserver.disconnect();
+    this.unsubscribe?.();this.unsubscribeController();this.observer.disconnect();this.headerObserver.disconnect();this.toolbarObserver.disconnect();this.widthObserver.disconnect();
     this.header?.classList.remove("compressed-collab-header");this.phone.remove();this.desktop.remove();
   }
 }
