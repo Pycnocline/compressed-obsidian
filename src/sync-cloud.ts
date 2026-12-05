@@ -1,3 +1,4 @@
+import {parseRecord,isRecord,isList,optionalRecord,isString,isFiniteNumber,recordList,stringValue} from "./data-validation.ts";
 import {RemoteThrottle,type Transport,type HttpRequest,type HttpResponse} from "./sync-remote.ts";
 import {decodeText,textBytes,sha256,normalizeRemoteUrl,MAX_GC_BYTES,MAX_GC_OBJECTS,MAX_FILE_BYTES} from "./sync-model.ts";
 export type CloudKind="onedrive"|"gdrive";
@@ -5,7 +6,7 @@ type OAuth={accessToken?:string;refreshToken?:string;clientId?:string;clientSecr
 const empty=()=>new ArrayBuffer(0);
 const res=(status:number,headers:Record<string,string>={},arrayBuffer=empty()):HttpResponse=>({status,headers,arrayBuffer});
 const hdr=(r:HttpResponse|HttpRequest,name:string)=>Object.entries(r.headers).find(([k])=>k.toLowerCase()===name.toLowerCase())?.[1];
-const json=(r:HttpResponse)=>JSON.parse(decodeText(r.arrayBuffer));
+const json=(r:HttpResponse)=>parseRecord(decodeText(r.arrayBuffer));
 const good=(r:HttpResponse,action:string,codes=[200,201,204])=>{if(!codes.includes(r.status))throw Error(action+" failed (HTTP "+r.status+")");return r;};
 const fileName=/^(?:[bh]-[a-f0-9]{64}|probe-[a-f0-9]{32}|head\.json|gc)$/;
 const immutable=/^[bh]-[a-f0-9]{64}$/;
@@ -16,10 +17,14 @@ function validateOAuth(secret:string):OAuth{
   const value=secret.trim();if(!value)throw Error("Set the OAuth credentials");
   let config:OAuth;
   if(value.startsWith("{")){
-    config=JSON.parse(value);
-    if(!config||typeof config!=="object"||Array.isArray(config))throw Error("Invalid OAuth credentials");
+    const record=parseRecord(value,"Invalid OAuth credentials");
+    config={};
+    for(const key of ["accessToken","refreshToken","clientId","clientSecret","tenant"] as const){
+      const field=record[key];if(field!==undefined){if(typeof field!=="string")throw Error("Invalid OAuth credential field: "+key);config[key]=field;}
+    }
+    if(record.expiresAt!==undefined){if(!isFiniteNumber(record.expiresAt))throw Error("Invalid OAuth expiry");config.expiresAt=record.expiresAt;}
   }else config={accessToken:value};
-  for(const key of ["accessToken","refreshToken","clientId","clientSecret","tenant"] as const)if(config[key]!==undefined&&(typeof config[key]!=="string"||!config[key]||config[key]!.length>32768||/[\r\n]/.test(config[key]!)))throw Error("Invalid OAuth credential field: "+key);
+  for(const key of ["accessToken","refreshToken","clientId","clientSecret","tenant"] as const)if(config[key]!==undefined&&(typeof config[key]!=="string"||!config[key]||config[key].length>32768||/[\r\n]/.test(config[key])))throw Error("Invalid OAuth credential field: "+key);
   if(!config.accessToken&&(!config.refreshToken||!config.clientId))throw Error("Set an access token or refresh token and OAuth client ID");
   if(config.refreshToken&&!config.clientId)throw Error("A refresh token requires its OAuth client ID");
   return config;
@@ -40,7 +45,7 @@ class OAuthClient{
     const result=await this.raw(req);
     let limited=result.status===429||result.status===503;
     if(this.kind==="gdrive"&&result.status===403){
-      try{limited=Array.isArray(json(result).error?.errors)&&json(result).error.errors.some((e:any)=>["rateLimitExceeded","userRateLimitExceeded","sharingRateLimitExceeded"].includes(e.reason));}catch{}
+      try{limited=recordList(optionalRecord(json(result).error).errors).some(e=>isString(e.reason)&&["rateLimitExceeded","userRateLimitExceeded","sharingRateLimitExceeded"].includes(e.reason));}catch{/* A non-JSON error response is handled by the HTTP status. */}
     }
     if(limited){
       const value=hdr(result,"retry-after")?.trim(),now=Date.now();
@@ -62,7 +67,7 @@ class OAuthClient{
       if(c.clientSecret)params.set("client_secret",c.clientSecret);
       const result=await this.send({url,method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:textBytes(params.toString())});
       good(result,"OAuth refresh");const row=json(result);
-      if(typeof row.access_token!=="string"||!row.access_token||!Number.isFinite(row.expires_in))throw Error("Invalid OAuth token response");
+      if(typeof row.access_token!=="string"||!row.access_token||!isFiniteNumber(row.expires_in))throw Error("Invalid OAuth token response");
       c.accessToken=row.access_token;c.expiresAt=Date.now()+row.expires_in*1000;
       if(typeof row.refresh_token==="string"&&row.refresh_token)c.refreshToken=row.refresh_token;
       await this.persist?.(JSON.stringify(c));
@@ -107,9 +112,10 @@ class GraphObjects implements Objects {
     const base=cloudFolder("onedrive",url).replace(/\/$/,"");
     this.root=base.slice(0,base.lastIndexOf("/items/")+7);this.folder=base.slice(base.lastIndexOf("/")+1);
   }
-  private item(row:any):CloudItem{
-    if(!row||typeof row.id!=="string"||!safeId.test(row.id)||typeof row.name!=="string"||!strong(row.eTag)||row.folder||row.parentReference?.id!==this.folder)throw Error("Invalid OneDrive object metadata");
-    return {id:row.id,name:row.name,etag:row.eTag,size:Number(row.size)||0,modified:Date.parse(row.lastModifiedDateTime)||0,download:row["@microsoft.graph.downloadUrl"]};
+  private item(value:unknown):CloudItem{
+    const row=optionalRecord(value);
+    if(!row||typeof row.id!=="string"||!safeId.test(row.id)||typeof row.name!=="string"||!strong(row.eTag)||row.folder||optionalRecord(row.parentReference).id!==this.folder)throw Error("Invalid OneDrive object metadata");
+    return {id:row.id,name:row.name,etag:row.eTag,size:Number(row.size)||0,modified:Date.parse(stringValue(row.lastModifiedDateTime))||0,download:typeof row["@microsoft.graph.downloadUrl"]==="string"?row["@microsoft.graph.downloadUrl"]:undefined};
   }
   async get(id:string){if(!safeId.test(id))throw Error("Invalid OneDrive item ID");const r=await this.oauth.request(this.root+encodeURIComponent(id));if(r.status===404)return;return this.item(json(good(r,"Read OneDrive item")));}
   async lookup(name:string){if(!cloudName.test(name))throw Error("Invalid cloud object name");const r=await this.oauth.request(this.root+this.folder+":/"+encodeURIComponent(name));if(r.status===404)return;return this.item(json(good(r,"Find OneDrive object")));}
@@ -118,8 +124,8 @@ class GraphObjects implements Objects {
     while(url){
       if(++pages>1000)throw Error("OneDrive listing limit");
       const data=json(good(await this.oauth.request(url),"List OneDrive folder"));
-      if(!Array.isArray(data.value))throw Error("Invalid OneDrive listing");
-      for(const row of data.value)if(typeof row.name==="string"&&cloudName.test(row.name))result.push(this.item(row));
+      if(!isList(data.value))throw Error("Invalid OneDrive listing");
+      for(const row of data.value)if(isRecord(row)&&typeof row.name==="string"&&cloudName.test(row.name))result.push(this.item(row));
       if(result.length>MAX_GC_OBJECTS*2)throw Error("Cloud folder object limit");
       url=typeof data["@odata.nextLink"]==="string"?data["@odata.nextLink"]:"";
     }
@@ -140,10 +146,10 @@ class GraphObjects implements Objects {
       if(r.status===409||r.status===412)return;
       if(r.status===200||r.status===201){
         if(end!==total)throw Error("OneDrive committed before all bytes were sent");
-        const row=json(r);return row.parentReference?.id?this.item(row):await this.get(row.id);
+        const row=json(r);return optionalRecord(row.parentReference).id?this.item(row):await this.get(stringValue(row.id));
       }
       if(r.status!==202)good(r,"Upload OneDrive object");
-      const next=json(r).nextExpectedRanges?.[0];
+      const ranges=json(r).nextExpectedRanges,next=isList(ranges)?ranges[0]:undefined;
       if(typeof next!=="string"||Number(next.split("-")[0])!==end)throw Error("Unexpected OneDrive upload range");
       offset=end;
     }
@@ -168,9 +174,10 @@ const GFIELDS="id,title,etag,fileSize,modifiedDate,parents(id),mimeType,labels(t
 class GoogleObjects implements Objects {
   private readonly folder:string;
   constructor(private oauth:OAuthClient,url:string){this.folder=new URL(cloudFolder("gdrive",url)).pathname.split("/")[3]!;}
-  private item(row:any):CloudItem{
-    if(!row||typeof row.id!=="string"||!safeId.test(row.id)||typeof row.title!=="string"||!strong(row.etag)||row.mimeType==="application/vnd.google-apps.folder"||row.labels?.trashed||!row.parents?.some((p:any)=>p.id===this.folder))throw Error("Invalid Google Drive object metadata");
-    return {id:row.id,name:row.title,etag:row.etag,size:Number(row.fileSize)||0,modified:Date.parse(row.modifiedDate)||0};
+  private item(value:unknown):CloudItem{
+    const row=optionalRecord(value);
+    if(!row||typeof row.id!=="string"||!safeId.test(row.id)||typeof row.title!=="string"||!strong(row.etag)||row.mimeType==="application/vnd.google-apps.folder"||optionalRecord(row.labels).trashed||!recordList(row.parents).some(p=>p.id===this.folder))throw Error("Invalid Google Drive object metadata");
+    return {id:row.id,name:row.title,etag:row.etag,size:Number(row.fileSize)||0,modified:Date.parse(stringValue(row.modifiedDate))||0};
   }
   private async find(name?:string){
     if(name&&!cloudName.test(name))throw Error("Invalid cloud object name");
@@ -179,9 +186,9 @@ class GoogleObjects implements Objects {
       if(++pages>1000)throw Error("Google Drive listing limit");
       const params=new URLSearchParams({q:"'"+this.folder+"' in parents and trashed = false"+(name?" and title = '"+name+"'":""),maxResults:"1000",supportsAllDrives:"true",includeItemsFromAllDrives:"true",fields:"nextPageToken,items("+GFIELDS+")"});
       if(page)params.set("pageToken",page);
-      const row=json(good(await this.oauth.request(GAPI+"?"+params),"List Google Drive folder"));
-      if(!Array.isArray(row.items))throw Error("Invalid Google Drive listing");
-      for(const item of row.items)if(typeof item.title==="string"&&cloudName.test(item.title))result.push(this.item(item));
+      const row=json(good(await this.oauth.request(GAPI+"?"+params.toString()),"List Google Drive folder"));
+      if(!isList(row.items))throw Error("Invalid Google Drive listing");
+      for(const item of row.items)if(isRecord(item)&&typeof item.title==="string"&&cloudName.test(item.title))result.push(this.item(item));
       if(result.length>MAX_GC_OBJECTS*2)throw Error("Cloud folder object limit");
       page=typeof row.nextPageToken==="string"?row.nextPageToken:"";
     }while(page);
@@ -205,7 +212,7 @@ class GoogleObjects implements Objects {
     while(offset<total){
       const end=Math.min(total,offset+chunk);
       const r=await this.oauth.transfer(upload,"PUT",{"Content-Type":"application/octet-stream","Content-Range":"bytes "+offset+"-"+(end-1)+"/"+total},data.slice(offset,end));
-      if(r.status===200||r.status===201){if(end!==total)throw Error("Google Drive committed before all bytes were sent");const row=json(r);return row.parents?.length?this.item(row):await this.get(row.id);}
+      if(r.status===200||r.status===201){if(end!==total)throw Error("Google Drive committed before all bytes were sent");const row=json(r);return recordList(row.parents).length?this.item(row):await this.get(stringValue(row.id));}
       if(r.status!==308)good(r,"Upload Google Drive object");
       const range=hdr(r,"range");if(!range||Number(range.split("-").slice(-1)[0])!==end-1)throw Error("Unexpected Google Drive upload range");
       offset=end;
@@ -329,14 +336,14 @@ class CloudRepository{
   private async gc(req:HttpRequest):Promise<HttpResponse>{
     if(req.method==="GET"){await this.anchorItem();return res(200,{},textBytes(JSON.stringify({version:1,graceMs:86400000})));}
     if(req.method!=="POST"||!req.body||req.body.byteLength>MAX_GC_BYTES)return res(400);
-    const plan=JSON.parse(decodeText(req.body)),anchor=await this.anchorItem();
+    const plan=parseRecord(decodeText(req.body)),anchor=await this.anchorItem();
     if(anchor.name.startsWith("cw-head-gc-"))return res(423);
     if(hdr(req,"if-match")!==anchor.etag)return res(412);
-    if(plan.version!==1||typeof plan.head!=="string"||!Array.isArray(plan.keep)||plan.keep.length>MAX_GC_OBJECTS||plan.keep.some((n:unknown)=>typeof n!=="string"||!immutable.test(n)))return res(400);
+    if(plan.version!==1||typeof plan.head!=="string"||!isList(plan.keep)||plan.keep.length>MAX_GC_OBJECTS||!plan.keep.every((n):n is string=>isString(n)&&immutable.test(n)))return res(400);
     const data=Uint8Array.from(atob(plan.head),c=>c.charCodeAt(0)).buffer;
     if(data.byteLength>64*1024*1024)return res(413);
-    const envelope=JSON.parse(decodeText(data));
-    if(envelope.version!==1||typeof envelope.data!=="string"||!/^[a-f0-9]{32}$/.test(envelope.salt))return res(400);
+    const envelope=parseRecord(decodeText(data));
+    if(envelope.version!==1||typeof envelope.data!=="string"||typeof envelope.salt!=="string"||!/^[a-f0-9]{32}$/.test(envelope.salt))return res(400);
     const hash=await sha256(data),headName="h-"+hash;
     await this.immutable(headName,data);
     const planHash=await sha256(req.body),planName="h-"+planHash;await this.immutable(planName,req.body);
@@ -350,7 +357,7 @@ class CloudRepository{
     if(locked.status===412)return res(412);
     if(!locked.item||locked.item.name!==lockName)throw Error("Cloud GC lock not acquired");
     let deleted=0,bytes=0,commit=false;
-    try{
+    const collect=async()=>{
       const listing=await this.api.list(),names=new Set(listing.map(i=>i.name));
       if([...keep].some(n=>!names.has(n)))return res(409);
       commit=true;
@@ -360,10 +367,16 @@ class CloudRepository{
         await this.api.remove(item.id);deleted++;bytes+=item.size;
       }
       return res(200,{},textBytes(JSON.stringify({version:1,deleted,bytes})));
-    }finally{
+    };
+    let result:Awaited<ReturnType<typeof collect>>|undefined;
+    let failure:unknown,failed=false;
+    try{result=await collect();}catch(error){failure=error;failed=true;}
+
       const updated=await this.api.rename(anchor.id,commit?"cw-head-"+hash:anchor.name,locked.item.etag);
       if(updated.status===412||!updated.item)throw Error("Cloud GC lock changed; repository needs administrator recovery");
-    }
+    if(failed)throw failure instanceof Error?failure:Error("Repository collection failed");
+    return result!;
+
   }
 }
 export function cloudTransport(kind:CloudKind,url:string,anchor:string,secret:string,raw:Transport,persist?:(secret:string)=>void|Promise<void>):Transport{
@@ -376,8 +389,8 @@ export async function recoverCloudGc(kind:CloudKind,url:string,anchor:string,sec
   if(!item||!match)throw Error("No interrupted cloud garbage-collection lock");
   const planObject=await api.lookup("h-"+match[1]);if(!planObject||planObject.size>MAX_GC_BYTES)throw Error("Maintenance plan missing");
   const rawPlan=await api.read(planObject);if(await sha256(rawPlan)!==match[1])throw Error("Maintenance plan failed verification");
-  const plan=JSON.parse(decodeText(rawPlan));
-  if(plan.version!==1||typeof plan.head!=="string"||!Array.isArray(plan.keep)||plan.keep.length>MAX_GC_OBJECTS||plan.keep.some((n:unknown)=>typeof n!=="string"||!immutable.test(n)))throw Error("Invalid maintenance plan");
+  const plan=parseRecord(decodeText(rawPlan));
+  if(plan.version!==1||typeof plan.head!=="string"||!isList(plan.keep)||plan.keep.length>MAX_GC_OBJECTS||!plan.keep.every((n):n is string=>isString(n)&&immutable.test(n)))throw Error("Invalid maintenance plan");
   const head=Uint8Array.from(atob(plan.head),c=>c.charCodeAt(0)).buffer,hash=await sha256(head);
   const available=new Set((await api.list()).map(i=>i.name));
   if([...plan.keep,"h-"+hash].some(n=>!available.has(n)))throw Error("Retained cloud objects missing; repair before recovery");

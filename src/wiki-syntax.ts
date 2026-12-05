@@ -93,6 +93,6 @@ export const wikiFromMarkdown: FromMarkdownExtension = {
 
 export const wikiToMarkdown: Options = {
   handlers: {
-    obsidianWikiLink: node => node.value,
+    obsidianWikiLink: (node: {value?:unknown}) => typeof node.value==="string"?node.value:"",
   },
 };

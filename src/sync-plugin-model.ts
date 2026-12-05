@@ -1,3 +1,4 @@
+import {parseRecord,isList,isRecord} from "./data-validation.ts";
 /** Synthetic plugin profile objects. They are never vault files or code. */
 export const validPluginId=(id:unknown):id is string=>typeof id==="string"&&id!=="compressed-obsidian"&&/^[a-z0-9][a-z0-9_-]{0,127}$/.test(id);
 export const validPluginVersion=(v:unknown):v is string=>typeof v==="string"&&/^[0-9][A-Za-z0-9.+_-]{0,63}$/.test(v)&&!v.includes("..");
@@ -9,7 +10,7 @@ export const MAX_PLUGIN_DATA=4*1024*1024;
 export type PluginProfile={version:1;id:string;pluginVersion:string;enabled:boolean};
 export function readPluginProfile(raw:string,id:string):PluginProfile{
   if(raw.length>4096)throw Error("Plugin profile is too large");
-  const v=JSON.parse(raw);
+  const v=parseRecord(raw);
   if(v?.version!==1||v.id!==id||!validPluginId(id)||!validPluginVersion(v.pluginVersion)||typeof v.enabled!=="boolean")throw Error("Invalid plugin profile: "+id);
   return {version:1,id,pluginVersion:v.pluginVersion,enabled:v.enabled};
 }
@@ -17,10 +18,10 @@ export function profileIds(value:unknown):string[]{
   return Array.isArray(value)?[...new Set(value.filter(validPluginId))].sort().slice(0,256):[];
 }
 export function findPluginRepo(catalog:unknown,id:string):string|undefined{
-  if(!validPluginId(id)||!Array.isArray(catalog))return undefined;
-  const rows=catalog.filter(x=>x&&x.id===id);
+  if(!validPluginId(id)||!isList(catalog))return undefined;
+  const rows=catalog.filter(isRecord).filter(x=>x.id===id);
   if(rows.length!==1)return undefined;
-  const repo=rows[0].repo;
+  const repo=rows[0]?.repo;
   return typeof repo==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(repo)&&!repo.includes("..")?repo:undefined;
 }
 export function releaseManifest(value:unknown,id:string,version:string){

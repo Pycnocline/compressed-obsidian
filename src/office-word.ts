@@ -56,7 +56,7 @@ export class WordDocument{
       if(child(p,"u")||child(p,"strike"))el.style.textDecoration=decorations.join(" ")||"none";
       const color=hex(wordValue(child(p,"color")));if(color)el.style.color=color;
       const highlight=wordValue(child(p,"highlight"));if(highlight&&/^(yellow|green|cyan|magenta|blue|red|darkBlue|darkCyan|darkGreen|darkMagenta|darkRed|darkYellow|darkGray|lightGray|black|white)$/i.test(highlight))el.style.backgroundColor=highlight;
-      const position=wordValue(child(p,"vertAlign"));if(position==="superscript"||position==="subscript"){el.style.verticalAlign=position==="superscript"?"super":"sub";el.style.fontSize=".75em";}
+      const position=wordValue(child(p,"vertAlign"));if(position==="superscript"||position==="subscript"){el.style.verticalAlign=position==="superscript"?"super":"sub";el.classList.add("cw-office-small");}
     }
   }
   private paragraphStyle(el:HTMLElement,p:Element){
@@ -193,7 +193,7 @@ export class WordDocument{
       if(!target.el.dataset.deleteId||removed?.dataset.confirm!==target.el.dataset.deleteId){
         target.el.dataset.deleteId=crypto.randomUUID();removed!.dataset.confirm=target.el.dataset.deleteId;removed!.textContent=tr("Confirm deletion","确认删除");return;
       }
-      target.p.remove();target.el.remove();selected=undefined;removed!.disabled=true;removed!.textContent=tr("Delete paragraph","删除段落");delete removed!.dataset.confirm;changed();
+      target.p.remove();target.el.remove();selected=undefined;removed.disabled=true;removed.textContent=tr("Delete paragraph","删除段落");delete removed.dataset.confirm;changed();
     });
     removed.classList.add("mod-warning");removed.disabled=true;
     await renderBlocks(page,this.body);

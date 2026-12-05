@@ -1,3 +1,4 @@
+import {replaceControlCharacters} from "./data-validation.ts";
 import { normalizeExportTableLinks, escapeExportLabel } from "./export-markdown";
 import { isManagedNote } from "./workspace-model";
 import { parseImageAttributes } from "./image-attributes";
@@ -33,7 +34,7 @@ const safeExternal = /^(?:https?:|mailto:|tel:)/i;
 const absolute = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 
 export function safeExportName(value: string): string {
-  const name = value.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/^[. ]+|[. ]+$/g, "").slice(0, 100);
+  const name = replaceControlCharacters(value).replace(/[\\/:*?"<>|]/g, "_").replace(/^[. ]+|[. ]+$/g, "").slice(0, 100);
   return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ? "_" + name : name || "Note";
 }
 

@@ -1,13 +1,14 @@
+import {scanMatches,previousCharacter} from "./regex-scan.ts";
 export type NativeReason =
   | "callout" | "math" | "reference" | "block-id" | "comment" | "html"
   | "rendered-code" | "table-link";
 
-const rules: [NativeReason, RegExp][] = [
+const rules: [NativeReason, RegExp, ((previous:string,match:string)=>boolean)?][] = [
   ["callout", /(?:^|\n)\s*>\s*(?:>\s*)*\[![^\]\r\n]+\]/],
-  ["math", /(?<!\\)\$\$|(?<![\\$])\$[^$\s\n](?:[^$\n]*?[^$\s\n])?\$(?![\w$])/],
+  ["math", /\$\$|\$[^$\s\n](?:[^$\n]*?[^$\s\n])?\$(?![\w$])/, (previous,match)=>previous!=="\\"&&(match==="$$"||previous!=="$")],
   ["reference", /(?:^|\n) {0,3}\[[^\]\r\n]+\]:|\[\^[^\]\r\n]+\]/],
   ["block-id", /(?:^|[ \t])\^[\w-]+[ \t]*(?:\n|$)/m],
-  ["comment", /(?<!\\)%%|<!--/],
+  ["comment", /%%|<!--/, (previous,match)=>match==="<!--"||previous!=="\\"],
   ["html", /<\/?[a-z][\w-]*(?=[\s/>])/i],
 ];
 
@@ -35,10 +36,22 @@ export function nativeReason(markdown: string): NativeReason | undefined {
     content.push(line);
   }
 
-  const visible = content.join("\n").replace(
-    /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g,
-    "",
-  );
+  const source=content.join("\n");
+  // A code span closes at the next complete backtick run of equal length.
+  const runs=[...source.matchAll(/`+/g)];
+  const next=new Map<number,number>(),ends=new Map<number,number>();
+  for(let i=runs.length-1;i>=0;i--){
+    const size=runs[i]![0].length,end=next.get(size);
+    if(end!==undefined)ends.set(i,end);
+    next.set(size,i);
+  }
+  const pieces:string[]=[];let cursor=0;
+  for(let i=0;i<runs.length;i++){
+    const end=ends.get(i);if(end===undefined)continue;
+    const start=runs[i]!,close=runs[end]!;
+    pieces.push(source.slice(cursor,start.index));cursor=close.index+close[0].length;i=end;
+  }
+  pieces.push(source.slice(cursor));const visible=pieces.join("");
   const lines = visible.split("\n");
   const alias = /\[\[[^\]\n]+\|[^\]\n]+\]\]/;
   let inTable = false;
@@ -51,7 +64,7 @@ export function nativeReason(markdown: string): NativeReason | undefined {
       if (inTable && alias.test(line)) return "table-link";
     }
   }
-  return rules.find(([, pattern]) => pattern.test(visible))?.[0];
+  return rules.find(([, pattern, guard]) => guard ? !scanMatches(visible,pattern,match=>guard(previousCharacter(visible,match.index),match[0])).next().done : pattern.test(visible))?.[0];
 }
 
 export function textChange(previous: string, next: string): { from: number; to: number; insert: string } {

@@ -21,10 +21,8 @@ export async function pdfNote(title: string, article: HTMLElement, assets: Expor
   try {
     const doc = frame.contentDocument;
     if (!doc?.body) throw Error("Could not initialize PDF render document");
-    doc.documentElement.style.cssText = "color-scheme:light;background:#fff;";
-    doc.body.style.cssText = "margin:0;padding:0;background:#fff;color:#202124;";
     const styles = doc.createElement("style");
-    styles.textContent = exportProseCss + "\n.compressed-export-prose {width:"+PAGE_WIDTH+"px;margin:0;padding:0;}";
+    styles.textContent = "html{color-scheme:light;background:#fff}body{margin:0;padding:0;background:#fff;color:#202124}"+exportProseCss + "\n.compressed-export-prose {width:"+PAGE_WIDTH+"px;margin:0;padding:0;}";
     doc.head.append(styles);
     const copy = doc.importNode(article, true);
     const files = new Map(assets.map(asset => [asset.url, asset]));

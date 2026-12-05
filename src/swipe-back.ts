@@ -1,3 +1,4 @@
+import {domInstance} from "./dom-types";
 /** Horizontal navigation without stealing text input, horizontal scrolling,
  * multi-touch, or ordinary vertical scrolling. Stop the host drawer gesture
  * only once a gesture has been classified as a back swipe. */
@@ -14,7 +15,7 @@ export function installSwipeBack(root:HTMLElement,canGoBack:()=>boolean,back:(di
   };
   const begin=(e:TouchEvent)=>{
     start=undefined;
-    if(e.touches.length!==1||!canGoBack()||!(e.target instanceof Element)||ignore(e.target)||scrollable(e.target))return;
+    if(e.touches.length!==1||!canGoBack()||!(domInstance(e.target,Element))||ignore(e.target)||scrollable(e.target))return;
     const touch=e.touches[0]!;start={id:touch.identifier,x:touch.clientX,y:touch.clientY,target:e.target,locked:false};
   };
   const move=(e:TouchEvent)=>{

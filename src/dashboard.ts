@@ -1,3 +1,4 @@
+import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {Component,Setting,setIcon,Notice,type App,type WorkspaceLeaf,type Command,type EventRef} from "obsidian";
 import {InlinePanel} from "./inline-panel";
 import {tr,type EditorSettings} from "./settings";
@@ -23,7 +24,7 @@ const actionButton=(host:HTMLElement,title:string,icon:string,action:()=>unknown
   button.createSpan({text:title});
   button.onclick=()=>runWorkspace(action);return button;
 };
-type Mounted={root:HTMLElement;native:HTMLElement;leaf:WorkspaceLeaf;edit:boolean;signature:string;observer?:ResizeObserver;holdUntil:number;refreshTimer?:ReturnType<typeof setTimeout>;release?:()=>void};
+type Mounted={root:HTMLElement;native:HTMLElement;leaf:WorkspaceLeaf;edit:boolean;signature:string;observer?:ResizeObserver;holdUntil:number;refreshTimer?:ReturnType<typeof scheduleTimeout>;release?:()=>void};
 export class Dashboard extends Component{
   private mounted=new Map<WorkspaceLeaf,Mounted>();
   private queued=false;private disposed=false;private unsubscribe?:()=>void;
@@ -40,9 +41,9 @@ export class Dashboard extends Component{
   }
   readonly schedule=()=>{
     if(this.queued||this.disposed)return;this.queued=true;
-    requestAnimationFrame(()=>{this.queued=false;if(!this.disposed)this.refresh();});
+    window.requestAnimationFrame(()=>{this.queued=false;if(!this.disposed)this.refresh();});
   };
-  private unmount(entry:Mounted){entry.observer?.disconnect();entry.release?.();clearTimeout(entry.refreshTimer);entry.root.remove();entry.native.classList.remove("cwd-native-hidden");}
+  private unmount(entry:Mounted){entry.observer?.disconnect();entry.release?.();cancelTimeout(entry.refreshTimer);entry.root.remove();entry.native.classList.remove("cwd-native-hidden");}
   private layout(entry:Mounted){
     const host=entry.root.parentElement,header=entry.leaf.view.containerEl.querySelector<HTMLElement>(".view-header");
     if(!host||!header)return;
@@ -70,8 +71,8 @@ export class Dashboard extends Component{
         native.classList.add("cwd-native-hidden");
         entry={root,native,leaf,edit:false,signature:"",holdUntil:0};this.mounted.set(leaf,entry);
         const mounted=entry;
-        const hold=()=>{mounted.holdUntil=performance.now()+750;clearTimeout(mounted.refreshTimer);mounted.refreshTimer=setTimeout(this.schedule,800);};
-        const release=()=>{mounted.holdUntil=performance.now()+200;clearTimeout(mounted.refreshTimer);mounted.refreshTimer=setTimeout(this.schedule,250);};
+        const hold=()=>{mounted.holdUntil=performance.now()+750;cancelTimeout(mounted.refreshTimer);mounted.refreshTimer=scheduleTimeout(this.schedule,800);};
+        const release=()=>{mounted.holdUntil=performance.now()+200;cancelTimeout(mounted.refreshTimer);mounted.refreshTimer=scheduleTimeout(this.schedule,250);};
         root.addEventListener("pointerdown",hold,true);
         root.addEventListener("pointerup",release,true);
         root.addEventListener("pointercancel",release,true);

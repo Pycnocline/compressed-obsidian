@@ -142,11 +142,11 @@ export class Spreadsheet implements DocumentGrid{
     if(!xf)return;
     const font=children(child(root,"fonts"),"font")[number(attr(xf,"fontId"))],fill=children(child(root,"fills"),"fill")[number(attr(xf,"fillId"))];
     const fg=color(child(child(fill,"patternFill"),"fgColor")),text=color(child(font,"color"));
-    if(fg){el.style.backgroundColor=fg;if(text)el.style.color=text;else el.style.color="#202124";}
+    if(fg){el.style.backgroundColor=fg;if(text)el.style.color=text;else el.classList.add("cw-office-default-ink");}
     if(text)el.style.color=text;
-    if(child(font,"b")&&attr(child(font,"b"),"val")!=="0")el.style.fontWeight="600";
-    if(child(font,"i")&&attr(child(font,"i"),"val")!=="0")el.style.fontStyle="italic";
-    if(child(font,"u"))el.style.textDecoration="underline";
+    if(child(font,"b")&&attr(child(font,"b"),"val")!=="0")el.classList.add("cw-office-medium");
+    if(child(font,"i")&&attr(child(font,"i"),"val")!=="0")el.classList.add("cw-office-italic");
+    if(child(font,"u"))el.classList.add("cw-office-underlined");
     const align=attr(child(xf,"alignment"),"horizontal");
     if(align==="left"||align==="center"||align==="right")el.style.textAlign=align;
   }
@@ -165,7 +165,7 @@ export class Spreadsheet implements DocumentGrid{
     }
     for(const n of Array.from(node.children))if(["f","v","is"].includes(n.localName))n.remove();
     node.removeAttribute("t");
-    const insert=(n:Element)=>node!.insertBefore(n,child(node,"extLst")??null);
+    const insert=(n:Element)=>node.insertBefore(n,child(node,"extLst")??null);
     let data:FormulaValue=null,formula:string|undefined;
     if(value.startsWith("=")&&value.length>1){
       formula=value.slice(1);const f=make("f");f.textContent=formula;insert(f);

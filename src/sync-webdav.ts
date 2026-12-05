@@ -1,10 +1,11 @@
+import {isList,isRecord,optionalRecord,stringValue} from "./data-validation.ts";
 import {XMLParser} from "fast-xml-parser";
 import {conditionalMaintenance,type RemoteObjectInventory} from "./sync-maintenance.ts";
 import {decodeText,textBytes,MAX_GC_OBJECTS,normalizeRemoteUrl} from "./sync-model.ts";
 import type {Credentials,Transport} from "./sync-remote.ts";
 
 const objectName=/^[bh]-[a-f0-9]{64}$/;
-const rows=(value:unknown):any[]=>value===undefined?[]:Array.isArray(value)?value:[value];
+const rows=(value:unknown)=>value===undefined?[]:isList(value)?value.map(optionalRecord):[optionalRecord(value)];
 const query=textBytes('<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getlastmodified/><D:getcontentlength/></D:prop></D:propfind>');
 const auth=(username:string,password:string)=>{
   const bytes=new Uint8Array(textBytes(username+":"+password));
@@ -15,8 +16,9 @@ const auth=(username:string,password:string)=>{
  * follow an href or issue a recursive delete based on server-supplied XML. */
 export function parseDavInventory(xml:string,base:string):RemoteObjectInventory{
   if(/<!DOCTYPE|<!ENTITY/i.test(xml))throw Error("Unsafe WebDAV listing XML");
-  const root=new XMLParser({ignoreAttributes:true,removeNSPrefix:true,parseTagValue:false,trimValues:true,processEntities:true}).parse(xml).multistatus;
-  if(!root||typeof root!=="object")throw Error("Invalid WebDAV multistatus");
+  const parsed:unknown=new XMLParser({ignoreAttributes:true,removeNSPrefix:true,parseTagValue:false,trimValues:true,processEntities:true}).parse(xml);
+  const root=optionalRecord(parsed).multistatus;
+  if(!isRecord(root))throw Error("Invalid WebDAV multistatus");
   const folder=new URL(base),prefix=decodeURIComponent(folder.pathname);
   const found=new Map<string,{name:string;modified:number;size:number}>();
   let collection=false;
@@ -25,7 +27,7 @@ export function parseDavInventory(xml:string,base:string):RemoteObjectInventory{
     const href=new URL(response.href,folder);
     if(href.origin!==folder.origin||href.username||href.password||href.search||href.hash)throw Error("WebDAV listing escaped repository origin");
     const path=decodeURIComponent(href.pathname);
-    const props=rows(response.propstat).filter(p=>typeof p?.status==="string"&&/^HTTP\/\d(?:\.\d)? 200(?: |$)/.test(p.status)).map(p=>p.prop??{});
+    const props=rows(response.propstat).filter(p=>typeof p?.status==="string"&&/^HTTP\/\d(?:\.\d)? 200(?: |$)/.test(p.status)).map(p=>optionalRecord(p.prop));
     if(path===prefix||path+"/"===prefix){collection=props.some(p=>p.resourcetype&&typeof p.resourcetype==="object"&&Object.prototype.hasOwnProperty.call(p.resourcetype,"collection"));continue;}
     if(!path.startsWith(prefix))throw Error("WebDAV listing escaped repository collection");
     const name=path.slice(prefix.length);
@@ -37,7 +39,7 @@ export function parseDavInventory(xml:string,base:string):RemoteObjectInventory{
     const date=props.find(p=>typeof p.getlastmodified==="string")?.getlastmodified;
     const sizeText=props.find(p=>typeof p.getcontentlength==="string")?.getcontentlength;
     const size=typeof sizeText==="string"&&/^\d+$/.test(sizeText)?Number(sizeText):-1;
-    const modified=Date.parse(date??"");
+    const modified=Date.parse(stringValue(date));
     if(type===undefined||!Number.isFinite(modified)||!Number.isSafeInteger(size)||size<0)throw Error("WebDAV object lacks required collection metadata");
     if(found.has(name))throw Error("Duplicate WebDAV object listing");
     found.set(name,{name,modified,size});

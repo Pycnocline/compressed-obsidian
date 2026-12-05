@@ -16,7 +16,7 @@ import { validTitle } from "./workspace-model";
 
 export async function renameImageFromRemark(note:{app:App;path:string;autoImageNameFromRemark?:boolean},source:string,remark:string){
   if(!note.autoImageNameFromRemark||!validTitle(remark)||/^(?:[\w+.-]+:|\/\/)/.test(source))return;
-  let path=source;try{path=decodeURIComponent(source);}catch{}
+  let path=source;try{path=decodeURIComponent(source);}catch{/* Leave malformed optional image metadata unchanged. */}
   const file=note.app.metadataCache.getFirstLinkpathDest(getLinkpath(path),note.path);
   const store=workspaceStore(note.app);
   if(!file||!store)return;
@@ -50,7 +50,7 @@ export class ImagePropertiesModal extends InlinePanel {
         new Notice(tr("Enter a positive width; height is optional.", "请输入有效的正整数宽度，高度可留空。"));return;
       }
       // Wikilink alt text must not contain link delimiters or line breaks.
-      if(/[|\r\n\[\]\\]/.test(remark)||/^\d+(?:x\d+)?$/.test(remark.trim())){
+      if(/[|\r\n[\]\\]/.test(remark)||/^\d+(?:x\d+)?$/.test(remark.trim())){
         new Notice(tr("Use a remark without brackets, pipes, or a size-only value.", "备注不能包含方括号、竖线、反斜杠、换行或仅由尺寸数字组成。"));return;
       }
       const attrs={remark:remark.trim(),width:width?Number(width):undefined,height:height?Number(height):undefined};
@@ -86,10 +86,10 @@ export function NativeImageToolbar({nodeKey,alt,title,width,height,imageSource,i
     if(!img)return;
     const w=typeof width==="number"?width:undefined,h=typeof height==="number"?height:undefined;
     img.style.width=w?w+"px":"";
-    img.style.height="auto";
+    img.classList.add("cw-image-auto");
     img.style.aspectRatio=w&&h?w+" / "+h:"";
     img.style.objectFit=w&&h?"fill":"contain";
-    img.style.cursor="zoom-in";
+    img.classList.add("cw-image-zoomable");
     const preview=(e:MouseEvent)=>{if(note){e.preventDefault();e.stopPropagation();new ImageZoomModal(note.app,img.currentSrc||imageSource,alt||title).open();}};
     img.addEventListener("click",preview);
     return ()=>img.removeEventListener("click",preview);

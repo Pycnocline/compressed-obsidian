@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import {W,X,P,A,R} from "./office-package.ts";
+import {X,P,A,R} from "./office-package.ts";
 const REL="http://schemas.openxmlformats.org/package/2006/relationships";
 const CT="http://schemas.openxmlformats.org/package/2006/content-types";
 const header='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';

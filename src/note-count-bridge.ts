@@ -1,3 +1,4 @@
+import {observeDocuments} from "./workspace-documents";
 import {Component,type App} from "obsidian";
 import type {NoteEditor} from "./obsidian-editor";
 import {noteCountText,visibleCharacterCount} from "./note-count";
@@ -32,12 +33,12 @@ export class NoteCountBridge extends Component{
     this.registerEvent(this.app.workspace.on("layout-change",this.schedule));
     this.registerEvent(this.app.workspace.on("active-leaf-change",this.schedule));
     this.registerEvent(this.app.workspace.on("editor-change",this.schedule));
-    this.registerDomEvent(document,"selectionchange",this.schedule);
+    observeDocuments(this,this.app,doc=>{doc.addEventListener("selectionchange",this.schedule);return ()=>doc.removeEventListener("selectionchange",this.schedule);});
     this.app.workspace.onLayoutReady(this.schedule);
   }
   readonly schedule=()=>{
     if(this.disposed||this.frame!==undefined)return;
-    this.frame=requestAnimationFrame(()=>{this.frame=undefined;this.refresh();});
+    this.frame=window.requestAnimationFrame(()=>{this.frame=undefined;this.refresh();});
   };
   private source(editor:NoteEditor){
     const selected=editor.countSelection;
@@ -56,18 +57,14 @@ export class NoteCountBridge extends Component{
     if(native!==this.binding?.counter){
       this.restore();this.lastInput=undefined;
       if(native){
-        const original=native.updateCount,bridge=this;
+        const original=native.updateCount;
+        const update=(counter:NativeCounter,value:string)=>{
+          const editor=this.active();
+          if(!editor||this.disposed){this.lastRich=undefined;this.lastInput=undefined;return original.call(counter,value);}
+          const text=this.source(editor);this.lastRich=editor;this.lastInput=text;original.call(counter,text);counter.charCount=visibleCharacterCount(text);counter.updateDisplay();counter.updateMobileFileInfo?.();
+        };
         const wrapper=function(this:NativeCounter,value:string){
-          const editor=bridge.active();
-          if(!editor||bridge.disposed){
-            bridge.lastRich=undefined;bridge.lastInput=undefined;
-            return original.call(this,value);
-          }
-          const text=bridge.source(editor);
-          bridge.lastRich=editor;bridge.lastInput=text;
-          original.call(this,text);
-          this.charCount=visibleCharacterCount(text);
-          this.updateDisplay();this.updateMobileFileInfo?.();
+          update(this,value);
         };
         native.updateCount=wrapper;this.binding={counter:native,original,wrapper};
       }
@@ -83,7 +80,7 @@ export class NoteCountBridge extends Component{
     }
   }
   onunload(){
-    this.disposed=true;if(this.frame!==undefined)cancelAnimationFrame(this.frame);
+    this.disposed=true;if(this.frame!==undefined)window.cancelAnimationFrame(this.frame);
     const counter=this.binding?.counter;this.restore();void counter?.onFileOpen?.();
   }
 }

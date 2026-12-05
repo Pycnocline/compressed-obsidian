@@ -1,3 +1,4 @@
+import {domInstance} from "./dom-types";
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import { $createRangeSelection, $getNearestNodeFromDOMNode, $getNodeByKey, $isElementNode, $isTextNode, $setSelection, HISTORY_PUSH_TAG, SKIP_DOM_SELECTION_TAG, SKIP_SCROLL_INTO_VIEW_TAG, type LexicalEditor } from "lexical";
 import { setIcon } from "obsidian";
@@ -96,7 +97,7 @@ export function useImageGestures(ref:RefObject<HTMLElement|null>,editor:LexicalE
     const mouseMove=(e:PointerEvent)=>{if(e.pointerType==="mouse")motion("mouse",e.pointerId,e.clientX,e.clientY,e);};
     const mouseUp=(e:PointerEvent)=>{if(e.pointerType==="mouse")end("mouse",e.pointerId,e.clientX,e.clientY,e);};
     const touchStart=(e:TouchEvent)=>{
-      if(!(e.target instanceof Node)||!img)return;
+      if(!(domInstance(e.target,Node))||!img)return;
       const handle=overlay?.contains(e.target);
       if(e.target!==img&&!handle)return;
       if(e.touches.length!==1){clearTimer();gesture=null;return;}
@@ -113,8 +114,8 @@ export function useImageGestures(ref:RefObject<HTMLElement|null>,editor:LexicalE
     const pointerCancel=(e:PointerEvent)=>{if(resizing?.id===e.pointerId||gesture?.kind==="mouse"&&gesture.id===e.pointerId)cancel();};
     const click=(e:MouseEvent)=>{if(performance.now()<suppress)stop(e);};
     const context=(e:MouseEvent)=>{if(gesture?.kind==="touch"||performance.now()<suppress)stop(e);};
-    const drag=(e:DragEvent)=>{if(e.target instanceof Node&&img&&host.contains(e.target))stop(e);};
-    const outside=(e:PointerEvent)=>{if(e.target instanceof Node&&!host.contains(e.target)&&!gesture&&!resizing)select(false);};
+    const drag=(e:DragEvent)=>{if(domInstance(e.target,Node)&&img&&host.contains(e.target))stop(e);};
+    const outside=(e:PointerEvent)=>{if(domInstance(e.target,Node)&&!host.contains(e.target)&&!gesture&&!resizing)select(false);};
     const resizeStart=(corner:Corner,e:PointerEvent)=>{
       if(!img||!editor.isEditable()||e.button!==0)return;
       stop(e);gesture=null;clearTimer();const r=img.getBoundingClientRect(),root=editor.getRootElement();
@@ -135,26 +136,26 @@ export function useImageGestures(ref:RefObject<HTMLElement|null>,editor:LexicalE
       // aspect-locked images can remain portable width-only embeds.
       const natural=img.naturalWidth/img.naturalHeight;
       r.next={width:w,height:keep&&Math.abs(r.ratio-natural)<.015?undefined:h};
-      img.style.width=w+"px";img.style.height="auto";img.style.aspectRatio=w+" / "+h;img.style.objectFit="fill";layout();
+      img.style.width=w+"px";img.style.height="";img.classList.add("cw-image-auto");img.style.aspectRatio=w+" / "+h;img.style.objectFit="";img.classList.add("cw-image-stretched");layout();
     };
     const resizeEnd=(e:PointerEvent)=>{
       const r=resizing;if(!r||r.id!==e.pointerId)return;
       stop(e);resizing=null;suppress=performance.now()+500;
       if(r.next)latest.current.resize(r.next);
-      else if(img){img.style.width=r.oldWidth;img.style.height=r.oldHeight;img.style.aspectRatio=r.oldRatio;img.style.objectFit=r.oldFit;}
+      else if(img){img.style.width=r.oldWidth;img.style.height=r.oldHeight;img.style.aspectRatio=r.oldRatio;img.style.objectFit=r.oldFit;img.classList.remove("cw-image-stretched");}
       layout();
     };
     const ro=new ResizeObserver(layout);
     const detachImage=()=>{
       if(img){ro.unobserve(img);img.removeEventListener("pointerenter",hover);img.removeEventListener("pointerdown",mouseDown,true);img.removeEventListener("click",click,true);img.removeEventListener("contextmenu",context,true);img.classList.remove("compressed-gesture-image");}
-      overlay?.remove();overlay=null;if(parent){ro.unobserve(parent);parent.style.position=oldPosition;}parent=null;img=null;
+      overlay?.remove();overlay=null;if(parent){ro.unobserve(parent);parent.style.position=oldPosition;parent.classList.remove("cw-position-relative");}parent=null;img=null;
     };
     const attachImage=()=>{
       const next=host.querySelector<HTMLImageElement>("img");
       if(next===img){layout();return;}
       detachImage();if(!next||!next.parentElement)return;
       img=next;parent=next.parentElement;oldPosition=parent.style.position;
-      if(win.getComputedStyle(parent).position==="static")parent.style.position="relative";
+      if(win.getComputedStyle(parent).position==="static")parent.classList.add("cw-position-relative");
       img.classList.add("compressed-gesture-image");img.draggable=false;
       img.addEventListener("pointerenter",hover);img.addEventListener("pointerdown",mouseDown,true);img.addEventListener("click",click,true);img.addEventListener("contextmenu",context,true);
       overlay=doc.createElement("span");overlay.className="compressed-image-resize-overlay";overlay.contentEditable="false";overlay.hidden=!selected;

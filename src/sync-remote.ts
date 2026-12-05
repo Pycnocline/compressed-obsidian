@@ -1,14 +1,15 @@
+import {parseRecord,isSafeInteger} from "./data-validation.ts";
 import {decodeText,defaultLimits,limitBytes,MAX_MANIFEST_BYTES,MAX_GC_OBJECTS,MAX_GC_BYTES,normalizeRemoteUrl,readManifest,sha256,textBytes,isHash,type Entry} from "./sync-model.ts";
 export type HttpResponse={status:number;headers:Record<string,string>;arrayBuffer:ArrayBuffer};
 export type HttpRequest={url:string;method:string;headers:Record<string,string>;body?:ArrayBuffer};
 export type Transport=(request:HttpRequest)=>Promise<HttpResponse>;
 export type Credentials={password:string;passphrase:string};
-const bytes=(a:Uint8Array):ArrayBuffer=>a.slice().buffer as ArrayBuffer;
+const bytes=(a:Uint8Array):ArrayBuffer=>a.slice().buffer;
 const hex=(b:ArrayBuffer)=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,"0")).join("");
 const unhex=(s:string)=>Uint8Array.from(s.match(/../g)??[],v=>parseInt(v,16));
 const random=(n:number)=>crypto.getRandomValues(new Uint8Array(n));
 function b64(b:ArrayBuffer){const a=new Uint8Array(b);let s="";for(let i=0;i<a.length;i+=16384)s+=String.fromCharCode(...a.subarray(i,i+16384));return btoa(s);}
-function from64(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0)).buffer as ArrayBuffer;}
+function from64(s:string){return Uint8Array.from(atob(s),c=>c.charCodeAt(0)).buffer;}
 type Head={version:1;salt:string;data:string};
 export type RemoteState={salt:string;etag?:string;entries:Entry[];history?:string;created?:number;raw?:ArrayBuffer};
 export class RemoteThrottle extends Error {constructor(readonly retryAt:number){super("Remote service rate limited requests. Retry after "+new Date(retryAt).toISOString()+".");}}
@@ -32,7 +33,7 @@ class Cipher{
     // to encryption of the same content, and equality is already exposed by
     // the opaque object name. Never use this mode for mutable metadata.
     const iv=contentAddressed?new Uint8Array(await crypto.subtle.sign("HMAC",this.hmac,textBytes("replica-nonce:"+aad))).slice(0,12):random(12),encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv:bytes(iv),additionalData:textBytes(aad)},this.aes,data);
-    const result=new Uint8Array(12+encrypted.byteLength);result.set(iv);result.set(new Uint8Array(encrypted),12);return result.buffer as ArrayBuffer;
+    const result=new Uint8Array(12+encrypted.byteLength);result.set(iv);result.set(new Uint8Array(encrypted),12);return result.buffer;
   }
   async open(data:ArrayBuffer,aad:string){
     if(data.byteLength<28)throw Error("Invalid encrypted object");
@@ -110,7 +111,7 @@ export class WebDavRepository {
     const envelope=JSON.parse(decodeText(r.arrayBuffer)) as Head;
     if(envelope?.version!==1||typeof envelope.salt!=="string"||typeof envelope.data!=="string")throw Error("Unsupported remote repository");
     const cipher=await this.cryptoFor(envelope.salt),plain=decodeText(await cipher.open(from64(envelope.data),"manifest:v1:"+envelope.salt));
-    const payload=JSON.parse(plain);
+    const payload=parseRecord(plain);
     if((payload.kind??"sync")!==this.purpose)throw Error("Repository is configured for a different purpose (sync or backup)");
     const m=readManifest(plain),history=payload.previous;
     if(history!==undefined&&!isHash(history))throw Error("Invalid history identifier");
@@ -168,8 +169,8 @@ export class WebDavRepository {
     if(this.purpose!=="sync")throw Error("Remote history cleanup is supported only for sync repositories");
     const result=await this.request("gc","GET");
     this.expect(result,[200],"Check remote garbage collection permission");
-    const info=JSON.parse(decodeText(result.arrayBuffer));
-    if(info?.version!==1||!Number.isSafeInteger(info.graceMs)||info.graceMs<0)throw Error("Unsupported remote garbage collection protocol");
+    const info=parseRecord(decodeText(result.arrayBuffer));
+    if(info?.version!==1||!isSafeInteger(info.graceMs)||info.graceMs<0)throw Error("Unsupported remote garbage collection protocol");
   }
   async garbageCollect(keep:number,check:()=>void=()=>{}){
     if(!Number.isInteger(keep)||keep<1||keep>100)throw Error("Retain between 1 and 100 remote versions");
@@ -209,16 +210,16 @@ export class WebDavRepository {
     if(result.status===412||result.status===409){this.cachedHead=undefined;throw new RemoteChanged();}
     this.expect(result,[200],"Remote garbage collection");
     this.cachedHead=undefined;
-    const report=JSON.parse(decodeText(result.arrayBuffer));
-    if(!Number.isSafeInteger(report.deleted)||report.deleted<0||!Number.isSafeInteger(report.bytes)||report.bytes<0)throw Error("Invalid garbage collection result");
-    return {retained:versions.length,deleted:report.deleted as number,bytes:report.bytes as number};
+    const report=parseRecord(decodeText(result.arrayBuffer));
+    if(!isSafeInteger(report.deleted)||report.deleted<0||!isSafeInteger(report.bytes)||report.bytes<0)throw Error("Invalid garbage collection result");
+    return {retained:versions.length,deleted:report.deleted,bytes:report.bytes};
   }
   async history(id:string,salt:string):Promise<RemoteState>{
     if(!isHash(id))throw Error("Invalid history identifier");
     const r=await this.request("h-"+id,"GET");this.expect(r,[200],"Read remote history");
     if(r.arrayBuffer.byteLength>MAX_MANIFEST_BYTES*2||await sha256(r.arrayBuffer)!==id)throw Error("Damaged history");
     const h=JSON.parse(decodeText(r.arrayBuffer)) as Head;if(h.version!==1||h.salt!==salt)throw Error("Invalid history");
-    const plain=decodeText(await (await this.cryptoFor(salt)).open(from64(h.data),"manifest:v1:"+salt)),manifest=readManifest(plain),payload=JSON.parse(plain),previous=payload.previous;
+    const plain=decodeText(await (await this.cryptoFor(salt)).open(from64(h.data),"manifest:v1:"+salt)),manifest=readManifest(plain),payload=parseRecord(plain),previous=payload.previous;
     if((payload.kind??"sync")!==this.purpose)throw Error("Repository is configured for a different purpose (sync or backup)");
     if(previous!==undefined&&!isHash(previous))throw Error("Invalid history identifier");
     return {salt,entries:manifest.entries,history:previous,created:Number(payload.created)||0,raw:r.arrayBuffer};

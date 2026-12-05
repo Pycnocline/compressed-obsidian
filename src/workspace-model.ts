@@ -1,3 +1,4 @@
+import {hasControlCharacters,replaceControlCharacters} from "./data-validation.ts";
 import {isStorageIdentifier} from "./workspace-search-model.ts";
 export const WORKSPACE_ROOT = "Compressed Workspace";
 export const INDEX_PATH = WORKSPACE_ROOT + "/index.json";
@@ -46,6 +47,8 @@ export const defaultView = (): ViewConfig => ({mode:"list",sort:"name",descendin
 export const defaultQuery = (): QueryRule => ({text:"",kind:"all",tag:"",property:"",value:""});
 export const emptyIndex = (): WorkspaceIndex => ({version:1,resources:[],collections:[],scopes:[]});
 export const newId = () => crypto.randomUUID();
+export const SYNC_RECOVERY_ROOT = ".compressed-workspace-recovery/sync";
+export const isSyncRecovery = (path:string) => path === SYNC_RECOVERY_ROOT || path.startsWith(SYNC_RECOVERY_ROOT+"/");
 export const isMetadata = (path:string) => path === INDEX_PATH || path.startsWith(".compressed-workspace-recovery/");
 export const isManagedNote = (path:string) => path.startsWith(NOTE_ROOT+"/") && /^[0-9a-f-]{36}\.md$/i.test(path.slice(NOTE_ROOT.length+1));
 export const managedAssetHash = (path:string) => path.startsWith(ASSET_ROOT+"/") ? /\/([0-9a-f]{64})(?:-[0-9a-f-]{36})?(?:\.[a-z0-9]{1,16})?$/i.exec(path)?.[1]?.toLowerCase() : undefined;
@@ -66,10 +69,10 @@ export function resourceKind(extension:string):ResourceKind {
   if(ext==="pdf")return "pdf";
   return "other";
 }
-export function safeName(name:string):string {return name.replace(/[\\/:*?"<>|#^\[\]\r\n\x00-\x1f]/g,"_").trim().slice(0,240)||"attachment";}
+export function safeName(name:string):string {return replaceControlCharacters(name).replace(/[\\/:*?"<>|#^[\]]/g,"_").trim().slice(0,240)||"attachment";}
 export function safeExtension(name:string):string {return /\.([a-z0-9]{1,16})$/i.exec(name)?.[1]?.toLowerCase()||"";}
-export function validTitle(title:string):boolean{return title.trim().length>0&&title.length<=240&&!/[\r\n\x00-\x1f]/.test(title);}
-export function validPath(path:string):boolean{return !!path&&!path.startsWith("/")&&!path.split("/").some(p=>!p||p==="."||p==="..")&&!/[\\\x00-\x1f]/.test(path);}
+export function validTitle(title:string):boolean{return title.trim().length>0&&title.length<=240&&!(hasControlCharacters(title)||/[\r\n]/.test(title));}
+export function validPath(path:string):boolean{return !!path&&!path.startsWith("/")&&!path.split("/").some(p=>!p||p==="."||p==="..")&&!(hasControlCharacters(path)||/[\\]/.test(path));}
 export function readAppearance(input:unknown):Appearance{
   const v=record(input);
   return {icon:typeof v.icon==="string"&&/^[a-z0-9-]{1,80}$/.test(v.icon)?v.icon:undefined,color:typeof v.color==="string"&&/^#[0-9a-f]{6}$/i.test(v.color)?v.color:undefined,...(typeof v.backgroundColor==="string"&&/^#[0-9a-f]{6}$/i.test(v.backgroundColor)?{backgroundColor:v.backgroundColor}:{}),hidden:v.hidden===true};
@@ -186,7 +189,7 @@ export function wouldCycle(id:string,parent:string|undefined,collections:Collect
 }
 const lower=(s:string)=>s.toLocaleLowerCase();
 const collator=new Intl.Collator(undefined,{numeric:true,sensitivity:"base"});
-const valueText=(v:unknown):string=>Array.isArray(v)?v.map(valueText).join(" "):v===null||v===undefined?"":typeof v==="object"?JSON.stringify(v):String(v);
+const valueText=(v:unknown):string=>Array.isArray(v)?v.map(valueText).join(" "):v===null||v===undefined?"":typeof v==="string"?v:typeof v==="number"||typeof v==="boolean"||typeof v==="bigint"?String(v):typeof v==="object"?JSON.stringify(v):"";
 /** Search names, aliases, tags, properties, types, paths, dates and tasks.
  * Quoted phrases remain one term; OR groups are separated before matching. */
 export function matchesSearch(r:Resource,input:string):boolean{
@@ -236,8 +239,8 @@ export function matchesRule(r:Resource,q:QueryRule):boolean {
 export function hiddenMatch(r:Resource,pattern:string):boolean {
   if(r.hidden)return true;
   for(const term of pattern.split(",").map(x=>x.trim()).filter(Boolean)){
-    const query=term.split("*").map(x=>x.replace(/[.*+?^$\{\}()|[\]\\]/g,"\\$&")).join(".*");
-    try { if(new RegExp("^"+query+"$","i").test(r.title||"")||new RegExp("^"+query+"$","i").test(r.path))return true; }catch{}
+    const query=term.split("*").map(x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join(".*");
+    try { if(new RegExp("^"+query+"$","i").test(r.title||"")||new RegExp("^"+query+"$","i").test(r.path))return true; }catch{/* An invalid optional wildcard query cannot match. */}
   }
   return false;
 }

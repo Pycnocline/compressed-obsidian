@@ -1,3 +1,4 @@
+import {hasControlCharacters} from "../data-validation.ts";
 /* Incorporated from Pycnocline/obsidian.link, commit ed3876ea9e5356f69d2beae7527180f8ced566de.
 MIT License
 
@@ -57,7 +58,7 @@ export function validVaultPath(path: string): boolean {
     !path.startsWith("/") &&
     !path.includes("\\") &&
     !path.split("/").some((part) => part === "" || part === "." || part === "..") &&
-    !/[\u0000-\u001f]/.test(path);
+    !(hasControlCharacters(path));
 }
 
 export const COVER_EXTENSIONS = new Set([
@@ -79,7 +80,7 @@ export function normalizeFolder(folder: string): string {
 export function normalizeFilename(name: string): string {
   const trimmed = name.trim().replace(/\.link$/i, "").trim();
   if (!trimmed || trimmed === "." || trimmed === ".." ||
-      /[\\/:*?"<>|\u0000-\u001f]/.test(trimmed) || /[. ]$/.test(trimmed)) {
+      hasControlCharacters(trimmed)||/[\\/:*?"<>|]/.test(trimmed) || /[. ]$/.test(trimmed)) {
     throw new Error("文件名不能为空，且不能包含路径分隔符或系统保留字符");
   }
   return trimmed;

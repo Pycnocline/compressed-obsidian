@@ -1,24 +1,40 @@
+import {previousCharacter,scanMatches} from "./regex-scan.ts";
 import type { Nodes } from "mdast";
 import { parseNote } from "./note-ast.ts";
 
 const han = /\p{Script=Han}/u;
 const latinOrDigit = /[\p{Script=Latin}0-9]/u;
-const protectedText = new RegExp([
+const protectedPatterns = [
   /(`+)[\s\S]*?(?:\1|$)/, // Inline code and code fences.
   /!?\[\[[^\r\n\]]*(?:\]\]|$)/,
   /%%[\s\S]*?(?:%%|$)|<!--[\s\S]*?(?:-->|$)/,
   /<\/?[a-zA-Z][^>\r\n]*(?:>|$)/,
-  /(?<!\\)\$\$[\s\S]*?(?:\$\$|$)|(?<!\\)\$[^$\r\n]+\$|(?<!\\)\$(?=[^\s\d$])[^$\r\n]+$/,
+  /\$\$[\s\S]*?(?:\$\$|$)|\$[^$\r\n]+\$|\$(?=[^\s\d$])[^$\r\n]+$/,
   /\[[^[\]\r\n]+\](?:\([^\r\n)]*\))?/,
   /https?:\/\/[^\s<>()]+|[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[a-zA-Z]{2,}/u,
-  /(?<![\p{L}\p{N}_])[#^][\p{L}\p{N}_/-]+/u,
-].map(pattern => pattern.source).join("|"), "gu");
+  /[#^][\p{L}\p{N}_/-]+/u,
+];
 
 function protectedRanges(value: string): { from: number; to: number }[] {
-  return [...value.matchAll(protectedText)].map(match => ({
-    from: match.index,
-    to: match.index + match[0].length,
-  }));
+  const ranges:{from:number;to:number}[]=[];
+  // Merge the match streams with the original leftmost/alternative priority.
+  const next=(i:number,start:number)=>scanMatches(value,new RegExp(protectedPatterns[i]!.source,"gu"),match=>{
+    const previous=previousCharacter(value,match.index);
+    return (i!==4||previous!=="\\")&&(i!==7||!/[\p{L}\p{N}_]/u.test(previous));
+  },start).next();
+  const heads=protectedPatterns.map((_,i)=>next(i,0));
+  let cursor=0;
+  while(true){
+    let best:RegExpExecArray|undefined;
+    for(let i=0;i<heads.length;i++){
+      let head=heads[i]!;
+      if(!head.done&&head.value.index<cursor)head=heads[i]=next(i,cursor);
+      if(!head.done&&(!best||head.value.index<best.index))best=head.value;
+    }
+    if(!best)break;
+    cursor=best.index+best[0].length;ranges.push({from:best.index,to:cursor});
+  }
+  return ranges;
 }
 
 export function spacingOffsets(value: string, from = 0, to = value.length): number[] {

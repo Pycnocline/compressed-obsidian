@@ -1,6 +1,8 @@
+import {isList,type DataRecord} from "./data-validation.ts";
+import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {isStorageIdentifier,type SearchMode} from "./workspace-search-model";
 import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView, type WorkspaceLeaf } from "obsidian";
-import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultProject, readProject, defaultQuery, defaultView, emptyIndex, hasQuery, isManagedNote, isMetadata, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type QueryRule, type ProjectDetails, type ProjectTask, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
+import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultProject, readProject, defaultQuery, defaultView, isManagedNote, isMetadata, isSyncRecovery, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type ProjectDetails, type ProjectTask, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
 import {dayKey} from "./dashboard-model";
 import {tagValues,editSourceTag} from "./workspace-tags";
 import { parseShortcut } from "./link/shortcut";
@@ -51,7 +53,7 @@ export class WorkspaceStore extends Component {
   private readonly hashes = new Map<string,Set<string>>();
   private readonly derivedChildren = new Map<string,Set<string>>();
   private readonly folders = new Map<string,Promise<void>>();
-  private timer: ReturnType<typeof setTimeout>|undefined;
+  private timer: ReturnType<typeof scheduleTimeout>|undefined;
   private frame: number|undefined;
   private writes = Promise.resolve();
   private disposed = false;
@@ -102,7 +104,7 @@ export class WorkspaceStore extends Component {
   getSnapshot=()=>this.generation;
   private changed(){
     if(this.disposed||this.frame!==undefined)return;
-    this.frame=requestAnimationFrame(()=>{this.frame=undefined;this.generation++;for(const listener of this.listeners)listener();});
+    this.frame=window.requestAnimationFrame(()=>{this.frame=undefined;this.generation++;for(const listener of this.listeners)listener();});
   }
   private tick(){this.clock=Math.max(Date.now(),this.clock+1);return this.clock;}
   private report(error:unknown){
@@ -122,20 +124,31 @@ export class WorkspaceStore extends Component {
     this.changed();
     void this.scanReferences();
   }
+  private markUnavailable(path:string){
+    for(const [p,id] of [...this.paths])if(p===path||p.startsWith(path+"/")){
+      const r=this.resources.get(id);if(r){this.resources.set(id,{...r,available:false});this.saveResource({...r,updated:this.tick()});}
+      this.clearReferences(id);
+    }
+    this.changed();
+  }
   onload(){
     const {vault,metadataCache,workspace}=this.app;
     this.registerEvent(vault.on("create",file=>{
+      if(isSyncRecovery(file.path))return;
       if(file instanceof TFile&&!isMetadata(file.path)){this.indexFile(file);if(file.extension==="link")void this.indexShortcutReferences(file);this.changed();}
       if(file instanceof TFile&&isMetadata(file.path))void this.reloadIndex();
       if(file instanceof TFolder)this.changed();
     }));
     this.registerEvent(vault.on("modify",file=>{
+      if(isSyncRecovery(file.path))return;
       if(!(file instanceof TFile))return;
       if(isMetadata(file.path)){void this.reloadIndex();return;}
       const r=this.indexFile(file);if(file.extension==="link")void this.indexShortcutReferences(file);this.changed();
       if(r.hash&&this.records.has(r.id))void this.refreshHash(file,r.id).catch(error=>console.warn("Compressed Obsidian: cannot refresh attachment hash",error));
     }));
     this.registerEvent(vault.on("rename",(file,oldPath)=>{
+      if(isSyncRecovery(file.path)){if(!isSyncRecovery(oldPath))this.markUnavailable(oldPath);return;}
+      if(isSyncRecovery(oldPath)){this.reindex();this.changed();return;}
       if(file instanceof TFile){
         if(isMetadata(oldPath)||isMetadata(file.path)){this.blocked=true;this.changed();return;}
         this.renamePath(oldPath,file);
@@ -150,17 +163,12 @@ export class WorkspaceStore extends Component {
       this.changed();
     }));
     this.registerEvent(vault.on("delete",file=>{
+      if(isSyncRecovery(file.path))return;
       if(isMetadata(file.path)){this.blocked=true;this.changed();return;}
-      for(const [path,id] of [...this.paths])if(path===file.path||path.startsWith(file.path+"/")){
-        const r=this.resources.get(id);if(r){
-          this.resources.set(id,{...r,available:false});
-          this.saveResource({...r,updated:this.tick()});
-        }
-        this.clearReferences(id);
-      }
-      this.changed();
+      this.markUnavailable(file.path);
     }));
     this.registerEvent(metadataCache.on("changed",file=>{
+      if(isMetadata(file.path))return;
       const r=this.indexFile(file);
       const title=r.properties.title;
       if(typeof title==="string"&&title.trim()&&title.trim()!==r.title&&this.records.has(r.id)&&!this.blocked){
@@ -168,7 +176,7 @@ export class WorkspaceStore extends Component {
       }
       this.indexReferences(file);this.changed();
     }));
-    this.registerEvent(metadataCache.on("resolve",file=>{this.indexReferences(file);this.changed();}));
+    this.registerEvent(metadataCache.on("resolve",file=>{if(isMetadata(file.path))return;this.indexReferences(file);this.changed();}));
     this.registerEvent(metadataCache.on("resolved",()=>{
       for(const path of [...this.pendingMetadata]){
         const file=vault.getFileByPath(path);if(!file){this.pendingMetadata.delete(path);continue;}
@@ -193,8 +201,8 @@ export class WorkspaceStore extends Component {
   }
   onunload(){
     this.disposed=true;this.refScan++;
-    if(this.frame!==undefined)cancelAnimationFrame(this.frame);
-    if(this.timer!==undefined)clearTimeout(this.timer);
+    if(this.frame!==undefined)window.cancelAnimationFrame(this.frame);
+    if(this.timer!==undefined)cancelTimeout(this.timer);
     this.listeners.clear();
     if(stores.get(this.app)===this)stores.delete(this.app);
     void this.flush().catch(error=>this.report(error));
@@ -305,7 +313,7 @@ export class WorkspaceStore extends Component {
   titleFor(file:TFile):string{return this.displayTitle(this.resourceFor(file));}
   displayTitle(r:Resource):string{
     const managed=isManagedNote(r.path)||!!managedAssetHash(r.path);
-    const aliases=Array.isArray(r.properties.aliases)?r.properties.aliases:typeof r.properties.aliases==="string"?[r.properties.aliases]:[];
+    const aliases=isList(r.properties.aliases)?r.properties.aliases:typeof r.properties.aliases==="string"?[r.properties.aliases]:[];
     const logical=[r.title,r.properties.title,...(r.names??[]),...aliases].find((value):value is string=>typeof value==="string"&&!!value.trim()&&(!managed||!isStorageIdentifier(value)));
     const title=logical||(managed?(r.extension==="md"?tr("Untitled note","未命名笔记"):tr("Untitled attachment","未命名附件")):r.path);
     return r.extension==="link"&&this.hideLinkExtension?title.replace(/\.link$/i,""):title;
@@ -334,12 +342,12 @@ export class WorkspaceStore extends Component {
   }
   private queueWrite(){
     if(this.disposed||this.blocked)return;
-    if(this.timer!==undefined)clearTimeout(this.timer);
-    this.timer=setTimeout(()=>{this.timer=undefined;void this.flush().catch(error=>this.report(error));},180);
+    if(this.timer!==undefined)cancelTimeout(this.timer);
+    this.timer=scheduleTimeout(()=>{this.timer=undefined;void this.flush().catch(error=>this.report(error));},180);
   }
   async flush():Promise<void>{
     if(!this.pendingResources.size&&!this.pendingCollections.size&&!this.pendingScopes.size)return;
-    if(this.timer!==undefined){clearTimeout(this.timer);this.timer=undefined;}
+    if(this.timer!==undefined){cancelTimeout(this.timer);this.timer=undefined;}
     const run=async()=>{
       this.requireWritable();
       const patch:WorkspaceIndex={version:1,resources:[...this.pendingResources.values()],collections:[...this.pendingCollections.values()],scopes:[...this.pendingScopes.values()]};
@@ -622,7 +630,7 @@ export class WorkspaceStore extends Component {
     if(file.extension==="md"){
       const original=await this.app.vault.cachedRead(file);
       const copy=await this.createNote(this.titleFor(file)+" "+tr("copy","副本"),scope,original.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/,""));
-      await this.app.fileManager.processFrontMatter(copy,fm=>{const properties=this.resourceFor(file).properties;for(const [key,value] of Object.entries(properties))if(!["title","compressed-id","aliases"].includes(key))fm[key]=value;});
+      await this.app.fileManager.processFrontMatter(copy,(fm:DataRecord)=>{const properties=this.resourceFor(file).properties;for(const [key,value] of Object.entries(properties))if(!["title","compressed-id","aliases"].includes(key))fm[key]=value;});
       return copy;
     }
     const c=this.collection(scope);if(c)this.addMembers(c.id,[id]);return file;
@@ -672,13 +680,13 @@ export class WorkspaceStore extends Component {
   private async scanReferences(){
     if(!this.indexReady&&!this.blocked)return;
     const serial=++this.refScan;
-    await new Promise<void>(r=>setTimeout(r,0));
+    await new Promise<void>(r=>scheduleTimeout(r,0));
     if(this.disposed||serial!==this.refScan)return;
     const files=this.app.vault.getMarkdownFiles();
     for(let i=0;i<files.length;i+=200){
       if(this.disposed||serial!==this.refScan)return;
       for(const f of files.slice(i,i+200))this.indexReferences(f);
-      if(i+200<files.length)await new Promise<void>(r=>setTimeout(r,0));
+      if(i+200<files.length)await new Promise<void>(r=>scheduleTimeout(r,0));
     }
     for(const file of this.app.vault.getFiles().filter(f=>f.extension==="link")){if(this.disposed||serial!==this.refScan)return;await this.indexShortcutReferences(file);}
     if(!this.disposed&&serial===this.refScan){this.refReady=files.every(f=>this.app.metadataCache.getFileCache(f)!==null);this.changed();}
@@ -780,7 +788,7 @@ export class WorkspaceStore extends Component {
   }
   async restoreMigrationIndex(raw:string){
     const index=readIndex(raw);
-    await this.writes;clearTimeout(this.timer);
+    await this.writes;cancelTimeout(this.timer);
     this.pendingResources.clear();this.pendingCollections.clear();this.pendingScopes.clear();this.records.clear();this.collections.clear();this.scopes.clear();this.resources.clear();this.paths.clear();this.hashes.clear();this.derivedChildren.clear();this.refs.clear();this.parents.clear();
     this.applyIndex(index);this.reindex();this.blocked=false;this.indexReady=true;await this.ensureFolder(WORKSPACE_ROOT);
     const file=this.app.vault.getFileByPath(INDEX_PATH);
@@ -792,7 +800,7 @@ export class WorkspaceStore extends Component {
     for(const leaf of this.app.workspace.getLeavesOfType("markdown")){
       const view=leaf.view as MarkdownView;if(view.file===file)await view.save();
     }
-    await this.app.fileManager.processFrontMatter(file,frontmatter=>{
+    await this.app.fileManager.processFrontMatter(file,(frontmatter:DataRecord)=>{
       if(value)frontmatter[key]=value;else delete frontmatter[key];
     });
   }
@@ -804,9 +812,9 @@ export class WorkspaceStore extends Component {
       for(const leaf of this.app.workspace.getLeavesOfType("markdown")){
         const view=leaf.view as MarkdownView;if(view.file===file)await view.save();
       }
-      await this.app.fileManager.processFrontMatter(file,frontmatter=>{
+      await this.app.fileManager.processFrontMatter(file,(frontmatter:DataRecord)=>{
         const old=typeof frontmatter.title==="string"?frontmatter.title:r.title;
-        const aliases=Array.isArray(frontmatter.aliases)?frontmatter.aliases:typeof frontmatter.aliases==="string"?[frontmatter.aliases]:[];
+        const aliases=isList(frontmatter.aliases)?frontmatter.aliases:typeof frontmatter.aliases==="string"?[frontmatter.aliases]:[];
         frontmatter.title=value;
         frontmatter.aliases=unique([...aliases.filter((x:unknown):x is string=>typeof x==="string"),...(old?[old]:[]),value]);
       });
@@ -817,7 +825,7 @@ export class WorkspaceStore extends Component {
   }
   async importFile(file:File,scope?:string):Promise<TFile>{
     await this.ready;this.requireWritable();
-    const bytes=await file.arrayBuffer(),hash=await contentHash(bytes),id="sha256:"+hash;
+    const bytes=await file.arrayBuffer(),hash=await contentHash(bytes);
     let task=this.imports.get(hash);
     if(!task){
       task=(async()=>{
@@ -854,7 +862,7 @@ export class WorkspaceStore extends Component {
   link(file:TFile,sourcePath:string,embed:boolean):string{
     const r=this.resourceFor(file);
     const target=this.app.metadataCache.fileToLinktext(file,sourcePath,file.extension==="md").replace(/[\\\]]/g,"\\$&");
-    const title=(r.title||file.basename).replace(/[|\[\]\r\n\\]/g,"_");
+    const title=(r.title||file.basename).replace(/[|[\]\r\n\\]/g,"_");
     // Images keep their caption free for user-editable image attributes.
     const alias=!embed&&title!==file.basename?"|"+title:"";
     return (embed?"!":"")+"[["+target+alias+"]]";

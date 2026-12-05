@@ -1,3 +1,4 @@
+import {isRecord,isList,optionalRecord,stringValue} from "./data-validation.ts";
 import {XMLParser} from "fast-xml-parser";
 import {conditionalMaintenance} from "./sync-maintenance.ts";
 import {AwsV4Signer} from "aws4fetch";
@@ -39,15 +40,17 @@ export function s3Maintenance(signed:Transport,base:string,style:"auto"|"path"|"
       const r=await signed({url:url.href,method:"GET",headers:{}});if(r.status!==200)throw Error("S3 ListBucket permission required: "+r.status);
       if(r.arrayBuffer.byteLength>8*1024*1024)throw Error("S3 listing exceeds limit");
       const xml=decodeText(r.arrayBuffer);if(/<!DOCTYPE|<!ENTITY/i.test(xml))throw Error("Invalid S3 XML");
-      const page=new XMLParser({ignoreAttributes:true,parseTagValue:false,processEntities:true}).parse(xml).ListBucketResult;
-      if(!page||typeof page!=="object")throw Error("Invalid S3 list response");
-      for(const row of page.Contents===undefined?[]:Array.isArray(page.Contents)?page.Contents:[page.Contents]){
+      const parsed:unknown=new XMLParser({ignoreAttributes:true,parseTagValue:false,processEntities:true}).parse(xml);
+      const page=optionalRecord(parsed).ListBucketResult;
+      if(!isRecord(page))throw Error("Invalid S3 list response");
+      for(const value of page.Contents===undefined?[]:isList(page.Contents)?page.Contents:[page.Contents]){
+        const row=optionalRecord(value);
         if(typeof row.Key!=="string"||!row.Key.startsWith(prefix))throw Error("S3 listing escaped prefix");
-        const name=row.Key.slice(prefix.length);if(objectName.test(name))result.push({name,modified:Date.parse(row.LastModified)||0,size:Number(row.Size)||0});
+        const name=row.Key.slice(prefix.length);if(objectName.test(name))result.push({name,modified:Date.parse(stringValue(row.LastModified))||0,size:Number(row.Size)||0});
       }
       if(result.length>MAX_GC_OBJECTS*2)throw Error("S3 object limit");
-      token=String(page.IsTruncated)==="true"?String(page.NextContinuationToken||""):"";
-      if(String(page.IsTruncated)==="true"&&!token)throw Error("Missing S3 continuation token");
+      token=(page.IsTruncated===true||page.IsTruncated==="true")?stringValue(page.NextContinuationToken):"";
+      if((page.IsTruncated===true||page.IsTruncated==="true")&&!token)throw Error("Missing S3 continuation token");
     }while(token);
     return result;
   };

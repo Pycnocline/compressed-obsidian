@@ -3,10 +3,10 @@ import {Modal,Notice,Setting,type App} from "obsidian";
 import type {SyncController} from "./sync-controller";
 import {tr,type EditorSettings,type SyncSettingsSection} from "./settings";
 import type {DeferredReason} from "./sync-engine";
-import {archiveUrl,normalizeRemoteUrl,readSyncConfig,limitBytes,zipInputLimit,validLimitMiB,MAX_LIMIT_MIB,syncSchedule,backendCapabilities,availableSyncSchedules,type SyncSchedule,type RemoteSelection,type RemoteBackend,INDEX_KEY,requiresVersion,type SyncConfig,type Snapshot} from "./sync-model";
+import {archiveUrl,normalizeRemoteUrl,readSyncConfig,zipInputLimit,validLimitMiB,MAX_LIMIT_MIB,syncSchedule,backendCapabilities,availableSyncSchedules,type SyncSchedule,type RemoteSelection,INDEX_KEY,requiresVersion,type SyncConfig,type Snapshot} from "./sync-model";
 import {cloudFolder} from "./sync-cloud";
 import {realtimeUrl} from "./collaboration-session";
-import {pluginKey,profileIds,validPluginId} from "./sync-plugin-model";
+import {profileIds,validPluginId} from "./sync-plugin-model";
 import {deliveryFile,prepareDelivery,type Delivery} from "./file-delivery";
 type BackupRow={id:string;created:number;reason:string;count:number;bytes:number};
 const fmt=(n:number)=>n<1024?n+" B":n<1024*1024?(n/1024).toFixed(1)+" KiB":(n/1024/1024).toFixed(1)+" MiB";
@@ -14,7 +14,7 @@ const date=(n:number)=>n?new Date(n).toLocaleString():"—";
 const message=(e:unknown)=>e instanceof Error?e.message:String(e);
 function confirm(app:App,title:string,body:string,action:()=>Promise<unknown>){
   const modal=new Modal(app);modal.setTitle(title);modal.contentEl.createEl("p",{text:body});
-  new Setting(modal.contentEl).addButton(b=>b.setButtonText(tr("Cancel","取消")).onClick(()=>modal.close())).addButton(b=>b.setButtonText(tr("Confirm","确认")).setWarning().onClick(()=>{modal.close();void action().catch(e=>new Notice(message(e),8000));}));
+  new Setting(modal.contentEl).addButton(b=>b.setButtonText(tr("Cancel","取消")).onClick(()=>modal.close())).addButton(b=>b.setButtonText(tr("Confirm","确认")).setClass("mod-warning").onClick(()=>{modal.close();void action().catch(e=>new Notice(message(e),8000));}));
   modal.open();
 }
 export class SyncSettingsView {
@@ -68,7 +68,7 @@ export class SyncSettingsView {
       this.button(retry,tr("Sync now","立即同步"),()=>void this.run(()=>this.controller.sync()),true);
       this.button(retry,tr("Full scan sync","完整扫描同步"),()=>void this.run(()=>this.controller.sync(undefined,true)));
       this.reportEl=root.createDiv({cls:"compressed-sync-issues"});
-      this.unsubscribe=this.controller.subscribe(()=>{if(this.statusFrame!==undefined)return;this.statusFrame=requestAnimationFrame(()=>{this.statusFrame=undefined;this.updateStatus();});});
+      this.unsubscribe=this.controller.subscribe(()=>{if(this.statusFrame!==undefined)return;this.statusFrame=window.requestAnimationFrame(()=>{this.statusFrame=undefined;this.updateStatus();});});
       this.updateStatus();
       return;
     }
@@ -294,8 +294,8 @@ export class SyncSettingsView {
     number(showSync?detached:advanced,tr("Maximum uncompressed ZIP content (MiB)","ZIP 未压缩内容上限（MiB）"),"maxZipMiB",1,MAX_LIMIT_MIB,tr("Applies to import and export, not the total size of the snapshot repository.","适用于 ZIP 导入和导出，不限制整个快照仓库总大小。"));
     const currentConfig=():SyncConfig=>{
       const draft={...this.draft,initialSyncMode:showSync?initialMode:this.draft.initialSyncMode,
-        syncBackend:syncBackend==="off"?this.draft.syncBackend:syncBackend as RemoteBackend,
-        backupBackend:backupBackend==="off"?this.draft.backupBackend:backupBackend as RemoteBackend,
+        syncBackend:syncBackend==="off"?this.draft.syncBackend:syncBackend,
+        backupBackend:backupBackend==="off"?this.draft.backupBackend:backupBackend,
         url:syncBackend==="off"?"":this.draft.url,backupUrl:backupBackend==="off"?"":this.draft.backupUrl,
         collaborationMode:collabMode,
         autoSync:syncBackend!=="off"&&schedule!=="manual",liveSync:syncBackend!=="off"&&schedule==="live",
@@ -409,7 +409,7 @@ export class SyncSettingsView {
     const oldSyncVisibility=updateSyncVisibility;updateSyncVisibility=()=>{oldSyncVisibility();updateActionVisibility();};
     const oldBackupVisibility=updateBackupVisibility;updateBackupVisibility=()=>{oldBackupVisibility();updateActionVisibility();};
     updateActionVisibility();
-    this.unsubscribe=this.controller.subscribe(()=>{if(this.statusFrame!==undefined)return;this.statusFrame=requestAnimationFrame(()=>{this.statusFrame=undefined;this.updateStatus();});});
+    this.unsubscribe=this.controller.subscribe(()=>{if(this.statusFrame!==undefined)return;this.statusFrame=window.requestAnimationFrame(()=>{this.statusFrame=undefined;this.updateStatus();});});
     this.updateStatus();
     if(!showSync&&!this.controller.busy)void this.refreshBackups();
   }
@@ -435,7 +435,6 @@ export class SyncSettingsView {
   private updateStatus(){
     if(!this.live)return;
     const c=this.controller;this.status.empty();
-    const report=this.section!=="backup"?c.report:undefined;
     const phase=c.fileSyncStatus;
     const failed=this.section==="backup"?!!c.error:phase.phase==="error";
     const state=c.busy?"running":failed?"error":this.unsaved?"pending":this.section==="backup"?"ready":phase.phase==="off"?"disabled":phase.phase==="synced"?"ready":phase.phase;
@@ -457,7 +456,7 @@ export class SyncSettingsView {
       metrics.createDiv({text:tr("Last backup: ","最近备份：")+(c.engine.lastBackup?date(c.engine.lastBackup):tr("No backup yet","尚无备份"))});
     }
     if(c.busy&&c.total>0){const p=this.status.createEl("progress");p.max=c.total;p.value=c.done;this.status.createEl("small",{text:c.done+" / "+c.total});}
-    if(c.error)this.status.createEl("div",{text:c.error,cls:"mod-warning"});
+    if(c.error)this.status.createDiv({text:c.error,cls:"mod-warning"});
     for(const button of this.actions)if(button.isConnected)button.disabled=this.saving||c.busy||this.unsaved&&!this.configurationActions.has(button);
     if(this.section!=="backup")this.renderReport();
   }
@@ -626,7 +625,7 @@ export class SyncSettingsView {
       if(this.live&&(r.deferred.length||r.errors.length)){const result=host.createDiv();new Setting(result).setName(tr("Restore details","恢复详情")).setHeading();for(const e of [...r.deferred,...r.errors])result.createEl("p",{text:e});}
       await this.refreshBackups();
     });
-    new Setting(host).addButton(b=>b.setButtonText(tr("Restore all","恢复全部")).setWarning().onClick(()=>restore()));
+    new Setting(host).addButton(b=>b.setButtonText(tr("Restore all","恢复全部")).setClass("mod-warning").onClick(()=>restore()));
     const list=host.createDiv();let limit=100;
     const draw=(q:string)=>{
       list.empty();const results=snapshot.entries.filter(e=>e.path.toLocaleLowerCase().includes(q.toLocaleLowerCase()));
@@ -640,7 +639,7 @@ export class SyncSettingsView {
   dispose(){
     this.live=false;
     this.previews.clear();
-    if(this.statusFrame!==undefined)cancelAnimationFrame(this.statusFrame);
+    if(this.statusFrame!==undefined)window.cancelAnimationFrame(this.statusFrame);
     this.statusFrame=undefined;
     this.unsubscribe?.();
     this.unsubscribe=undefined;

@@ -1,10 +1,11 @@
+import {hasControlCharacters} from "./data-validation.ts";
 export type NativeAgentConfig={provider:"openai"|"anthropic";endpoint:string;model:string};
 export type AgentSettings={location:"local"|"remote"|"native";endpoint:string;namespace:string;native?:NativeAgentConfig};
 export const nativeDefaults=(provider:"openai"|"anthropic"="openai"):NativeAgentConfig=>({provider,endpoint:provider==="anthropic"?"https://api.anthropic.com/v1/":"https://api.openai.com/v1/",model:""});
 export function nativeSettings(value:unknown):NativeAgentConfig{
   const v=value&&typeof value==="object"?value as Record<string,unknown>:{};
   const d=nativeDefaults(v.provider==="anthropic"?"anthropic":"openai");
-  if(typeof v.endpoint==="string")try{d.endpoint=agentEndpoint(v.endpoint)||d.endpoint;}catch{}
+  if(typeof v.endpoint==="string")try{d.endpoint=agentEndpoint(v.endpoint)||d.endpoint;}catch{/* Invalid optional settings keep the default value. */}
   if(typeof v.model==="string"&&v.model.length<=200)d.model=v.model.trim();
   return d;
 }
@@ -12,7 +13,7 @@ export async function nativeSecretId(config:NativeAgentConfig){return "cw-model-
 export async function automaticAgentNamespace(syncUrl:string,vaultName:string){
   // A shared remote repository has a stable identity even when local vault
   // names differ. Existing explicitly configured namespaces are preserved.
-  let source=vaultName;try{if(syncUrl.trim())source=new URL(syncUrl).href.replace(/\/+$/,"");}catch{}
+  let source=vaultName;try{if(syncUrl.trim())source=new URL(syncUrl).href.replace(/\/+$/,"");}catch{/* Invalid optional settings keep the default value. */}
   const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(source));
   return "vault-"+Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("").slice(0,32);
 }
@@ -31,7 +32,7 @@ export function readAgentSettings(value:unknown):AgentSettings{
   const v=value as Record<string,unknown>;
   if(v.location==="remote"||v.location==="native"||v.location==="local")result.location=v.location;
   if(v.native&&typeof v.native==="object")result.native=nativeSettings(v.native);
-  if(typeof v.endpoint==="string")try{result.endpoint=agentEndpoint(v.endpoint);}catch{}
+  if(typeof v.endpoint==="string")try{result.endpoint=agentEndpoint(v.endpoint);}catch{/* Invalid optional settings keep the default value. */}
   if(typeof v.namespace==="string"&&validAgentNamespace(v.namespace))result.namespace=v.namespace;
   return result;
 }
@@ -39,9 +40,9 @@ export async function agentSecretId(endpoint:string){
   const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(agentEndpoint(endpoint)));
   return "cw-agent-"+Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("").slice(0,32);
 }
-export const validAgentToken=(value:string)=>value.length>=32&&value.length<=512&&!/[\s\x00-\x1f]/.test(value);
+export const validAgentToken=(value:string)=>value.length>=32&&value.length<=512&&!(hasControlCharacters(value)||/[\s]/.test(value));
 export function safeAgentPath(value:unknown):value is string{
-  return typeof value==="string"&&value.length>3&&value.length<=1024&&/\.md$/i.test(value)&&value.split("/").every(p=>p.length>0&&p.length<=200&&!p.startsWith(".")&&!/[\\:*?"<>|\x00-\x1f]/.test(p)&&!/[ .]$/.test(p)&&!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p));
+  return typeof value==="string"&&value.length>3&&value.length<=1024&&/\.md$/i.test(value)&&value.split("/").every(p=>p.length>0&&p.length<=200&&!p.startsWith(".")&&!(hasControlCharacters(p)||/[\\:*?"<>|]/.test(p))&&!/[ .]$/.test(p)&&!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p));
 }
 export const AGENT_MAX_NOTE_BYTES=256*1024,AGENT_MAX_CONTEXT=2*1024*1024,AGENT_MAX_FILES=64;
 export type AgentNote={path:string;title:string;resourceId:string;virtualPath:string;text:string};

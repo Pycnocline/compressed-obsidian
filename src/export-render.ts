@@ -1,3 +1,5 @@
+import DOMPurify from "dompurify";
+import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import { Component, MarkdownRenderer, getLanguage, type App } from "obsidian";
 import { toHast } from "mdast-util-to-hast";
 import { toHtml } from "hast-util-to-html";
@@ -43,8 +45,8 @@ export function assetDataUrl(asset: ExportAsset, document: Document): Promise<st
   return new Promise((resolve, reject) => {
     const Reader = document.defaultView?.FileReader ?? FileReader;
     const reader = new Reader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
+    reader.onload = () => typeof reader.result==="string"?resolve(reader.result):reject(Error("Invalid export image data"));
+    reader.onerror = () => reject(reader.error??Error("Could not read export image"));
     reader.readAsDataURL(new Blob([asset.bytes], { type: asset.contentType }));
   });
 }
@@ -53,7 +55,7 @@ export async function loadExportImage(image: HTMLImageElement, asset: ExportAsse
   const url = await assetDataUrl(asset, image.ownerDocument);
   await new Promise<void>((resolve, reject) => {
     const done = (error?: Error) => {
-      clearTimeout(timer);
+      cancelTimeout(timer);
       image.removeEventListener("load", loaded);
       image.removeEventListener("error", failed);
       if (error) reject(error);
@@ -61,7 +63,7 @@ export async function loadExportImage(image: HTMLImageElement, asset: ExportAsse
     };
     const loaded = () => done();
     const failed = () => done(new Error("Unable to load " + asset.name));
-    const timer = setTimeout(failed, 6000);
+    const timer = scheduleTimeout(failed, 6000);
     image.addEventListener("load", loaded);
     image.addEventListener("error", failed);
     image.src = url;
@@ -88,12 +90,10 @@ export async function renderExport(app: App, document: Document, path: string, t
       await MarkdownRenderer.render(app,source.renderMarkdown,container,path,component);
       root=container;
     }else{
-      const template=document.createElement("template");
       const tree=toHast(parseNote(source.renderMarkdown),{allowDangerousHtml:true,handlers:{
         obsidianWikiLink:(_state,node)=>({type:"text",value:String((node as {value?:string}).value??"")})
       }});
-      template.innerHTML=toHtml(tree,{allowDangerousHtml:true});
-      root=template.content;
+      root=DOMPurify.sanitize(toHtml(tree,{allowDangerousHtml:true}),{RETURN_DOM_FRAGMENT:true,ALLOWED_TAGS:[...tags],ALLOWED_ATTR:["href","src","alt","title","type","checked","align","start","colspan","rowspan","width","height","style","class","id"],FORBID_TAGS:[...blocked],ALLOW_DATA_ATTR:false});
     }
     const assets = new Map(source.assets.map(asset => [asset.url, asset]));
     const article = document.createElement("article");

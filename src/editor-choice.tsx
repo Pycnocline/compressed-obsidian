@@ -1,3 +1,4 @@
+import {domInstance} from "./dom-types";
 import { useEffect, useLayoutEffect, useRef, useState, useId, type KeyboardEvent, type CSSProperties } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { EditorIcon } from "./editor-icons";
@@ -142,12 +143,12 @@ export function EditorChoice({ label, value, items, onChange, disabled = false, 
   actions.current={choose,toggle};
   useLayoutEffect(()=>{
     const button=anchor.current;if(!button||disabled)return;
-    return bindTouchTap(button,target=>target instanceof Node&&button.contains(target)?button:undefined,()=>actions.current.toggle());
+    return bindTouchTap(button,target=>domInstance(target,Node)&&button.contains(target)?button:undefined,()=>actions.current.toggle());
   },[disabled]);
   useLayoutEffect(()=>{
     const menu=popup.current;if(!open||!menu)return;
     return bindTouchTap(menu,target=>{
-      const option=target instanceof Element?target.closest<HTMLElement>("[data-choice-value]"):undefined;
+      const option=domInstance(target,Element)?target.closest<HTMLElement>("[data-choice-value]"):undefined;
       return option&&menu.contains(option)?option:undefined;
     },option=>actions.current.choose(option.dataset.choiceValue!));
   },[open]);

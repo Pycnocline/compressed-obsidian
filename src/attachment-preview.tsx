@@ -1,3 +1,5 @@
+import {parseRecord,isList,isRecord,isString,isFiniteNumber} from "./data-validation.ts";
+import {domInstance} from "./dom-types";
 import { Component, MarkdownRenderer, getLinkpath, type TFile } from "obsidian";
 import { useContext, useEffect, useRef, useState } from "react";
 import { NoteContext } from "./wiki";
@@ -26,10 +28,10 @@ function CanvasOverview({file}: {file:TFile}) {
     let alive=true;
     const load=async()=>{
       try{
-        const data=JSON.parse(await note.app.vault.cachedRead(file));
-        if(!Array.isArray(data.nodes))return;
-        const nodes:CanvasNode[]=data.nodes.slice(0,500).filter((n:CanvasNode)=>n&&typeof n.id==="string"&&[n.x,n.y,n.width,n.height].every(Number.isFinite)&&n.width>0&&n.height>0);
-        const edges:CanvasEdge[]=Array.isArray(data.edges)?data.edges.slice(0,1000).filter((e:CanvasEdge)=>e&&typeof e.fromNode==="string"&&typeof e.toNode==="string"):[];
+        const data=parseRecord(await note.app.vault.cachedRead(file));
+        if(!isList(data.nodes))return;
+        const nodes:CanvasNode[]=data.nodes.slice(0,500).filter((n):n is CanvasNode=>isRecord(n)&&isString(n.id)&&isFiniteNumber(n.x)&&isFiniteNumber(n.y)&&isFiniteNumber(n.width)&&isFiniteNumber(n.height)&&n.width>0&&n.height>0&&["type","text","file","url","label","color"].every(k=>n[k]===undefined||isString(n[k])));
+        const edges:CanvasEdge[]=isList(data.edges)?data.edges.slice(0,1000).filter((e):e is CanvasEdge=>isRecord(e)&&isString(e.fromNode)&&isString(e.toNode)):[];
         if(alive)setGraph({nodes,edges});
       }catch{if(alive)setGraph(undefined);}
     };
@@ -86,8 +88,8 @@ export function AttachmentPreview({markdown,target,remark="",image=false}: {mark
       for (const img of host.querySelectorAll("img")) {
         const w = Number(img.getAttribute("width")), h = Number(img.getAttribute("height"));
         if (w > 0) img.style.width = w + "px";
-        if (w > 0 && h > 0) { img.style.aspectRatio = w + " / " + h; img.style.objectFit = "fill"; }
-        img.style.height = "auto";
+        if (w > 0 && h > 0) { img.style.aspectRatio = w + " / " + h; img.classList.add("cw-image-stretched"); }
+        img.classList.add("cw-image-auto");
       }
       for(const media of host.querySelectorAll("video")){
         media.playsInline=true;media.setAttribute("playsinline","");
@@ -104,7 +106,7 @@ export function AttachmentPreview({markdown,target,remark="",image=false}: {mark
   },[note,markdown,isRemoteMedia]);
   return <span className={"compressed-attachment-preview"+(image?" compressed-image-preview-inline":"")} contentEditable={false}>
     <span className="compressed-embed-render" ref={element} onClick={event=>{
-      const img=event.target instanceof HTMLImageElement?event.target:null;
+      const img=domInstance(event.target,HTMLImageElement)?event.target:null;
       if(img && image && note){event.preventDefault();event.stopPropagation();new ImageZoomModal(note.app,img.currentSrc||img.src,remark||img.alt).open();}
     }}>
       {isRemoteMedia && (videoPath.test(target)?<video src={target} controls playsInline preload="metadata"/>:<audio src={target} controls preload="metadata"/>)}

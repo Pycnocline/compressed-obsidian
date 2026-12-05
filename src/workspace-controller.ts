@@ -1,4 +1,5 @@
-import { Component, FileView, Notice, type App, type Plugin, type View, type WorkspaceLeaf, type ViewState } from "obsidian";
+import {workspaceDocuments,workspaceElements,observeDocuments} from "./workspace-documents";
+import { Component, FileView, Notice, type App, type Plugin, type WorkspaceLeaf, type ViewState } from "obsidian";
 import { WorkspaceStore,collectionId,resourceOpenScope } from "./workspace-store";
 import { ResourceWorkspaceView, WORKSPACE_VIEW } from "./workspace-view";
 import { runWorkspace, reportWorkspaceError } from "./workspace-dialogs";
@@ -6,7 +7,6 @@ import { isManagedNote, managedAssetHash, isMetadata, validTitle, virtualCollect
 import { tr } from "./settings";
 
 type TitleBinding={element:HTMLElement;view:FileView;file:import("obsidian").TFile|null;originalEditable:string|null;originalRole:string|null;originalTab:string|null;observer:MutationObserver;apply:()=>void;dispose:()=>void};
-type HostView=FileView & {leaf:WorkspaceLeaf};
 type HostLeaf=WorkspaceLeaf & {id?:string;tabHeaderEl?:HTMLElement;updateHeader?:()=>void};
 const LEFT_OWNER="compressed-workspace-left-owner";
 /** Swap only the file-explorer view; core file operations and other views stay
@@ -18,7 +18,6 @@ export class WorkspaceController extends Component {
   private displayMethods=new Map<FileView,()=>string>();
   private tabTitles=new Map<HTMLElement,FileView>();
   private breadcrumbs=new Map<HTMLElement,{element:HTMLElement;file:import("obsidian").TFile;scope?:string}>();
-  private observer:MutationObserver|undefined;
   private unsubscribe:()=>void=()=>{};
   private queued=false;
   private ensuring:Promise<WorkspaceLeaf|undefined>|undefined;
@@ -30,7 +29,7 @@ export class WorkspaceController extends Component {
   constructor(private readonly plugin:Plugin,private readonly app:App,enabled:boolean){
     super();
     this.enabled=enabled;
-    document.body.classList.toggle("cw-title-initializing",enabled);
+    this.titleGuard(enabled);
     this.store=this.addChild(new WorkspaceStore(app));this.store.enabled=enabled;
     plugin.registerView(WORKSPACE_VIEW,leaf=>new ResourceWorkspaceView(leaf,this.store));
     plugin.addCommand({id:"open-resource-workspace",name:tr("Open resource workspace","打开资源工作台"),checkCallback:checking=>{
@@ -46,36 +45,41 @@ export class WorkspaceController extends Component {
     this.registerEvent(this.app.workspace.on("editor-paste",(event,editor,info)=>{if(this.enabled)void this.store.importIntoNative(event,editor,info);}));
     this.registerEvent(this.app.workspace.on("editor-drop",(event,editor,info)=>{if(this.enabled)void this.store.importIntoNative(event,editor,info);}));
     this.unsubscribe=this.store.subscribe(this.schedule);
-    const root=document.body;
-    this.observer=new MutationObserver(changes=>{
+    observeDocuments(this,this.app,doc=>{
+      doc.body.classList.toggle("cw-title-initializing",this.enabled&&!this.store.initialized);
+      const observer=new MutationObserver(changes=>{
       if(!this.enabled||this.disposed||!this.store.initialized&&!this.store.storageBlocked)return;
       const selector=".inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text,.metadata-container,.workspace-leaf-content,.view-header,.compressed-title-slot";
       if(changes.some(change=>{
-        const target=change.target instanceof HTMLElement?change.target:change.target.parentElement;
-        return !!target?.closest(".inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text")||[...change.addedNodes].some(node=>node instanceof HTMLElement&&(node.matches(selector)||!!node.querySelector(selector)));
+        const target=change.target.instanceOf(HTMLElement)?change.target:change.target.parentElement;
+        return !!target?.closest(".inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text")||[...change.addedNodes].some(node=>node.instanceOf(HTMLElement)&&(node.matches(selector)||!!node.querySelector(selector)));
       }))this.syncTitles();
     });
-    this.observer.observe(root,{subtree:true,childList:true,characterData:true});
+      observer.observe(doc.body,{subtree:true,childList:true,characterData:true});
+      this.schedule();
+      return ()=>{observer.disconnect();doc.body.classList.remove("cw-title-initializing");};
+    });
     this.app.workspace.onLayoutReady(()=>{
       if(this.disposed)return;
       void this.store.ready.then(()=>{
         if(this.disposed||!this.enabled)return;
-        this.syncTitles();document.body.classList.remove("cw-title-initializing");
+        this.syncTitles();this.titleGuard(false);
         this.schedule();
       });
       this.schedule();
     });
   }
+  private titleGuard(enabled:boolean){for(const doc of workspaceDocuments(this.app))doc.body.classList.toggle("cw-title-initializing",enabled);}
   setEnabled(enabled:boolean){
     if(this.enabled===enabled)return;
     this.enabled=enabled;this.store.enabled=enabled;
-    if(enabled){this.autoOpenPending=true;document.body.classList.add("cw-title-initializing");void this.store.ready.then(()=>{if(this.enabled&&!this.disposed){this.syncTitles();document.body.classList.remove("cw-title-initializing");}});this.schedule();}
-    else{this.autoOpenPending=false;document.body.classList.remove("cw-title-initializing");this.restoreTitles();void this.restoreExplorers();}
+    if(enabled){this.autoOpenPending=true;this.titleGuard(true);void this.store.ready.then(()=>{if(this.enabled&&!this.disposed){this.syncTitles();this.titleGuard(false);}});this.schedule();}
+    else{this.autoOpenPending=false;this.titleGuard(false);this.restoreTitles();void this.restoreExplorers();}
   }
   private readonly schedule=()=>{
     if(this.disposed||this.queued||!this.enabled)return;
     this.queued=true;
-    requestAnimationFrame(()=>{
+    window.requestAnimationFrame(()=>{
       this.queued=false;if(this.disposed||!this.enabled)return;
       this.syncTitles();
       if(this.autoOpenPending&&this.app.workspace.layoutReady){
@@ -94,7 +98,7 @@ export class WorkspaceController extends Component {
         let item:import("obsidian").WorkspaceItem|null=leaf;
         while(item){if(item===workspace.leftSplit){left.push(leaf);break;}item=item.parent;}
       });
-      const ownedId=this.app.loadLocalStorage(LEFT_OWNER);
+      const ownedId:unknown=this.app.loadLocalStorage(LEFT_OWNER);
       const owned=left.find(l=>(l as HostLeaf).id===ownedId);
       const workspaces=left.filter(l=>l.getViewState().type===WORKSPACE_VIEW);
       const empty=left.filter(l=>l.getViewState().type==="empty"&&!l.isDeferred&&!Object.keys(l.getViewState().state??{}).length);
@@ -190,7 +194,7 @@ export class WorkspaceController extends Component {
       if(!title||!ready)return;
       views.add(view);
       if(!this.displayMethods.has(view)){
-        const original=view.getDisplayText;
+        const original=view.getDisplayText.bind(view);
         this.displayMethods.set(view,original);
         view.getDisplayText=()=>this.desired(view)||original.call(view);
       }
@@ -206,10 +210,10 @@ export class WorkspaceController extends Component {
     const active=this.app.workspace.getActiveFile(),ready=this.store.initialized||this.store.storageBlocked;
     // The primary drawer names the VAULT, not the active note. Only the
     // secondary drawer tracks the active resource.
-    for(const el of document.querySelectorAll<HTMLElement>(".workspace-drawer.mod-left .workspace-drawer-header-name-text")){
+    for(const el of workspaceElements<HTMLElement>(this.app,".workspace-drawer.mod-left .workspace-drawer-header-name-text")){
       const name=this.app.vault.getName();if(el.textContent!==name)el.textContent=name;
     }
-    const right=new Set(document.querySelectorAll<HTMLElement>(".workspace-drawer.mod-right .workspace-drawer-header-name-text"));
+    const right=new Set(workspaceElements<HTMLElement>(this.app,".workspace-drawer.mod-right .workspace-drawer-header-name-text"));
     for(const [el,binding] of this.drawerTitles)if(!right.has(el)||!active){
       if(el.isConnected&&el.textContent===binding.applied)el.textContent=binding.original;
       this.drawerTitles.delete(el);
@@ -224,7 +228,7 @@ export class WorkspaceController extends Component {
       el.classList.add("cw-title-ready");
     }
     // Drawer tab selectors for non-file views do not need logical titles.
-    for(const el of document.querySelectorAll<HTMLElement>(".workspace-tab-header-inner-title"))if(!el.closest(".workspace-tab-header[data-type=markdown]")&&this.store.initialized)el.classList.add("cw-title-ready");
+    for(const el of workspaceElements<HTMLElement>(this.app,".workspace-tab-header-inner-title"))if(!el.closest(".workspace-tab-header[data-type=markdown]")&&this.store.initialized)el.classList.add("cw-title-ready");
     for(const [container,entry] of this.breadcrumbs)if(!paths.has(container)){entry.element.remove();container.classList.remove("cw-virtual-path-active");this.breadcrumbs.delete(container);}
     for(const [element,binding] of this.titles)if(!seen.has(element)){binding.dispose();this.titles.delete(element);}
     for(const [view,method] of this.displayMethods)if(!views.has(view)){view.getDisplayText=method;this.displayMethods.delete(view);}
@@ -263,7 +267,7 @@ export class WorkspaceController extends Component {
       field.addEventListener("blur",()=>finish(true),{once:true});
       field.addEventListener("keydown",event=>{
         event.stopPropagation();
-        if(event.isComposing||event.keyCode===229)return;
+        if(event.isComposing||event.key==="Process")return;
         if(event.key==="Enter"||event.key==="Escape"){
           event.preventDefault();
           finish(event.key==="Enter");
@@ -299,7 +303,7 @@ export class WorkspaceController extends Component {
 
   private restoreTitles(){
     for(const [el,binding] of this.drawerTitles){if(el.isConnected){if(el.textContent===binding.applied)el.textContent=this.app.workspace.getActiveFile()?.basename??binding.original;el.classList.remove("cw-title-ready");}}this.drawerTitles.clear();
-    document.querySelectorAll(".cw-title-ready").forEach(el=>el.classList.remove("cw-title-ready"));
+    workspaceElements(this.app,".cw-title-ready").forEach(el=>el.classList.remove("cw-title-ready"));
 
     for(const [container,entry] of this.breadcrumbs){entry.element.remove();container.classList.remove("cw-virtual-path-active");}this.breadcrumbs.clear();
     for(const b of this.titles.values())b.dispose();this.titles.clear();
@@ -307,7 +311,7 @@ export class WorkspaceController extends Component {
     for(const [element,view] of this.tabTitles)if(element.isConnected)element.textContent=view.file?.basename||view.getDisplayText();this.tabTitles.clear();
   }
   onunload(){
-    this.disposed=true;this.enabled=false;document.body.classList.remove("cw-title-initializing");this.store.enabled=false;this.observer?.disconnect();this.unsubscribe();this.restoreTitles();
+    this.disposed=true;this.enabled=false;this.titleGuard(false);this.store.enabled=false;this.unsubscribe();this.restoreTitles();
     void this.restoreExplorers();
   }
 }

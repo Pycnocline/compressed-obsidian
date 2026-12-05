@@ -80,7 +80,7 @@ export class PluginProfiles{
     if(this.catalog&&this.catalog.until>Date.now())return this.catalog.rows;
     const response=await requestUrl({url:CATALOG,throw:false});
     if(response.status!==200||response.arrayBuffer.byteLength>8*1024*1024)throw Error("Could not read official Obsidian community plugin catalog");
-    const rows=JSON.parse(response.text);this.catalog={until:Date.now()+3600000,rows};return rows;
+    const rows:unknown=JSON.parse(response.text);this.catalog={until:Date.now()+3600000,rows};return rows;
   }
   // This method is isolated so the native-host test can supply a local
   // synthetic release without executing arbitrary third-party plugin code.

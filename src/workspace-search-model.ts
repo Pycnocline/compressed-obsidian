@@ -1,3 +1,4 @@
+import {scanMatches,replaceMatches,previousCharacter} from "./regex-scan.ts";
 export type SearchMode="all"|"title"|"content";
 type Field="all"|"title"|"content"|"tag"|"folder";
 export type SearchTerm={field:Field;value:string;negative:boolean};
@@ -15,14 +16,14 @@ export function searchTerms(query:string,mode:SearchMode):SearchTerm[]{
 const uuid="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const identifier="(?:"+uuid+"|[0-9a-f]{64}(?:-"+uuid+")?)(?:\\.[a-z0-9]{1,16})?";
 const storageName=new RegExp("^(?:Compressed(?:%20| )Workspace/(?:notes|assets)/)?"+identifier+"$","i");
-const storageToken=new RegExp("(?<![0-9a-f])(?:Compressed(?:%20| )Workspace/(?:notes|assets)/)?"+identifier+"(?![0-9a-f])","gi");
+const storageToken=new RegExp("(?:Compressed(?:%20| )Workspace/(?:notes|assets)/)?"+identifier+"(?![0-9a-f])","gi");
 export function isStorageIdentifier(value:string){return storageName.test(value.trim());}
 export function searchBody(markdown:string,resolve?:(name:string)=>string|undefined):string{
   const targetText=(target:string)=>{
     const key=target.trim().split("#")[0]??"";
     return resolve?.(key)??(isStorageIdentifier(key)?"":target);
   };
-  return markdown.replace(/^(?:\uFEFF)?---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)(?:\r?\n|$)/,"")
+  const body=markdown.replace(/^(?:\uFEFF)?---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)(?:\r?\n|$)/,"")
     .replace(/!?\[\[([^\]\n]+)\]\]/g,(_whole:string,target:string)=>{
       const split=target.lastIndexOf("|");
       const alias=split>=0?target.slice(split+1):"";
@@ -33,7 +34,8 @@ export function searchBody(markdown:string,resolve?:(name:string)=>string|undefi
       const resolved=resolve?.(key);
       return resolved!==undefined||isStorageIdentifier(key)?(!isStorageIdentifier(label)&&label?label:resolved??""):whole;
     })
-    .replace(storageToken,(value:string)=>resolve?.(value)??(value.includes("/")?"":value));
+    ;
+  return replaceMatches(body,scanMatches(body,storageToken,match=>!/[0-9a-f]/i.test(previousCharacter(body,match.index))),match=>resolve?.(match[0])??(match[0].includes("/")?"":match[0]));
 }
 export function searchDocument(doc:SearchDocument,terms:SearchTerm[]){
   if(!terms.length)return null;

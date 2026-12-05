@@ -1,18 +1,19 @@
+import {isList} from "./data-validation.ts";
 import {readIndex,emptyIndex,wouldCycle,type WorkspaceIndex,type CollectionRecord} from "./workspace-model.ts";
 
 /** Index merging is deliberately conservative: independent records and fields
  * merge; different concurrent edits of the same scalar/ordered list conflict.
  * Timestamps alone are not edits. No wall-clock winner for substantive data. */
 type Value=unknown;
-const object=(v:Value):v is Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+const object=(v:Value):v is Record<string,unknown>=>v!==null&&typeof v==="object"&&!isList(v);
 const canonical=(v:Value):string=>{
   if(v===undefined)return "undefined";
-  if(Array.isArray(v))return "["+v.map(canonical).join(",")+"]";
+  if(isList(v))return "["+v.map(canonical).join(",")+"]";
   if(object(v))return "{"+Object.keys(v).filter(k=>v[k]!==undefined).sort().map(k=>JSON.stringify(k)+":"+canonical(v[k])).join(",")+"}";
   return JSON.stringify(v);
 };
 const equal=(a:Value,b:Value)=>canonical(a)===canonical(b);
-const meaningful=(v:Value):Value=>object(v)?Object.fromEntries(Object.entries(v).filter(([k])=>k!=="updated").map(([k,x])=>[k,meaningful(x)])):Array.isArray(v)?v.map(meaningful):v;
+const meaningful=(v:Value):Value=>object(v)?Object.fromEntries(Object.entries(v).filter(([k])=>k!=="updated").map(([k,x])=>[k,meaningful(x)])):isList(v)?v.map(meaningful):v;
 class IndexConflict extends Error{}
 const setFields=new Set(["members","related","names","derivedFrom","navClosed","navSections"]);
 const transientViewFields=new Set(["selected","scroll","navWidth","session","sessionStates"]);
@@ -34,7 +35,7 @@ function mergeValue(base:Value,local:Value,remote:Value,key:string,path:string):
   // collection. Concurrent opens on different devices must not block file
   // sync, especially when connecting a new storage repository. Combine
   // each list's best rank with a deterministic identity tie-breaker.
-  if(key==="recentIds"&&Array.isArray(local)&&Array.isArray(remote)&&[...local,...remote].every(id=>typeof id==="string")){
+  if(key==="recentIds"&&isList(local)&&isList(remote)&&[...local,...remote].every(id=>typeof id==="string")){
     const rank=new Map<string,number>();
     for(const list of [local,remote] as string[][])list.forEach((id,index)=>rank.set(id,Math.min(rank.get(id)??Infinity,index)));
     return [...rank].sort(([a,x],[b,y])=>x-y||(a<b?-1:a>b?1:0)).slice(0,100).map(([id])=>id);
@@ -43,7 +44,7 @@ function mergeValue(base:Value,local:Value,remote:Value,key:string,path:string):
   // values must never block synchronization of actual resources. Use a
   // commutative, deterministic tie-breaker rather than a device clock.
   if(transientViewFields.has(key)&&path.includes(".view.")){
-    if(key==="session"&&Array.isArray(local)&&Array.isArray(remote))return [...new Set([...local,...remote])].sort().slice(0,40);
+    if(key==="session"&&isList(local)&&isList(remote))return [...new Set([...local,...remote])].sort().slice(0,40);
     if(key==="sessionStates"&&object(local)&&object(remote)){
       const out:Record<string,unknown>={};
       for(const id of [...new Set([...Object.keys(local),...Object.keys(remote)])].sort()){
@@ -54,7 +55,7 @@ function mergeValue(base:Value,local:Value,remote:Value,key:string,path:string):
     return canonical(local)<canonical(remote)?local:remote;
   }
   if(local===undefined||remote===undefined)throw new IndexConflict(path);
-  if(setFields.has(key)&&Array.isArray(local)&&Array.isArray(remote)&&(base===undefined||Array.isArray(base))&&[...local,...remote,...(base as unknown[]??[])].every(x=>typeof x==="string")){
+  if(setFields.has(key)&&isList(local)&&isList(remote)&&(base===undefined||isList(base))&&[...local,...remote,...(base as unknown[]??[])].every(x=>typeof x==="string")){
     const b=new Set(base as string[]??[]),l=new Set(local as string[]),r=new Set(remote as string[]);
     const merged=[...new Set([...l,...r])].filter(id=>{
       const before=b.has(id),a=l.has(id),c=r.has(id);

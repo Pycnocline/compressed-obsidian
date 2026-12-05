@@ -59,7 +59,7 @@ function internalApp(app: App): App & {
   viewRegistry?: ViewRegistryBridge;
   plugins?: { plugins?: Record<string, { api?: NavigatorBridge }> };
 } {
-  return app as ReturnType<typeof internalApp>;
+  return app;
 }
 
 export function registeredViewTypes(app: App): string[] {

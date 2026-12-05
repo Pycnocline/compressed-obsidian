@@ -1,3 +1,4 @@
+import {workspaceDocuments} from "../workspace-documents";
 /* Incorporated from Pycnocline/obsidian.link, commit ed3876ea9e5356f69d2beae7527180f8ced566de.
 MIT License
 
@@ -34,7 +35,6 @@ import { NotebookNavigatorAppearance } from "./appearance";
 import { TabShortcutMenu } from "./tab-menu";
 import { InlinePicker } from "../inline-panel";
 import { workspaceStore, SHORTCUT_SCOPE } from "../workspace-store";
-import { tr } from "../settings";
 const services=new WeakMap<import("obsidian").App,ObsidianLinkPlugin>();
 export const linkService=(app:import("obsidian").App)=>services.get(app);
 
@@ -214,7 +214,7 @@ export default class ObsidianLinkPlugin extends Component {
     }));
     this.app.workspace.onLayoutReady(() => {
       this.tryRegisterNavigatorMenus();
-      if (typeof document !== "undefined") this.appearance.attach(document);
+      for(const doc of workspaceDocuments(this.app))this.appearance.attach(doc);
     });
 
     // Some plugins load their API after layout-ready. Poll only during startup;
@@ -311,7 +311,7 @@ export default class ObsidianLinkPlugin extends Component {
   }
 
   private captureCurrentView(): void {
-    const leaf = this.app.workspace.activeLeaf;
+    const leaf = this.app.workspace.getMostRecentLeaf();
     if (!leaf) {
       new Notice("当前没有可保存的界面");
       return;

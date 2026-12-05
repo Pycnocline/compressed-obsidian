@@ -1,3 +1,4 @@
+import {isRecord,isList,optionalRecord} from "./data-validation.ts";
 import * as Y from "yjs";
 import {diffArrays,diffChars} from "diff";
 
@@ -26,13 +27,13 @@ function shared(value:Json,key=""):unknown{
   return value??null;
 }
 function read(value:unknown):Json{
-  if(value instanceof Y.Text)return value.toString();
+  if(value instanceof Y.Text)return value.toJSON();
   if(value instanceof Y.Map){const result:Dict={};for(const [k,v] of [...value.entries()].sort(([a],[b])=>a.localeCompare(b)))result[k]=read(v);return result;}
   if(value instanceof Y.Array)return value.toArray().map(read);
   return normalizeField(value);
 }
 function patchText(text:Y.Text,previous:string,next:string){
-  if(text.toString()!==previous)throw Error("Collaborative text view is stale");
+  if(text.toJSON()!==previous)throw Error("Collaborative text view is stale");
   let index=0;
   for(const part of diffChars(previous,next)){
     if(part.removed)text.delete(index,part.value.length);
@@ -89,7 +90,7 @@ function tokens(nodes:Inline[],marks:Marks={}):Token[]{
   for(const node of nodes){
     const type=node.type;
     if(type==="text"||type==="inlineCode"){
-      for(const char of String(node.value??""))result.push({value:char,marks:type==="inlineCode"?{...marks,code:true}:marks});
+      for(const char of (typeof node.value==="string"?node.value:""))result.push({value:char,marks:type==="inlineCode"?{...marks,code:true}:marks});
     }else if(type==="strong"||type==="emphasis"||type==="delete"){
       result.push(...tokens(childArray(node.children),{...marks,[type]:true}));
     }else if(type==="link"){
@@ -114,10 +115,13 @@ function insertTokens(text:Y.Text,index:number,values:Token[]){
 }
 function deltaTokens(text:Y.Text):Token[]{
   const result:Token[]=[];
-  for(const part of text.toDelta()){
-    const marks=part.attributes??{};
+  const delta:unknown=text.toDelta();
+  for(const part of isList(delta)?delta:[]){
+    if(!isRecord(part))continue;
+    const marks:Marks={};
+    for(const [key,value] of Object.entries(optionalRecord(part.attributes))){const mark=normalizeField(value);if(typeof mark==="boolean"||typeof mark==="string"||plain(mark))marks[key]=mark;}
     if(typeof part.insert==="string")for(const char of part.insert)result.push({value:char,marks});
-    else if(plain(part.insert))result.push({value:part.insert,marks});
+    else if(isRecord(part.insert)){const value=normalizeField(part.insert);if(plain(value))result.push({value,marks});}
   }
   return result;
 }
@@ -125,7 +129,7 @@ function inlineNodes(text:Y.Text):Inline[]{
   const result:Inline[]=[];
   let buffer="",marks:Marks={};
   const wrap=(node:Inline,m:Marks)=>{
-    if(plain(m.link as Json))node={type:"link",...m.link as Dict,children:[node]};
+    if(plain(m.link))node={type:"link",...m.link,children:[node]};
     for(const type of ["delete","strong","emphasis"])if(m[type])node={type,children:[node]};
     result.push(node);
   };
@@ -174,7 +178,7 @@ class TableState{
     if(r.length)this.rows.insert(0,r);if(c.length)this.cols.insert(0,c);
     for(let i=0;i<r.length;i++)for(let j=0;j<c.length;j++)insertTokens(this.cell(r[i]!,c[j]!),0,tokens(cellNodes(cells[i]?.[j])));
     const marks=plain(value)&&Array.isArray(value.align)?value.align:[];
-    marks.forEach((m,i)=>{if(c[i]&&m!==null&&m!==undefined)this.align.set(c[i]!,m);});
+    marks.forEach((m,i)=>{if(c[i]&&m!==null&&m!==undefined)this.align.set(c[i],m);});
   }
   project():Dict{
     const cols=[...new Set(this.cols.toArray())],rows=[...new Set(this.rows.toArray())];
@@ -270,16 +274,17 @@ export class DecoratorDocument{
       if(fork)Y.applyUpdate(fork,source!);
       const text=kind==="code"?doc.getMap("properties").get("__code"):doc.getText("cell:"+row+":"+col);
       if(!(text instanceof Y.Text))return;
-      return Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(text,Math.max(0,Math.min(text.length,index))));
+      const position:unknown=Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(text,Math.max(0,Math.min(text.length,index))));
+      return position;
     }finally{fork?.destroy();}
   }
   absolute(kind:"code"|"cell",position:unknown,row?:string,col?:string){
     if(!position||typeof position!=="object")return;
     try{
-      const resolved=Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(position as any),this.doc);
+      const resolved=Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(position),this.doc);
       const target=kind==="code"?this.props.get("__code"):this.table?.cell(row!,col!);
       if(resolved&&resolved.type===target)return resolved.index;
-    }catch{}
+    }catch{/* Invalid or stale relative position. */}
   }
   patchNested(source:Uint8Array,kind:"code"|"cell",previous:unknown,next:unknown,row?:string,col?:string,clientId?:number){
     const fork=new Y.Doc();

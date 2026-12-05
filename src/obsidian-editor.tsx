@@ -1,3 +1,5 @@
+import {domInstance} from "./dom-types";
+import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {installMobileEditorTap} from "./mobile-editor-tap";
 import { Transaction, type Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
@@ -43,7 +45,7 @@ interface RenderSurface {
   baseline?:string;
   bridge?:DraftBridge;
   draftBase?:string;
-  mirrorTimer?:ReturnType<typeof setTimeout>;
+  mirrorTimer?:ReturnType<typeof scheduleTimeout>;
   observer?: MutationObserver;
 }
 let labelCount = 0;
@@ -57,10 +59,10 @@ export class NoteEditor {
   private readonly dismissKeyboard: HTMLButtonElement;
   private keyboardWasVisible = false;
   private lastKeyboardTap=0;
-  private tapTimer?:ReturnType<typeof setTimeout>;
+  private tapTimer?:ReturnType<typeof scheduleTimeout>;
   private disposeMobileTap:()=>void;
   private toolbarInteracting = false;
-  private toolbarReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+  private toolbarReleaseTimer: ReturnType<typeof scheduleTimeout> | undefined;
   private readonly keyboardObserver: MutationObserver;
   private readonly contentLabel: HTMLElement;
   private readonly toolbarLabel: HTMLElement;
@@ -139,7 +141,7 @@ export class NoteEditor {
     this.host.addEventListener("focusin", this.activate);
     this.disposeMobileTap=installMobileEditorTap(this.host,this.mount,
       ()=>Platform.isMobile||document.body.classList.contains("is-mobile"),
-      ()=>this.keyboardWasVisible,()=>Platform.isMobileApp,()=>{this.lastKeyboardTap=performance.now();this.activate();this.syncKeyboardFocus();clearTimeout(this.tapTimer);this.tapTimer=setTimeout(()=>{if(this.stagedSurface)this.schedule();},550);});
+      ()=>this.keyboardWasVisible,()=>Platform.isMobileApp,()=>{this.lastKeyboardTap=performance.now();this.activate();this.syncKeyboardFocus();cancelTimeout(this.tapTimer);this.tapTimer=scheduleTimeout(()=>{if(this.stagedSurface)this.schedule();},550);});
 
     for (const surface of [this.host, this.toolbarSlot]) {
       surface.addEventListener("focusin", this.syncKeyboardFocus);
@@ -239,7 +241,7 @@ export class NoteEditor {
   private readonly syncKeyboardFocus = (): void => {
     if (!this.host.classList.contains("compressed-editor-active")) return;
     const active = this.host.ownerDocument.activeElement;
-    const editable=active instanceof HTMLElement&&(active.isContentEditable||active.matches("input:not([readonly]):not([disabled]),textarea:not([readonly]):not([disabled])"));
+    const editable=domInstance(active,HTMLElement)&&(active.isContentEditable||active.matches("input:not([readonly]):not([disabled]),textarea:not([readonly]):not([disabled])"));
     const focused = (editable&&!!this.activeSurface?.element.contains(active)) || this.toolbarSlot.contains(active);
     if (!focused && (this.toolbarInteracting||this.hasOpenChoice())) return;
     // The keyboard inset is a layout hint, not proof of focus or input.
@@ -265,16 +267,16 @@ export class NoteEditor {
     return this.inputEngaged||[this.host,this.cm.dom].some(surface=>surface.contains(active));
   }
   private readonly beginChoiceInteraction=(event:PointerEvent):void=>{
-    const target=event.target instanceof Element?event.target:null;
+    const target=domInstance(event.target,Element)?event.target:null;
     if(!target)return;
     const menu=target.closest(".compressed-choice-menu");
     if((menu&&this.ownsChoiceMenu(menu))||(this.host.contains(target)&&target.closest(".compressed-code-header .compressed-choice")))this.beginToolbarInteraction(event);
   };
 
   private readonly beginToolbarInteraction = (event: PointerEvent): void => {
-    clearTimeout(this.toolbarReleaseTimer);
+    cancelTimeout(this.toolbarReleaseTimer);
     this.toolbarInteracting = true;
-    const target = event.target instanceof Element ? event.target : null;
+    const target = domInstance(event.target,Element) ? event.target : null;
     // Disabled buttons can receive touch pointerdown even though they never
     // receive click. Cancel their default focus change, including toolbar gaps.
     if (!target?.closest("button") || event.pointerType !== "mouse" || target.closest("button:disabled,button[aria-disabled=true],[data-disabled=true]")) event.preventDefault();
@@ -286,9 +288,9 @@ export class NoteEditor {
 
   private readonly endToolbarInteraction = (): void => {
     if (!this.toolbarInteracting) return;
-    clearTimeout(this.toolbarReleaseTimer);
+    cancelTimeout(this.toolbarReleaseTimer);
     // Touch selection changes and the synthesized click may follow pointerup.
-    this.toolbarReleaseTimer = setTimeout(() => {
+    this.toolbarReleaseTimer = scheduleTimeout(() => {
       this.toolbarInteracting = false;
       this.syncKeyboardFocus();
       if (this.settings().format.trigger==="blur" && this.dirtyPath && !this.editorEngaged()) void this.format(false);
@@ -313,9 +315,9 @@ export class NoteEditor {
 
   private readonly hideKeyboard = (): void => {
     this.toolbarInteracting = false;
-    clearTimeout(this.toolbarReleaseTimer);
+    cancelTimeout(this.toolbarReleaseTimer);
     const active = this.host.ownerDocument.activeElement;
-    if (active instanceof HTMLElement && (this.host.contains(active) || this.toolbarSlot.contains(active))) active.blur();
+    if (domInstance(active,HTMLElement) && (this.host.contains(active) || this.toolbarSlot.contains(active))) active.blur();
     this.host.classList.remove("compressed-keyboard-open");
     this.updateToolbarVisibility();
     if(this.stagedSurface)this.schedule();
@@ -328,7 +330,7 @@ export class NoteEditor {
 
   private readonly activate = (): void => {
     const view = this.owner;
-    if (view && this.app.workspace.activeLeaf !== view.leaf) {
+    if (view && this.app.workspace.getMostRecentLeaf() !== view.leaf) {
       this.app.workspace.setActiveLeaf(view.leaf, { focus: false });
     }
   };
@@ -437,13 +439,13 @@ export class NoteEditor {
       const range=bridge?.sourceSelection?.(before);
       if(!bridge||!range)throw Error(tr("Place the cursor in the note text, or use the native editor for this command.","请将光标置于笔记正文，或在原生编辑器中执行此命令。"));
       const editor=new ToolbarCommandEditor(before,range.anchor,range.head);
-      const context=new Proxy(view,{get(target,key){if(key==="editor")return editor;const value=Reflect.get(target,key,target);return typeof value==="function"?value.bind(target):value;}});
+      const context=new Proxy(view,{get(target,key){if(key==="editor")return editor;const value:unknown=Reflect.get(target,key,target);return typeof value==="function"?(value as (...args:unknown[])=>unknown).bind(target):value;}});
       let next:string;
       try{
         if(command.editorCheckCallback){
           if(!command.editorCheckCallback(true,editor,context)){new Notice(tr("Command unavailable","命令当前不可用"));return;}
-          await command.editorCheckCallback(false,editor,context);
-        }else await command.editorCallback!(editor,context);
+          await Promise.resolve(command.editorCheckCallback(false,editor,context));
+        }else await Promise.resolve(command.editorCallback!(editor,context));
       }finally{next=editor.finish();}
       const selection=editor.offsets();
       if(!current()||this.cm.state.doc.toString()!==before)throw Error(tr("The note changed during the command. Try again.","命令执行期间笔记已变化，请重试。"));
@@ -535,7 +537,7 @@ export class NoteEditor {
     if(becameRich)this.richReady();
   }
   private destroySurface(surface:RenderSurface){
-    surface.observer?.disconnect();clearTimeout(surface.mirrorTimer);
+    surface.observer?.disconnect();cancelTimeout(surface.mirrorTimer);
     surface.element.remove();surface.toolbar.remove();
     // Each React root owns a distinct container and portal. Delayed cleanup
     // of a previous mode/file can never clear the next editor's DOM.
@@ -559,7 +561,7 @@ export class NoteEditor {
     const session=staged.snapshot.collaboration,local=active.bridge,room=staged.bridge;
     if(!session?.editable||!local||!room||staged.draftBase===undefined)return;
     const retry=()=>{
-      if(staged.mirrorTimer===undefined)staged.mirrorTimer=setTimeout(()=>{staged.mirrorTimer=undefined;if(this.stagedSurface===staged)this.schedule();},200);
+      if(staged.mirrorTimer===undefined)staged.mirrorTimer=scheduleTimeout(()=>{staged.mirrorTimer=undefined;if(this.stagedSurface===staged)this.schedule();},200);
     };
     const latestLocal=canonicalDraft(local.markdown()),latestRoom=canonicalDraft(room.markdown());
     const merged=mergeDraft(staged.draftBase,latestLocal,latestRoom);
@@ -604,7 +606,7 @@ export class NoteEditor {
   }
   private adoptStage(staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
     const previous=this.activeSurface;
-    this.stagedSurface=undefined;staged.observer?.disconnect();clearTimeout(staged.mirrorTimer);
+    this.stagedSurface=undefined;staged.observer?.disconnect();cancelTimeout(staged.mirrorTimer);
     staged.observer=new MutationObserver(()=>{if(this.activeSurface===staged&&!staged.element.querySelector(".compressed-note-content"))this.schedule();});
     staged.observer.observe(staged.element,{childList:true,subtree:true});
     if(previous)this.destroySurface(previous);
@@ -761,7 +763,7 @@ export class NoteEditor {
     this.header?.classList.remove("compressed-view-header", "compressed-has-inline-title");
     this.header = undefined;
     this.toolbarInteracting = false;
-    clearTimeout(this.toolbarReleaseTimer);
+    cancelTimeout(this.toolbarReleaseTimer);
     this.toolbarSlot.remove();
     this.host.classList.remove("compressed-editor-active", "compressed-keyboard-open", "compressed-keyboard-position", "compressed-native-fallback", "compressed-keyboard-inset");
     this.notice.hidden = true;
@@ -771,7 +773,7 @@ export class NoteEditor {
     this.destroyed = true;
     this.checkedDoc=undefined;
     this.disposeMobileTap();
-    clearTimeout(this.tapTimer);
+    cancelTimeout(this.tapTimer);
     this.chromeObserver.disconnect();
     this.keyboardObserver.disconnect();
     this.host.ownerDocument.defaultView?.visualViewport?.removeEventListener("resize", this.keyboardChanged);

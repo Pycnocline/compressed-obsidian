@@ -1,8 +1,10 @@
+import {observeDocuments} from "./workspace-documents";
+import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {App,ButtonComponent,Component,DropdownComponent,ItemView,MarkdownView,Notice,Plugin,SearchComponent,TFile,TextAreaComponent,WorkspaceLeaf,setIcon} from "obsidian";
 import {diffLines} from "diff";
 import {AgentTransport} from "./agent-transport";
 import {AgentVault} from "./agent-vault";
-import {safeAgentPath,AGENT_MAX_FILES,type AgentSettings,type AgentState,type AgentProvider,type AgentSummary,type AgentNoteRef,type AgentChange} from "./agent-config";
+import {AGENT_MAX_FILES,type AgentSettings,type AgentState,type AgentProvider,type AgentSummary,type AgentNoteRef,type AgentChange} from "./agent-config";
 import {workspaceStore,collectionId} from "./workspace-store";
 import {tr} from "./settings";
 
@@ -26,7 +28,7 @@ export class AgentWorkspace extends Component{
   transport:AgentTransport;
   readonly vault:AgentVault;
   private readonly listeners=new Set<()=>void>();
-  private timer?:ReturnType<typeof setTimeout>;private disposed=false;private polling=false;private generation=0;private nextList=0;
+  private timer?:ReturnType<typeof scheduleTimeout>;private disposed=false;private polling=false;private generation=0;private nextList=0;
   providers:AgentProvider[]=[];sessions:AgentSummary[]=[];selected="";state?:AgentState;
   attached=new Map<string,AgentNoteRef>();selection?:Selection;current?:AgentNoteRef;selectionAttached?:Selection;
   busy=false;error="";draft="";provider="";
@@ -54,7 +56,7 @@ export class AgentWorkspace extends Component{
   onload(){
     this.registerEvent(this.app.workspace.on("file-open",file=>{if(file)this.track(file);else if(!this.app.workspace.getActiveFile()){this.current=undefined;this.selection=undefined;this.emit();}}));
     this.registerEvent(this.app.workspace.on("active-leaf-change",leaf=>{if(leaf?.view instanceof MarkdownView&&leaf.view.file)this.track(leaf.view.file);}));
-    this.registerDomEvent(document,"selectionchange",this.trackSelection);
+    observeDocuments(this,this.app,doc=>{doc.addEventListener("selectionchange",this.trackSelection);return ()=>doc.removeEventListener("selectionchange",this.trackSelection);});
     const store=workspaceStore(this.app);if(store)this.register(store.subscribe(()=>{if(this.listeners.size)this.emit();}));
     this.app.workspace.onLayoutReady(()=>{
       if(this.disposed)return;
@@ -62,14 +64,14 @@ export class AgentWorkspace extends Component{
       const file=this.app.workspace.getActiveFile();if(file)this.track(file);
       // Let the existing left-workspace initialization finish first. Restore
       // an existing tab without forcing a previously collapsed sidebar open.
-      requestAnimationFrame(()=>{
+      window.requestAnimationFrame(()=>{
         if(this.disposed||!this.enabled)return;
         void this.ensurePanel().catch(error=>console.warn("Compressed Obsidian: could not initialize agent sidebar",error));
       });
     });
   }
   onunload(){
-    this.disposed=true;this.generation++;clearTimeout(this.timer);this.transport.dispose();this.listeners.clear();
+    this.disposed=true;this.generation++;cancelTimeout(this.timer);this.transport.dispose();this.listeners.clear();
     this.app.workspace.detachLeavesOfType(AGENT_VIEW);
   }
   settingsChanged(){
@@ -78,7 +80,7 @@ export class AgentWorkspace extends Component{
   }
   subscribe(fn:()=>void){
     this.listeners.add(fn);this.schedule(0);
-    return ()=>{this.listeners.delete(fn);if(!this.listeners.size)clearTimeout(this.timer);};
+    return ()=>{this.listeners.delete(fn);if(!this.listeners.size)cancelTimeout(this.timer);};
   }
   private emit(){if(!this.disposed)for(const fn of this.listeners)fn();}
   private track(file:TFile){
@@ -138,7 +140,7 @@ export class AgentWorkspace extends Component{
   get nativeMode(){return this.location==="native";}
   get localAvailable(){return this.transport.local.available;}
   private disconnect(){
-    this.generation++;clearTimeout(this.timer);this.transport.disconnect();this.state=undefined;this.selected="";this.sessions=[];this.providers=[];this.provider="";this.draft="";this.attached.clear();this.selectionAttached=undefined;this.busy=false;this.emit();
+    this.generation++;cancelTimeout(this.timer);this.transport.disconnect();this.state=undefined;this.selected="";this.sessions=[];this.providers=[];this.provider="";this.draft="";this.attached.clear();this.selectionAttached=undefined;this.busy=false;this.emit();
   }
   async connect(){
     if(!this.enabled||this.busy)return;
@@ -155,9 +157,9 @@ export class AgentWorkspace extends Component{
     finally{if(generation===this.generation){this.busy=false;this.emit();this.schedule(0);}}
   }
   private schedule(delay=600){
-    clearTimeout(this.timer);
+    cancelTimeout(this.timer);
     if(this.disposed||!this.enabled||!this.connected||!this.listeners.size)return;
-    this.timer=setTimeout(()=>void this.poll(),delay);
+    this.timer=scheduleTimeout(()=>void this.poll(),delay);
   }
   private async refreshList(){
     const generation=this.generation,list=await this.transport.list();
@@ -393,7 +395,7 @@ class AgentWorkspaceView extends ItemView{
         const close=action(row,tr("Close session","结束会话"),"x",()=>{
           // Destruction of staged content requires a second explicit click.
           if(close.dataset.confirm==="true"){void h.removeSession();return;}
-          close.dataset.confirm="true";close.lastElementChild!.textContent=tr("Confirm close","确认结束");setTimeout(()=>{if(close.isConnected){close.dataset.confirm="false";close.lastElementChild!.textContent=tr("Close session","结束会话");}},5000);
+          close.dataset.confirm="true";close.lastElementChild!.textContent=tr("Confirm close","确认结束");scheduleTimeout(()=>{if(close.isConnected){close.dataset.confirm="false";close.lastElementChild!.textContent=tr("Close session","结束会话");}},5000);
         });close.disabled=h.busy||!h.selected;
         const add=this.sessionBar.createDiv({cls:"cw-agent-row"});
         const provider=new DropdownComponent(add).selectEl;provider.setAttribute("aria-label",tr("Agent provider","智能体类型"));

@@ -26,7 +26,7 @@ export async function epubNote(title: string, language: string, article: HTMLEle
   zip.file("OEBPS/nav.xhtml", `${xml}${xhtml}<head><title>${safeTitle}</title></head><body><nav epub:type="toc"><ol><li><a href="note.xhtml">${safeTitle}</a></li></ol></nav></body></html>`);
   zip.file("OEBPS/note.css", exportCss);
   const assetItems = assets.map((asset, index) => `<item id="asset${index}" href="${escapeXml(assetHref(asset))}" media-type="${escapeXml(asset.contentType)}"/>`).join("");
-  const id = `urn:uuid:${globalThis.crypto.randomUUID()}`;
+  const id = `urn:uuid:${window.crypto.randomUUID()}`;
   zip.file("OEBPS/book.opf", `${xml}<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">${id}</dc:identifier><dc:title>${safeTitle}</dc:title><dc:language>${lang}</dc:language><meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d+Z$/, "Z")}</meta></metadata><manifest><item id="note" href="note.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="style" href="note.css" media-type="text/css"/>${assetItems}</manifest><spine><itemref idref="note"/></spine></package>`);
   for (const asset of assets) zip.file(`OEBPS/${asset.path}`, asset.bytes);
   return zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE" });

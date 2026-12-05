@@ -1,3 +1,5 @@
+import {isRecord,isList,optionalRecord} from "./data-validation.ts";
+import {scanMatches,previousCharacter} from "./regex-scan";
 import {parseYaml,stringifyYaml} from "obsidian";
 import {parseNote,visitNote,applySourceEdits} from "./note-ast";
 
@@ -21,7 +23,7 @@ export function sourceTags(source:string):string[]{
   const tags=new Set<string>();
   visitNote(parseNote(source),node=>{
     if(node.type==="yaml"){
-      const fm=parseYaml(node.value);if(fm&&typeof fm==="object"&&!Array.isArray(fm))for(const tag of tagValues(fm.tags,fm.tag))tags.add(tag);
+      const fm:unknown=parseYaml(node.value);if(isRecord(fm))for(const tag of tagValues(fm.tags,fm.tag))tags.add(tag);
       return false;
     }
     if(["code","inlineCode","html","definition","image","imageReference","link","linkReference","obsidianWikiLink"].includes(node.type))return false;
@@ -29,7 +31,7 @@ export function sourceTags(source:string):string[]{
       const start=node.position?.start.offset,end=node.position?.end.offset;
       if(start===undefined||end===undefined)return;
       const raw=source.slice(start,end).replace(/%%[^]*?%%/g,"");
-      for(const match of raw.matchAll(/(?<![\\\p{L}\p{N}_#\/])#([\p{L}\p{N}_\-/]+)/gu))for(const tag of tagValues(match[1]))tags.add(tag);
+      for(const match of scanMatches(raw,/#([\p{L}\p{N}_\-/]+)/gu,match=>!/[\\\p{L}\p{N}_#/]/u.test(previousCharacter(raw,match.index))))for(const tag of tagValues(match[1]))tags.add(tag);
     }
   });
   return [...tags];
@@ -40,9 +42,9 @@ export function sourceTags(source:string):string[]{
 export function addSourceTags(source:string,missing:string[]):string{
   if(!missing.length)return source;
   const yaml=parseNote(source).children.find(n=>n.type==="yaml");
-  const properties=yaml?parseYaml(yaml.value):{};
-  if(properties!=null&&(typeof properties!=="object"||Array.isArray(properties)))throw Error("Invalid note properties");
-  const fm={...(properties||{})},old=Array.isArray(fm.tags)?fm.tags:fm.tags==null?[]:[fm.tags];
+  const properties:unknown=yaml?parseYaml(yaml.value):{};
+  if(properties!=null&&!isRecord(properties))throw Error("Invalid note properties");
+  const fm={...optionalRecord(properties)},old=isList(fm.tags)?fm.tags:fm.tags==null?[]:[fm.tags];
   const tags=tagValues(fm.tags,fm.tag),known=new Set(tags.map(t=>t.toLocaleLowerCase()));
   const added=missing.filter(t=>!known.has(t.toLocaleLowerCase())).map(t=>t.replace(/^#/,""));
   if(!added.length)return source;
@@ -56,22 +58,22 @@ export function addSourceTags(source:string,missing:string[]):string{
 
 export function propertySourceTags(source:string):string[]{
   const yaml=parseNote(source).children.find(n=>n.type==="yaml");if(!yaml)return [];
-  const fm=parseYaml(yaml.value);return fm&&typeof fm==="object"&&!Array.isArray(fm)?tagValues(fm.tags,fm.tag):[];
+  const fm:unknown=parseYaml(yaml.value);return isRecord(fm)?tagValues(fm.tags,fm.tag):[];
 }
 /** Edit YAML tags without replacing Markdown prose or dropping unrelated
  * properties. Inline body tags remain untouched. */
 export function editSourceTag(source:string,tag:string,remove=false):string{
   const normalized=tagValues(tag);
   if(normalized.length!==1||normalized[0]!==("#"+tag.trim().replace(/^#+/,"")))throw Error("Invalid tag");
-  const wanted=normalized[0]!,same=(a:string)=>a.toLocaleLowerCase()===wanted.toLocaleLowerCase();
+  const wanted=normalized[0],same=(a:string)=>a.toLocaleLowerCase()===wanted.toLocaleLowerCase();
   if(!remove)return addSourceTags(source,[wanted]);
   const yaml=parseNote(source).children.find(n=>n.type==="yaml");if(!yaml)return source;
-  const properties=parseYaml(yaml.value);
-  if(!properties||typeof properties!=="object"||Array.isArray(properties))throw Error("Invalid note properties");
+  const properties:unknown=parseYaml(yaml.value);
+  if(!isRecord(properties))throw Error("Invalid note properties");
   let changed=false;
   for(const key of ["tags","tag"]){
     if(!(key in properties))continue;
-    const values=Array.isArray(properties[key])?properties[key]:[properties[key]],remaining:unknown[]=[];
+    const value=properties[key],values=isList(value)?value:[value],remaining:unknown[]=[];
     for(const item of values){
       const parsed=tagValues(item);
       if(!parsed.some(same)){remaining.push(item);continue;}

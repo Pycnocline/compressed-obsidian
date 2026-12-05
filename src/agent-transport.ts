@@ -1,17 +1,19 @@
+import {errorObject} from "./data-validation.ts";
+import {desktopRequire} from "./desktop-modules";
+import {parseRecord,isInteger,isRecord} from "./data-validation.ts";
+import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {readDeviceSecret} from "./device-secrets";
-import {App,Platform,requestUrl} from "obsidian";
+import {App,requestUrl} from "obsidian";
 import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,nativeSettings,nativeSecretId,automaticAgentNamespace,type AgentSettings,type AgentNote,type AgentNoteRef,type AgentState,type AgentSummary,type AgentProvider} from "./agent-config";
 import runnerSource from "../agent-server/server.mjs?raw";
 import {tr} from "./settings";
 import {NativeAgentRuntime} from "./agent-native";
 
 type Connection={url:string;token:string;namespace:string};
-type NodeRequire=(module:string)=>any;
-const nodeRequire=()=>Platform.isDesktopApp&&!(document.body.classList.contains("is-mobile"))?(window as unknown as {require?:NodeRequire}).require:undefined;
-const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
+
 export class LocalAgentRunner{
-  private child:any;private dir?:string;private current?:Connection;private starting?:Promise<Connection>;private disposed=false;
-  get available(){return !!nodeRequire();}
+  private child?:import("node:child_process").ChildProcessWithoutNullStreams;private dir?:string;private current?:Connection;private starting?:Promise<Connection>;private disposed=false;
+  get available(){return !!desktopRequire();}
   async connect(){
     if(this.disposed)throw Error("Runner disposed");
     if(this.current&&this.child?.exitCode===null&&!this.child?.killed)return this.current;
@@ -19,7 +21,7 @@ export class LocalAgentRunner{
     return this.starting;
   }
   private async start():Promise<Connection>{
-    const req=nodeRequire();if(!req)throw Error(tr("Mobile requires a trusted remote agent runner.","手机端需要连接可信的远程智能体运行端。"));
+    const req=desktopRequire();if(!req)throw Error(tr("Mobile requires a trusted remote agent runner.","手机端需要连接可信的远程智能体运行端。"));
     const fs=req("node:fs/promises"),path=req("node:path"),os=req("node:os"),cp=req("node:child_process"),proc=req("node:process");
     const dirs=proc.platform==="win32"?[proc.env.APPDATA&&path.join(proc.env.APPDATA,"npm"),proc.env.ProgramFiles&&path.join(proc.env.ProgramFiles,"nodejs")]:["/opt/homebrew/bin","/usr/local/bin","/usr/bin",path.join(os.homedir(),".local","bin")];
     const env={...proc.env,PATH:[proc.env.PATH||"",...dirs.filter(Boolean)].join(path.delimiter)};
@@ -37,14 +39,14 @@ export class LocalAgentRunner{
       child.stdin.on("error",()=>{});
       child.once("exit",()=>{if(this.child===child){this.child=undefined;this.current=undefined;}void fs.rm(dir,{recursive:true,force:true,maxRetries:3}).catch(()=>{});});
       const port=await new Promise<number>((resolve,reject)=>{
-        let buffer="";const timer=setTimeout(()=>reject(Error("Local agent runner did not start")),12000);
-        child.once("error",(e:Error)=>{clearTimeout(timer);reject(e);});
-        child.once("exit",()=>{clearTimeout(timer);reject(Error("Local agent runner exited"));});
+        let buffer="";const timer=scheduleTimeout(()=>reject(Error("Local agent runner did not start")),12000);
+        child.once("error",(e:Error)=>{cancelTimeout(timer);reject(errorObject(e));});
+        child.once("exit",()=>{cancelTimeout(timer);reject(Error("Local agent runner exited"));});
         child.stdout.setEncoding("utf8");child.stdout.on("data",(chunk:string)=>{
-          buffer+=chunk;if(buffer.length>8192){clearTimeout(timer);reject(Error("Invalid runner output"));return;}
+          buffer+=chunk;if(buffer.length>8192){cancelTimeout(timer);reject(Error("Invalid runner output"));return;}
           const line=buffer.indexOf("\n");if(line<0)return;
-          try{const v=JSON.parse(buffer.slice(0,line));if(v.protocol!==1||!Number.isInteger(v.port)||v.port<1||v.port>65535)throw Error("Invalid runner address");clearTimeout(timer);resolve(v.port);}
-          catch(e){clearTimeout(timer);reject(e);}
+          try{const v=parseRecord(buffer.slice(0,line));if(v.protocol!==1||!isInteger(v.port)||v.port<1||v.port>65535)throw Error("Invalid runner address");cancelTimeout(timer);resolve(v.port);}
+          catch(e){cancelTimeout(timer);reject(errorObject(e));}
         });
       });
       if(this.disposed)throw Error("Runner disposed");
@@ -57,8 +59,8 @@ export class LocalAgentRunner{
   dispose(){
     this.disposed=true;const child=this.child;this.current=undefined;this.child=undefined;
     if(child){
-      try{child.stdin.end();}catch{}
-      setTimeout(()=>{try{if(child.exitCode===null)child.kill();}catch{}},4000);
+      try{child.stdin.end();}catch{/* Process shutdown may race with normal process exit. */}
+      scheduleTimeout(()=>{try{if(child.exitCode===null)child.kill();}catch{/* Process shutdown may race with normal process exit. */}},4000);
     }
   }
 }
@@ -89,7 +91,7 @@ export class AgentTransport{
         this.native=new NativeAgentRuntime(native,key,async(url,headers,body)=>{
           const response=await requestUrl({url,method:"POST",headers,contentType:"application/json",body:JSON.stringify(body),throw:false});
           if(response.status<200||response.status>=300)throw Error("Model API HTTP "+response.status);
-          return response.json;
+          const value:unknown=response.json;return value;
         },this.readNote);
         this.nativeKey=identity;this.nativeApiKey=key;
       }
@@ -100,8 +102,9 @@ export class AgentTransport{
     else{
       const url=agentEndpoint(config.endpoint);
       if(!url)throw Error(tr("Configure the remote runner address in settings.","请先在设置中填写远程运行端地址。"));
-      let localIdentity=this.app.loadLocalStorage("cw-agent-vault-identity");
-      if(typeof localIdentity!=="string"||!validAgentNamespace(localIdentity)){localIdentity=crypto.randomUUID();this.app.saveLocalStorage("cw-agent-vault-identity",localIdentity);}
+      const stored:unknown=this.app.loadLocalStorage("cw-agent-vault-identity");
+      const localIdentity=typeof stored==="string"&&validAgentNamespace(stored)?stored:crypto.randomUUID();
+      if(stored!==localIdentity)this.app.saveLocalStorage("cw-agent-vault-identity",localIdentity);
       const namespace=validAgentNamespace(config.namespace)?config.namespace:await automaticAgentNamespace(this.syncUrl(),localIdentity);
       const token=readDeviceSecret(this.app,await agentSecretId(url));
       if(this.disposed)throw Error("Agent transport disposed");
@@ -121,8 +124,8 @@ export class AgentTransport{
     for(const [key,value] of Object.entries(params??{}))url.searchParams.set(key,value);
     const response=await requestUrl({url:url.href,method,headers:{Authorization:"Bearer "+c.token,Accept:"application/json"},...(data===undefined?{}:{contentType:"application/json",body:JSON.stringify(data)}),throw:false});
     if(this.connection!==c)throw Error("Agent connection changed");
-    let result:any;try{result=response.json;}catch{throw Error("Runner returned an invalid response");}
-    if(response.status<200||response.status>=300)throw Error(typeof result?.error==="string"?result.error:"Runner HTTP "+response.status);
+    let result:unknown;try{result=response.json;}catch{throw Error("Runner returned an invalid response");}
+    if(response.status<200||response.status>=300)throw Error(isRecord(result)&&typeof result.error==="string"?result.error:"Runner HTTP "+response.status);
     return result as T;
   }
   async list(){if(this.inProcess)return this.native!.list();return (await this.request<{sessions:AgentSummary[]}>("sessions")).sessions;}

@@ -95,6 +95,10 @@ try{
   await command();await wait(panel,"desktop command export");const desktop=await geometry();console.log("desktop",desktop);assert(desktop.modal&&!desktop.drawer&&desktop.count===1);
   await closePanel(false);
   await menuEntry();await wait(panel,"desktop workspace export");assert.deepEqual(await geometry(),desktop);await closePanel(false);
+  const recovery=await ev(`(async()=>{const p=${plugin},store=p.workspaceController.store;const f=await app.vault.create("Recovery test.md","preserved bytes");await p.syncController.source.preserveRemoved(f);await store.flush();return {original:!!app.vault.getFileByPath("Recovery test.md"),bytes:await app.vault.adapter.read(f.path),hidden:f.path.startsWith(".compressed-workspace-recovery/sync/"),blocked:store.storageBlocked,available:store.resourceAt("Recovery test.md")?.available,visible:store.all.some(r=>r.path===f.path)};})()`);
+  assert.deepEqual(recovery,{original:false,bytes:"preserved bytes",hidden:true,blocked:false,available:false,visible:false},"recoverable sync removal does not damage workspace index");
+  console.log("PASS recoverable sync removal");
+  await ev(`(async()=>{for(let i=0;i<50;i++)await app.vault.create("Scroll fixture "+String(i).padStart(2,"0")+".md","fixture");})()`);
   await ev("app.emulateMobile(true)");await sleep(700);
   await wait(()=>ev('app.isMobile&&app.workspace.layoutReady&&!!'+plugin),"mobile host");
   const denied=await ev(`(async()=>{try{await ${plugin}.agentWorkspace.transport.connect({location:"local",endpoint:"",apiKey:""});return ""}catch(e){return String(e)}})()`);
@@ -110,7 +114,13 @@ try{
     await menuEntry();await wait(panel,"mobile workspace export");assert.deepEqual(await geometry(),expected);
     await closePanel(true);
     assert(await ev("!app.workspace.leftSplit.collapsed"),"return to workspace on back");
-    await ev("app.workspace.leftSplit.collapse()");
+    await ev(`(async()=>{const c=${plugin}.workspaceController;await c.openScope("all");c.store.setView("all",{mode:"list",filter:"Scroll fixture ",kind:"note",sort:"name",group:"none",scroll:0});app.workspace.leftSplit.expand();})()`);
+    await sleep(350);
+    console.log("scroll fixture",await ev(`(()=>{const c=${plugin}.workspaceController,s=document.querySelector(".cw-virtual-scroll");return {scope:c.store.scope,entries:c.store.entries("all").length,count:document.querySelector(".cw-count")?.textContent,rect:s?.getBoundingClientRect().toJSON(),collapsed:app.workspace.leftSplit.collapsed,view:c.store.view("all").filter,titles:[...document.querySelectorAll(".cw-resource-title")].slice(0,3).map(e=>e.textContent)};})()`));
+    await wait(()=>ev('document.querySelector(".cw-virtual-scroll")?.getBoundingClientRect().width>100&&document.querySelector(".cw-count")?.textContent.startsWith("50 resources")'),"visible scroll fixture list");
+    const bottom=await wait(()=>ev(`(()=>{const s=document.querySelector(".cw-virtual-scroll");if(!s)return false;s.scrollTop=s.scrollHeight;const t=[...s.querySelectorAll(".cw-resource-title")].find(e=>e.textContent==="Scroll fixture 49");if(!t)return false;const r=t.closest(".cw-resource").getBoundingClientRect(),b=s.getBoundingClientRect(),hit=document.elementFromPoint(r.left+Math.min(20,r.width/2),(r.top+r.bottom)/2);const gap=b.bottom-r.bottom;return gap>=30&&hit?.closest(".cw-resource")===t.closest(".cw-resource")?{gap,padding:getComputedStyle(s).paddingBottom,scrollTop:s.scrollTop}:false;})()`),"last row visible and hittable above drawer selector");
+    console.log("PASS mobile workspace scroll end",width,bottom);
+    await ev(`(()=>{${plugin}.workspaceController.store.setView("all",{filter:"",scroll:0});app.workspace.leftSplit.collapse();})()`);
   }
   assert(!logs.includes("Attempting to load NodeJS package")&&!logs.includes("attempted to load NodeJS package"),"mobile must not probe Node-only modules");
   assert(!await ev('[...document.querySelectorAll(".notice")].some(x=>x.textContent.includes("attempted to load NodeJS package"))'),"no Node-only module notice");

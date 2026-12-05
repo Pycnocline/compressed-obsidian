@@ -1,3 +1,4 @@
+import {hasControlCharacters} from "./data-validation.ts";
 import {loadOptionalDependency} from "./optional-dependencies";
 import { App, Component, FileView, Notice, Plugin, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import JSZip, { type JSZipObject } from "jszip";
@@ -32,9 +33,9 @@ function xml(source:string){
   if(doc.querySelector("parsererror")||doc.doctype)throw Error("Invalid or unsupported XML");return doc;
 }
 const xmlText=(node:Node)=>new XMLSerializer().serializeToString(node);
-const arrayBuffer=(data:Uint8Array)=>data.slice().buffer as ArrayBuffer;
+const arrayBuffer=(data:Uint8Array)=>data.slice().buffer;
 function safeEntry(name:string){
-  return !!name&&!name.startsWith("/")&&!name.includes("\\")&&!name.split("/").some(p=>p===".."||p===".")&&!/[\x00-\x1f]/.test(name);
+  return !!name&&!name.startsWith("/")&&!name.includes("\\")&&!name.split("/").some(p=>p===".."||p===".")&&!(hasControlCharacters(name));
 }
 async function openZip(bytes:ArrayBuffer){
   if(bytes.byteLength>MAX_FILE)throw Error("Archive is too large");
@@ -73,7 +74,7 @@ async function safeMarkup(markup:string,styles="",office=false){
   const {default:purify}=await import("dompurify");
   const clean=purify.sanitize(markup,{FORBID_TAGS:["script","iframe","object","embed","form","base","link","meta","style"],FORBID_ATTR:["srcset","ping","action","formaction","target"],ALLOW_DATA_ATTR:false,ADD_DATA_URI_TAGS:["img"]});
   const css=styles.replace(/<\/style/gi,"").replace(/@import[^;]*;/gi,"");
-  return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; style-src \'unsafe-inline\'; font-src data: blob:; media-src data: blob:; base-uri \'none\'; form-action \'none\'"><style>'+ (office?'html{background:#e5e7eb;color:#000}body{margin:0;padding:0}':'html{color:#222;background:#fff}body{font-family:system-ui,sans-serif;line-height:1.65;margin:0;padding:18px;overflow-wrap:anywhere}img,svg{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}td,th{border:1px solid #ddd;padding:5px}pre{white-space:pre-wrap}')+css+'</style></head><body>'+clean+'</body></html>';
+  return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; style-src \'unsafe-inline\'; font-src data: blob:; media-src data: blob:; base-uri \'none\'; form-action \'none\'"><style>'+ (office?'html{background:#e5e7eb;color:#000}body{margin:0;padding:0}':'html{color:#222;background:#fff}body{font-family:system-ui,sans-serif;line-height:1.65;margin:0;padding:18px;overflow-wrap:anywhere}img,svg{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}td,th{border:1px solid #ddd;padding:5px}pre{white-space:pre-wrap}')+'.cw-office-bold{font-weight:bold}.cw-office-medium{font-weight:600}.cw-office-italic{font-style:italic}.cw-office-underlined{text-decoration:underline}.cw-office-small{font-size:.75em}.cw-office-default-ink{color:#202124}'+css+'</style></head><body>'+clean+'</body></html>';
 }
 async function epubChapters(zip:JSZip){
   const root=xml(await entryText(zip,"META-INF/container.xml")).getElementsByTagNameNS("*","rootfile")[0]?.getAttribute("full-path");
@@ -323,7 +324,7 @@ class DocumentView extends FileView {
         zip.file(name,xmlText(doc));
       }
       const {renderAsync}=await import("docx-preview");
-      const surface=document.createElement("div"),styles=document.createElement("div");
+      const surface=createDiv(),styles=createDiv();
       await renderAsync(await zip.generateAsync({type:"arraybuffer"}),surface,styles,{useBase64URL:true,ignoreWidth:false,ignoreHeight:false,breakPages:true,ignoreLastRenderedPageBreak:false,renderAltChunks:false});
       const html=await safeMarkup(surface.innerHTML,Array.from(styles.querySelectorAll("style")).map(s=>s.textContent||"").join("\n"),true);
       if(generation===this.generation)this.frame(html,host);return;
@@ -364,7 +365,7 @@ class DocumentView extends FileView {
     if(this.mode==="edit"){let value=rtfSource(bytes);host.createEl("p",{cls:"cdv-help",text:tr("Edit RTF source; existing control words preserve formatting.","编辑 RTF 源码，保留控制字可保留排版。")});this.textEditor(value,v=>value=v,host);this.editing=async()=>{if(!/^\{\\rtf[0-9]/.test(value))throw Error("Invalid RTF header");return encodeRtf(value);};return;}
     const {RTFJS}=await loadOptionalDependency("rtf.js");
     RTFJS.loggingEnabled(false);const nodes=await new RTFJS.Document(bytes,{onImport:(_url,callback)=>callback({error:new Error("External resources disabled")})}).render();
-    const surface=document.createElement("div");surface.append(...nodes);
+    const surface=createDiv();surface.append(...nodes);
     const html=await safeMarkup(surface.innerHTML);if(generation===this.generation)this.frame(html,host);
   }
   private async archive(bytes:ArrayBuffer,host:HTMLElement,ext:string,generation:number){
@@ -407,7 +408,7 @@ class DocumentView extends FileView {
       const reader=this.reader=new ContinuousPdfReader(host);
       if(this.dirty&&bytes){await reader.open({data:new Uint8Array(bytes.slice(0))});return;}
       try{await reader.open({url:this.app.vault.getResourcePath(file),length:file.stat.size});}
-      catch(error){
+      catch{
         if(generation!==this.generation)return;
         reader.dispose();this.reader=undefined;
         // Older mobile resource protocols may not support PDF.js URL reads.
@@ -443,7 +444,7 @@ class DocumentView extends FileView {
       const original=doc.getPages();for(const item of pages)original[item.index]!.setRotation(degrees(item.rotation));
       if(pages.length!==original.length||pages.some((p,i)=>p.index!==i)){
         for(let i=original.length-1;i>=0;i--)doc.removePage(i);
-        for(const item of pages)doc.addPage(original[item.index]!);
+        for(const item of pages)doc.addPage(original[item.index]);
       }
       return arrayBuffer(await doc.save());
     };

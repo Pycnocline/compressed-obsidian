@@ -7,7 +7,7 @@ import type { ExportAsset } from "./export-assets";
 
 type Part = TextRun | ImageRun | ExternalHyperlink;
 type Block = Paragraph | Table;
-type RunStyle = { bold?: boolean; italics?: boolean; strike?: boolean; underline?: {}; font?: string; color?: string; highlight?:"yellow"; subScript?:boolean; superScript?:boolean };
+type RunStyle = { bold?: boolean; italics?: boolean; strike?: boolean; underline?: Record<string,never>; font?: string; color?: string; highlight?:"yellow"; subScript?:boolean; superScript?:boolean };
 const headings = [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3,
   HeadingLevel.HEADING_4, HeadingLevel.HEADING_5, HeadingLevel.HEADING_6];
 

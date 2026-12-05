@@ -95,7 +95,7 @@ export class PhysicalFolderPicker extends InlinePicker<TFolder>{
   onChooseItem(f:TFolder){runWorkspace(()=>this.apply(f));}
 }
 export class PhysicalNamePrompt extends InlinePanel{
-  constructor(app:App,private title:string,private initial:string,private apply:(name:string)=>unknown|Promise<unknown>){super(app);}
+  constructor(app:App,private title:string,private initial:string,private apply:(name:string)=>unknown){super(app);}
   onOpen(){
     this.setTitle(this.title);let input:HTMLInputElement;
     const submit=()=>{const value=input.value.trim();try{filename(value);}catch(error){new Notice(String(error));return;}this.close();runWorkspace(()=>this.apply(value));};

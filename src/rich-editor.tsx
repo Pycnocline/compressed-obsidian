@@ -1,3 +1,4 @@
+import {domInstance} from "./dom-types";
 import { useEffect } from "react";
 import { InlinePanel, InlinePicker } from "./inline-panel";
 import {
@@ -30,14 +31,12 @@ import { isMetadata } from "./workspace-model";
 import {makeDraftBridge,type DraftBridge} from "./collaboration-draft";
 // MDXEditor exports these importer functions at runtime in the pinned 4.x
 // release, although its API extractor omits their declarations.
-// @ts-expect-error runtime export omitted from the declaration bundle
 import {importMarkdownToLexical,mdastExtensions$} from "@mdxeditor/editor";
 import {markdown$,importVisitors$,syntaxExtensions$,jsxComponentDescriptors$,jsxKindMismatchPolicy$,directiveDescriptors$,codeBlockEditorDescriptors$,defaultCodeBlockLanguage$} from "@mdxeditor/editor";
 import {captureToolbarSelection,restoreToolbarSelection} from "./toolbar-selection";
 import {RegisteredToolbarCommands} from "./toolbar-commands";
 import {exportVisitors$,jsxIsAvailable$} from "@mdxeditor/editor";
 // Runtime exports of the pinned MDXEditor version, omitted from its API declarations.
-// @ts-expect-error runtime export omitted from the declaration bundle
 import {exportMarkdownFromLexical,toMarkdownExtensions$,toMarkdownOptions$} from "@mdxeditor/editor";
 import {collaborativeRichPlugin} from "./collaboration-binding";
 import type {CollaborationSession} from "./collaboration-session";
@@ -129,7 +128,7 @@ const imageExtensions = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bm
 type PickerKind = "note" | "attachment" | "image";
 
 function validWikiPath(file: TFile): boolean {
-  return !/[\r\n|#^\[\]]/.test(file.path);
+  return !/[\r\n|#^[\]]/.test(file.path);
 }
 
 function wikiMarkup(app: App, file: TFile, path: string, embed: boolean): string {
@@ -143,7 +142,7 @@ async function saveAttachment(app: App, path: string, file: File): Promise<TFile
   const store=workspaceStore(app);
   if(store?.enabled)return store.importFile(file);
   // File.name is a basename; remove characters which cannot be represented in vault links.
-  const name = file.name.replace(/[\\/:*?"<>|#^\[\]\r\n]/g, "_").trim() || "attachment";
+  const name = file.name.replace(/[\\/:*?"<>|#^[\]\r\n]/g, "_").trim() || "attachment";
   const destination = await app.fileManager.getAvailablePathForAttachment(name, path);
   return app.vault.createBinary(destination, await file.arrayBuffer());
 }
@@ -176,7 +175,7 @@ class AttachmentModal extends InlinePanel {
     new Setting(this.contentEl).setName(this.kind === "image" ? tr("Import image from device", "从设备导入图片") : tr("Import file from device", "从设备导入文件"))
       .setDesc(workspaceStore(this.app)?.enabled?tr("Store and deduplicate automatically.","自动存储并去重。"):tr("Save in the configured attachment folder.", "保存到 Obsidian 设置的附件目录。"))
       .addButton(button => button.setButtonText(tr("Import", "导入")).onClick(() => input.click()));
-    input.addEventListener("change", async () => {
+    const importFiles=async () => {
       const files = Array.from(input.files ?? []);
       if (!files.length || !this.valid()) return;
       this.close();
@@ -196,7 +195,8 @@ class AttachmentModal extends InlinePanel {
       }
       if (links.length && this.valid()) this.insert(links.join("\n\n"));
       else if (links.length) new Notice(tr("Files were saved in the vault; the original note is no longer active.", "文件已保存到笔记库，但原笔记已不再处于编辑状态。"));
-    });
+    };
+    input.addEventListener("change",()=>{void importFiles().catch(error=>{console.warn("Attachment import failed",error);new Notice(tr("Unable to import files","无法导入文件"));});});
     if (this.kind === "image"){
       const row=new Setting(this.contentEl).setName(tr("Image URL","网络图片"));
       const fields=this.contentEl.createDiv({cls:"cw-url-fields"});fields.hidden=true;
@@ -241,7 +241,7 @@ function renderUrlFields(host:HTMLElement,image:boolean,initial:string,insert:(m
   new Setting(host).addButton(button=>button.setButtonText(tr("Insert","插入")).setCta().onClick(()=>{
     const allowed=image?/^https?:\/\//i:/^(?:https?:\/\/|mailto:|tel:|obsidian:)/i;
     if(!allowed.test(url)||/[\s<>]/.test(url)){new Notice(tr("Enter a valid URL.","请输入有效链接。"));return;}
-    const label=(text||(image?"":url)).replace(/[\\\[\]]/g,"\\$&").replace(/[\r\n]+/g," ");
+    const label=(text||(image?"":url)).replace(/[\\[\]]/g,"\\$&").replace(/[\r\n]+/g," ");
     insert(`${image?"!":""}[${label}](<${url}>)`);
   }));
 }
@@ -438,11 +438,11 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
       if(timer!==undefined)win.clearTimeout(timer);
       timer=undefined;anchor=undefined;tooltip?.remove();tooltip=undefined;
     };
-    const target=(event:Event)=>event.target instanceof Element?event.target.closest<HTMLElement>(".compressed-toolbar button[aria-label]"):null;
+    const target=(event:Event)=>domInstance(event.target,Element)?event.target.closest<HTMLElement>(".compressed-toolbar button[aria-label]"):null;
     const show=(button:HTMLElement)=>{
       if(!button.isConnected||!toolbarHost.contains(button)||button.matches(":disabled,[data-disabled]"))return;
       const label=button.getAttribute("aria-label");if(!label)return;
-      tooltip=doc.createElement("div");tooltip.className="tooltip compressed-toolbar-tooltip";tooltip.textContent=label;tooltip.style.visibility="hidden";
+      tooltip=doc.createElement("div");tooltip.className="tooltip compressed-toolbar-tooltip";tooltip.textContent=label;tooltip.classList.add("cw-tooltip-pending");
       tooltip.setAttribute("aria-hidden","true");
       // Append to the window body rather than the clipped editor viewport.
       doc.body.append(tooltip);
@@ -451,14 +451,14 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
       const top=(vv?.offsetTop??0)+6,bottom=Math.min(win.innerHeight,vv?vv.offsetTop+vv.height:win.innerHeight)-6;
       const x=Math.max(left,Math.min((r.left+r.right-t.width)/2,right-t.width));
       const y=r.bottom+t.height+8<=bottom?r.bottom+8:Math.max(top,r.top-t.height-8);
-      tooltip.style.left=Math.round(x)+"px";tooltip.style.top=Math.round(y)+"px";tooltip.style.visibility="visible";
+      tooltip.style.left=Math.round(x)+"px";tooltip.style.top=Math.round(y)+"px";tooltip.classList.remove("cw-tooltip-pending");
     };
     const schedule=(button:HTMLElement)=>{
       if(anchor===button)return;
       hide();anchor=button;timer=win.setTimeout(()=>{timer=undefined;show(button);},350);
     };
     const over=(event:PointerEvent)=>{if(event.pointerType!=="mouse")return;const button=target(event);if(button)schedule(button);};
-    const out=(event:PointerEvent)=>{if(anchor&&!(event.relatedTarget instanceof Node&&anchor.contains(event.relatedTarget)))hide();};
+    const out=(event:PointerEvent)=>{if(anchor&&!(domInstance(event.relatedTarget,Node)&&anchor.contains(event.relatedTarget)))hide();};
     const focus=(event:FocusEvent)=>{const button=target(event);if(button?.matches(":focus-visible"))schedule(button);};
     const normalize=()=>{for(const button of toolbarHost.querySelectorAll<HTMLElement>("button[title]"))button.removeAttribute("title");};
     const observer=new MutationObserver(normalize);observer.observe(toolbarHost,{childList:true,subtree:true,attributes:true,attributeFilter:["title"]});normalize();

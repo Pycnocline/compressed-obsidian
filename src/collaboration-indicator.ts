@@ -44,7 +44,7 @@ export class CollaborationIndicator {
   }
   private readonly schedule=()=>{
     if(this.disposed||this.frame!==undefined)return;
-    this.frame=requestAnimationFrame(()=>{this.frame=undefined;this.refresh();});
+    this.frame=window.requestAnimationFrame(()=>{this.frame=undefined;this.refresh();});
   };
   /** Header edits are delivered in a microtask, before the next paint. A
    * ResizeObserver/animation frame alone is too late when the editor moves
@@ -128,7 +128,7 @@ export class CollaborationIndicator {
     }else this.phone.remove();
   }
   dispose(){
-    this.disposed=true;if(this.frame!==undefined)cancelAnimationFrame(this.frame);
+    this.disposed=true;if(this.frame!==undefined)window.cancelAnimationFrame(this.frame);
     this.unsubscribe?.();this.unsubscribeController();this.observer.disconnect();this.headerObserver.disconnect();this.toolbarObserver.disconnect();this.widthObserver.disconnect();
     this.header?.classList.remove("compressed-collab-header");this.phone.remove();this.desktop.remove();
   }

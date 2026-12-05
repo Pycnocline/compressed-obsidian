@@ -1,8 +1,9 @@
+import {isRecord,isList,optionalRecord,isSafeInteger,stringValue} from "./data-validation.ts";
 import {AGENT_MAX_FILES,AGENT_MAX_CONTEXT,AGENT_MAX_NOTE_BYTES,safeAgentPath,type AgentNote,type AgentNoteRef,type AgentState,type AgentChange,type AgentSummary,type NativeAgentConfig} from "./agent-config.ts";
 
 type ModelRequest=(url:string,headers:Record<string,string>,body:unknown)=>Promise<unknown>;
 type ReadNote=(ref:AgentNoteRef)=>Promise<AgentNote>;
-type Session={state:AgentState;files:Map<string,AgentNote>;catalog:Map<string,AgentNoteRef>;changes:Map<string,AgentChange>;claims:Map<string,AgentChange>;history:any[];generation:number};
+type Session={state:AgentState;files:Map<string,AgentNote>;catalog:Map<string,AgentNoteRef>;changes:Map<string,AgentChange>;claims:Map<string,AgentChange>;history:Record<string,unknown>[];generation:number};
 const bytes=(s:string)=>new TextEncoder().encode(s).length;
 const uid=()=>crypto.randomUUID();
 const ref=({text,...value}:AgentNote)=>value;
@@ -74,14 +75,16 @@ export class NativeAgentRuntime{
         const anthropic=this.config.provider==="anthropic";
         const headers:Record<string,string>=anthropic?{"x-api-key":this.apiKey,"anthropic-version":"2023-06-01"}:{Authorization:"Bearer "+this.apiKey};
         const payload=anthropic?{model:this.config.model,max_tokens:4096,system:rules,messages:history,tools:tools.map(t=>({name:t.name,description:t.description,input_schema:t.schema}))}:{model:this.config.model,messages:[{role:"system",content:rules},...history],tools:tools.map(t=>({type:"function",function:{name:t.name,description:t.description,parameters:t.schema}})),stream:false};
-        const response:any=await this.requestModel(new URL(anthropic?"messages":"chat/completions",this.config.endpoint).href,headers,payload);
+        const response=optionalRecord(await this.requestModel(new URL(anthropic?"messages":"chat/completions",this.config.endpoint).href,headers,payload));
         if(!this.active(s,g))return;
-        const assistant=anthropic?{role:"assistant",content:response?.content}:response?.choices?.[0]?.message;
-        if(!assistant||anthropic&&!Array.isArray(assistant.content)||!anthropic&&typeof assistant!=="object")throw Error("Invalid model response");
-        const calls:any[]=anthropic?assistant.content.filter((b:any)=>b?.type==="tool_use"):assistant.tool_calls??[];
-        const answer=anthropic?assistant.content.filter((b:any)=>b?.type==="text").map((b:any)=>String(b.text||"")).join("\n"):typeof assistant.content==="string"?assistant.content:"";
+        const choice=isList(response.choices)?optionalRecord(response.choices[0]):{};
+        const assistant=anthropic?{role:"assistant",content:response.content}:choice.message;
+        if(!isRecord(assistant)||anthropic&&!isList(assistant.content))throw Error("Invalid model response");
+        const blocks=isList(assistant.content)?assistant.content.filter(isRecord):[];
+        const calls=anthropic?blocks.filter(b=>b.type==="tool_use"):assistant.tool_calls??[];
+        const answer=anthropic?blocks.filter(b=>b.type==="text").map(b=>stringValue(b.text)).join("\n"):typeof assistant.content==="string"?assistant.content:"";
         this.append(s,"assistant",answer);
-        if(!Array.isArray(calls)||calls.length>12)throw Error("Too many model tool calls");
+        if(!isList(calls)||calls.length>12||!calls.every(isRecord))throw Error("Too many model tool calls");
         // Keep exactly the model's supported message fields; never execute
         // a tool inferred from prose or a provider-controlled URL.
         history.push(anthropic?assistant:{role:"assistant",content:assistant.content??null,...(calls.length?{tool_calls:calls}: {})});
@@ -89,13 +92,13 @@ export class NativeAgentRuntime{
         const results=[];
         for(const call of calls){
           if(!this.active(s,g))return;
-          const name=anthropic?call.name:call.function?.name,id=call.id;
+          const fn=optionalRecord(call.function),name=anthropic?call.name:fn.name,id=call.id;
           if(typeof id!=="string"||!id||typeof name!=="string")throw Error("Invalid model tool call");
           const record={id:uid(),title:name,status:"in_progress",kind:name==="replace_text"||name==="create_note"?"edit":"read",detail:""};
           s.state.tools.push(record);if(s.state.tools.length>100)s.state.tools.shift();this.bump(s);
           let result:string,failed=false;
           try{
-            const args=anthropic?call.input:JSON.parse(call.function?.arguments??"{}");
+            const args:unknown=anthropic?call.input:JSON.parse(stringValue(fn.arguments,"{}"));
             result=await this.execute(s,name,args,g);
             if(!this.active(s,g))return;
             record.status="completed";record.detail=JSON.stringify({input:args,output:result}).slice(0,24000);
@@ -112,8 +115,8 @@ export class NativeAgentRuntime{
     }catch(error){if(this.active(s,g))s.state.error=errorText(error).slice(0,2000);}
     finally{if(this.active(s,g)){s.state.status="ready";this.bump(s);}}
   }
-  private async execute(s:Session,name:string,args:any,g:number):Promise<string>{
-    if(!args||typeof args!=="object"||Array.isArray(args))throw Error("Invalid tool input");
+  private async execute(s:Session,name:string,args:unknown,g:number):Promise<string>{
+    if(!isRecord(args))throw Error("Invalid tool input");
     if(name==="list_notes"){
       if(typeof args.query!=="string"||args.query.length>400)throw Error("Invalid search");
       const q=args.query.toLocaleLowerCase();
@@ -133,7 +136,7 @@ export class NativeAgentRuntime{
         s.files.set(path,f);this.bump(s);
       }
       const text=s.changes.get(path)?.next??f.text;
-      const offset=args.offset??0;if(!Number.isSafeInteger(offset)||offset<0||offset>text.length)throw Error("Invalid offset");
+      const offset=args.offset??0;if(!isSafeInteger(offset)||offset<0||offset>text.length)throw Error("Invalid offset");
       return JSON.stringify({path,title:f.title,text:text.slice(offset,offset+16000),nextOffset:offset+16000<text.length?offset+16000:null});
     }
     if(name==="replace_text"){
@@ -141,7 +144,7 @@ export class NativeAgentRuntime{
       if([...s.claims.values()].some(c=>c.path===path))throw Error("This note is being reviewed");
       const old=s.changes.get(path)?.next??f.text;
       if(typeof args.old_text!=="string"||!args.old_text||typeof args.new_text!=="string"||old.indexOf(args.old_text)<0||old.indexOf(args.old_text)!==old.lastIndexOf(args.old_text))throw Error("Old text must match exactly once");
-      const next=old.replace(args.old_text,()=>args.new_text);
+      const replacement=args.new_text;const next=old.replace(args.old_text,()=>replacement);
       if(bytes(next)>AGENT_MAX_NOTE_BYTES)throw Error("Note exceeds size limit");
       if(next===f.text)s.changes.delete(path);else s.changes.set(path,{id:uid(),path,title:f.title,resourceId:f.resourceId,base:f.text,next,stable:true});
       this.bump(s);return "Proposed change ready for user review.";

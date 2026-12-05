@@ -12,7 +12,7 @@ type PdfLibrary={getDocument(options:Record<string,unknown>):LoadingTask;TextLay
 type Source={url:string;length:number}|{data:Uint8Array};
 const RANGE_CHUNK=64*1024;
 async function rangeBytes(url:string,begin:number,end:number,signal:AbortSignal){
-  const response=await fetch(url,{headers:{Range:"bytes="+begin+"-"+(end-1)},signal});
+  const response=await activeWindow.fetch(url,{headers:{Range:"bytes="+begin+"-"+(end-1)},signal});
   if(!response.ok)throw Error("PDF range request failed");
   const size=end-begin,range=response.headers.get("content-range"),length=response.headers.get("content-length");
   if(range&&!range.startsWith("bytes "+begin+"-"+(end-1)+"/")||length!==null&&Number(length)!==size){await response.body?.cancel();throw Error("PDF resource does not support byte ranges");}
@@ -71,13 +71,13 @@ export class ContinuousPdfReader{
       const tail=await rangeBytes(url,length-tailSize,length,controller.signal);
       if(!new TextDecoder("latin1").decode(tail).includes("%%EOF"))throw Error("Could not verify PDF byte-range support");
       this.rangeRead=initial.byteLength+tail.byteLength;this.rangeRequests=2;
-      const owner=this;
-      class Transport extends Base!{
+      const deliver=(bytes:Uint8Array)=>{if(controller.signal.aborted||this.disposed)return false;this.rangeRead+=bytes.byteLength;this.rangeRequests++;return true;};
+      const failed=(error:unknown)=>{if(!controller.signal.aborted&&!this.disposed)this.rangeFailure(error);};
+      class Transport extends Base{
         requestDataRange(begin:number,end:number){
           void rangeBytes(url,begin,end,controller.signal).then(bytes=>{
-            if(controller.signal.aborted||owner.disposed)return;
-            owner.rangeRead+=bytes.byteLength;owner.rangeRequests++;this.onDataRange(begin,bytes);
-          }).catch(error=>{if(!controller.signal.aborted&&!owner.disposed)owner.rangeFailure(error);});
+            if(deliver(bytes))this.onDataRange(begin,bytes);
+          }).catch(failed);
         }
         abort(){controller.abort();}
       }
@@ -144,7 +144,7 @@ export class ContinuousPdfReader{
   }
   private readonly schedule=()=>{
     if(this.disposed||this.scheduled)return;
-    this.scheduled=requestAnimationFrame(()=>{this.scheduled=0;this.update();});
+    this.scheduled=window.requestAnimationFrame(()=>{this.scheduled=0;this.update();});
   };
   private indexAt(y:number){
     let low=0,high=this.slots.length-1;
@@ -178,7 +178,7 @@ export class ContinuousPdfReader{
       slot.ratio=viewport.height/viewport.width;slot.el.style.height=viewport.height+"px";
       const canvas=slot.canvas=slot.el.createEl("canvas");canvas.setAttribute("aria-hidden","true");
       const scale=Math.max(.25,Math.min(window.devicePixelRatio||1,2,Math.sqrt(MAX_PIXEL_COUNT/(viewport.width*viewport.height))));
-      canvas.width=Math.max(1,Math.floor(viewport.width*scale));canvas.height=Math.max(1,Math.floor(viewport.height*scale));canvas.style.width="100%";canvas.style.height="100%";
+      canvas.width=Math.max(1,Math.floor(viewport.width*scale));canvas.height=Math.max(1,Math.floor(viewport.height*scale));canvas.classList.add("cw-pdf-canvas");
       const ctx=canvas.getContext("2d",{alpha:false});if(!ctx)throw Error("Canvas unavailable");
       const transform=[canvas.width/viewport.width,0,0,canvas.height/viewport.height,0,0];
       const task=slot.render=page.render({canvas,canvasContext:ctx,viewport,transform,background:"#ffffff"});
@@ -191,10 +191,10 @@ export class ContinuousPdfReader{
         try{const text=slot.text=new this.library.TextLayer({textContentSource:page.streamTextContent(),container:layer,viewport});await text.render();}catch{if(valid())layer.remove();}
       }
     }catch(error){if(valid()){slot.failed=true;slot.el.createDiv({cls:"cdv-page-error cdv-error",text:tr("Page could not be rendered: ","页面渲染失败：")+String(error)});}}
-    finally{this.busy--;if(valid())slot.loading=false;else try{acquired?.cleanup();}catch{}this.schedule();}
+    finally{this.busy--;if(valid())slot.loading=false;else try{acquired?.cleanup();}catch{/* The PDF rendering task may already have ended. */}this.schedule();}
   }
   dispose(){
-    if(this.disposed)return;this.disposed=true;this.rangeAbort?.abort();this.observer?.disconnect();this.scroll.removeEventListener("scroll",this.schedule);cancelAnimationFrame(this.scheduled);
+    if(this.disposed)return;this.disposed=true;this.rangeAbort?.abort();this.observer?.disconnect();this.scroll.removeEventListener("scroll",this.schedule);window.cancelAnimationFrame(this.scheduled);
     for(const slot of this.slots)this.release(slot);this.slots.length=0;
     void this.task?.destroy().catch(()=>{});this.root.remove();
   }

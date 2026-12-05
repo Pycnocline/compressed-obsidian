@@ -1,3 +1,4 @@
+import {workspaceDocuments,observeDocuments} from "./workspace-documents";
 import {needsResolution,syncResultText} from "./sync-report";
 import {AgentWorkspace} from "./agent-workspace";
 import {NoteCountBridge} from "./note-count-bridge";
@@ -40,15 +41,16 @@ export default class CompressedObsidian extends Plugin {
   private noteCount?:NoteCountBridge;
 
   async onload(): Promise<void> {
-    // The host can load plugin CSS after onload has started. Guard title
-    // painting synchronously before any asynchronous settings/index reads.
-    const titleGuard=document.head.createEl("style",{text:"body.cw-title-initializing :is(.inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text),body.cw-title-initializing .markdown-source-view .metadata-container{visibility:hidden!important}"});
-    document.body.classList.add("cw-title-initializing");
-    this.register(()=>{titleGuard.remove();document.body.classList.remove("cw-title-initializing","cw-workspace-disabled","cw-editor-disabled");});
+    // The stylesheet owns the title guard; all host windows share its lifecycle.
+    for(const doc of workspaceDocuments(this.app))doc.body.classList.add("cw-title-initializing");
+    this.register(()=>{for(const doc of workspaceDocuments(this.app))doc.body.classList.remove("cw-title-initializing","cw-workspace-disabled","cw-editor-disabled");});
     try{this.editorSettings = this.savedSettings = loadSettings(await this.loadData());}
-    catch(error){document.body.classList.remove("cw-title-initializing");throw error;}
-    this.updateChromeFlags();
-    if(!this.editorSettings.workspaceEnabled)document.body.classList.remove("cw-title-initializing");
+    catch(error){for(const doc of workspaceDocuments(this.app))doc.body.classList.remove("cw-title-initializing");throw error;}
+    observeDocuments(this,this.app,doc=>{
+      this.updateChromeFlags(doc);
+      if(!this.editorSettings.workspaceEnabled)doc.body.classList.remove("cw-title-initializing");
+      return ()=>doc.body.classList.remove("cw-title-initializing","cw-workspace-disabled","cw-editor-disabled");
+    });
     registerInlinePanels(this);
     this.documentViews=this.addChild(new DocumentViews(this,this.app,()=>this.editorSettings));
     this.workspaceController=this.addChild(new WorkspaceController(this,this.app,this.editorSettings.workspaceEnabled));
@@ -213,9 +215,11 @@ export default class CompressedObsidian extends Plugin {
     openResourceExport(this.app,[file],this.workspaceController?.store.scope||ROOT_SCOPE);
   }
 
-  private updateChromeFlags(){
-    document.body.classList.toggle("cw-workspace-disabled",!this.editorSettings.workspaceEnabled);
-    document.body.classList.toggle("cw-editor-disabled",!this.editorSettings.enabled);
+  private updateChromeFlags(doc?:Document){
+    for(const owner of doc?[doc]:workspaceDocuments(this.app)){
+      owner.body.classList.toggle("cw-workspace-disabled",!this.editorSettings.workspaceEnabled);
+      owner.body.classList.toggle("cw-editor-disabled",!this.editorSettings.enabled);
+    }
   }
   private async updateSettings(settings: EditorSettings): Promise<void> {
     this.editorSettings = settings;this.updateChromeFlags();

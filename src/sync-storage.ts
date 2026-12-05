@@ -1,3 +1,5 @@
+import {parseRecord,isList,isRecord,isSafeInteger,isFiniteNumber,isInteger} from "./data-validation.ts";
+import {scheduleTimeout} from "./runtime-timers.ts";
 import {isHash,MAX_FILE_BYTES,MAX_MANIFEST_BYTES,MAX_ENTRIES,readSnapshot,sha256,textBytes,validKey,validateEntries,type Entry,type Snapshot,type Stamp} from "./sync-model.ts";
 export interface LocalStorageAdapter {
   exists(path:string):Promise<boolean>;
@@ -17,22 +19,22 @@ export type Checkpoint={version:1;generation:number;cache:[string,Stamp][];basel
 export const emptyCheckpoint=():Checkpoint=>({version:1,generation:0,cache:[],baselines:[],lastBackup:0,lastSync:0});
 function parseCheckpoint(raw:string):Checkpoint{
   if(raw.length>MAX_MANIFEST_BYTES*4)throw Error("Checkpoint too large");
-  const v=JSON.parse(raw);
-  if(v?.version!==1||!Number.isSafeInteger(v.generation)||v.generation<0||!Array.isArray(v.cache)||v.cache.length>MAX_ENTRIES||!Array.isArray(v.baselines)||v.baselines.length>16)throw Error("Invalid checkpoint");
+  const v=parseRecord(raw);
+  if(v?.version!==1||!isSafeInteger(v.generation)||v.generation<0||!isList(v.cache)||v.cache.length>MAX_ENTRIES||!isList(v.baselines)||v.baselines.length>16)throw Error("Invalid checkpoint");
   const cache:Map<string,Stamp>=new Map();
   for(const pair of v.cache){
-    if(!Array.isArray(pair)||pair.length!==2)continue;
+    if(!isList(pair)||pair.length!==2)continue;
     const [key,stamp]=pair;
-    if(typeof key==="string"&&validKey(key,true)&&stamp&&isHash(stamp.hash)&&Number.isSafeInteger(stamp.size)&&stamp.size>=0&&stamp.size<=MAX_FILE_BYTES&&Number.isFinite(stamp.mtime))cache.set(key,{hash:stamp.hash,size:stamp.size,mtime:stamp.mtime,...(typeof stamp.id==="string"&&stamp.id.length<=4096?{id:stamp.id}:{})});
+    if(typeof key==="string"&&validKey(key,true)&&isRecord(stamp)&&isHash(stamp.hash)&&isSafeInteger(stamp.size)&&stamp.size>=0&&stamp.size<=MAX_FILE_BYTES&&isFiniteNumber(stamp.mtime))cache.set(key,{hash:stamp.hash,size:stamp.size,mtime:stamp.mtime,...(typeof stamp.id==="string"&&stamp.id.length<=4096?{id:stamp.id}:{})});
   }
-  const baselines:Baseline[]=v.baselines.map((b:Baseline)=>{
-    if(!b||typeof b.url!=="string"||!/^https?:\/\//.test(b.url)||typeof b.salt!=="string"||!/^[a-f0-9]{32}$/.test(b.salt))throw Error("Invalid baseline");
+  const baselines:Baseline[]=v.baselines.map(b=>{
+    if(!isRecord(b)||typeof b.url!=="string"||!/^https?:\/\//.test(b.url)||typeof b.salt!=="string"||!/^[a-f0-9]{32}$/.test(b.salt))throw Error("Invalid baseline");
     return {url:b.url,salt:b.salt,entries:validateEntries(b.entries),...(b.joining===true?{joining:true as const}:{})};
   });
   const candidate=v.archive;
-  const archive=candidate&&typeof candidate.url==="string"&&/^https?:\/\//.test(candidate.url)&&typeof candidate.snapshot==="string"&&idPattern.test(candidate.snapshot)&&Number.isInteger(candidate.keep)&&candidate.keep>=0&&candidate.keep<=10000?
+  const archive=isRecord(candidate)&&typeof candidate.url==="string"&&/^https?:\/\//.test(candidate.url)&&typeof candidate.snapshot==="string"&&idPattern.test(candidate.snapshot)&&isInteger(candidate.keep)&&candidate.keep>=0&&candidate.keep<=10000?
     {url:candidate.url,snapshot:candidate.snapshot,keep:candidate.keep}:undefined;
-  return {version:1,generation:v.generation,archive,cache:[...cache],baselines,lastBackup:Number.isFinite(v.lastBackup)?v.lastBackup:0,lastSync:Number.isFinite(v.lastSync)?v.lastSync:0,...(typeof v.scheduledId==="string"&&/^[a-f0-9-]{36}$/.test(v.scheduledId)?{scheduledId:v.scheduledId}:{})};
+  return {version:1,generation:v.generation,archive,cache:[...cache],baselines,lastBackup:isFiniteNumber(v.lastBackup)?v.lastBackup:0,lastSync:isFiniteNumber(v.lastSync)?v.lastSync:0,...(typeof v.scheduledId==="string"&&/^[a-f0-9-]{36}$/.test(v.scheduledId)?{scheduledId:v.scheduledId}:{})};
 }
 const idPattern=/^[a-f0-9-]{36}$/;
 export class SnapshotRepository {
@@ -115,7 +117,7 @@ export class SnapshotRepository {
     const result:{id:string;created:number;reason:string;count:number;bytes:number}[]=[];
     for(const id of await this.snapshotIds()){
       const s=await this.read(id);result.push({id:s.id,created:s.created,reason:s.reason,count:s.entries.length,bytes:s.entries.reduce((n,e)=>n+e.size,0)});
-      if(result.length%16===0)await new Promise<void>(r=>setTimeout(r,0));
+      if(result.length%16===0)await new Promise<void>(r=>scheduleTimeout(r,0));
     }
     return result.sort((a,b)=>b.created-a.created);
   }
@@ -135,7 +137,7 @@ export class SnapshotRepository {
     for(const entry of snapshot.entries){
       if(!seen.has(entry.hash)){await this.get(entry);seen.add(entry.hash);}
       progress?.(++done,snapshot.entries.length);
-      if(done%32===0)await new Promise<void>(r=>setTimeout(r,0));
+      if(done%32===0)await new Promise<void>(r=>scheduleTimeout(r,0));
     }
   }
   async prune(keep:number,state:Checkpoint,reason?:string){
@@ -151,7 +153,7 @@ export class SnapshotRepository {
       for(const e of s.entries){
         if(!verified.has(e.hash)){await this.get(e);verified.add(e.hash);}
         live.add(e.hash);
-        if(++processed%128===0)await new Promise<void>(r=>setTimeout(r,0));
+        if(++processed%128===0)await new Promise<void>(r=>scheduleTimeout(r,0));
       }
     }
     for(const s of discarded)await this.adapter.remove(this.snapshots+"/"+s.id+".json");

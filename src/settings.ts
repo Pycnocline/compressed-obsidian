@@ -1,3 +1,4 @@
+import {hasControlCharacters} from "./data-validation.ts";
 import {writeDeviceSecret} from "./device-secrets";
 import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,readAgentSettings,defaultAgentSettings,nativeSettings,nativeDefaults,nativeSecretId,type AgentSettings} from "./agent-config";
 import {officeServerUrl,officeAuthKey,type OfficePreviewMode} from "./office-config";
@@ -72,7 +73,7 @@ export const defaults: EditorSettings = {
 
 export function validExportFolder(value: string): boolean {
   const parts = value.trim().split("/");
-  return parts.every(part => Boolean(part.trim()) && !part.startsWith(".") && !/[:*?"<>|\\\x00-\x1f]/.test(part));
+  return parts.every(part => Boolean(part.trim()) && !part.startsWith(".") && !(hasControlCharacters(part)||/[:*?"<>|\\]/.test(part)));
 }
 
 export function loadSettings(data: unknown): EditorSettings {

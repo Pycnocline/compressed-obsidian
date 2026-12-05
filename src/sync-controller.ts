@@ -1,3 +1,6 @@
+import {observeDocuments} from "./workspace-documents";
+import {parseRecord,isList,isRecord,isString} from "./data-validation.ts";
+import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {readDeviceSecret,writeDeviceSecret} from "./device-secrets";
 import {conflictCount} from "./sync-report";
 import {Component,MarkdownView,TFile,TFolder,Notice,requestUrl,type App} from "obsidian";
@@ -11,7 +14,8 @@ import {cloudTransport,cloudFolder,initializeCloud,recoverCloudGc,type CloudKind
 import {webdavMaintenance} from "./sync-webdav";
 import {s3Transport,s3Maintenance} from "./sync-s3";
 import {pluginKey} from "./sync-plugin-model";
-import {INDEX_KEY,archiveUrl,normalizeRemoteUrl,selfHostBase,limitBytes,sha256,textBytes,validKey,readSyncConfig,backendCapabilities,type SyncConfig,type Change} from "./sync-model";
+import {INDEX_KEY,archiveUrl,normalizeRemoteUrl,selfHostBase,limitBytes,sha256,textBytes,validKey,readSyncConfig,type SyncConfig,type Change} from "./sync-model";
+import {isSyncRecovery} from "./workspace-model";
 import type {WorkspaceStore} from "./workspace-store";
 import {tr} from "./settings";
 import {CollaborationSession,realtimeUrl,type ConnectionPhase,type ConnectionFailure} from "./collaboration-session";
@@ -28,7 +32,7 @@ export class SyncController extends Component{
   private scheduling=false;
   private cancelled=false;
   private ready=false;
-  private timer?:ReturnType<typeof setTimeout>;
+  private timer?:ReturnType<typeof scheduleTimeout>;
   private graceUntil=Infinity;
   private config:SyncConfig;
   private nextBackup=Infinity;
@@ -52,7 +56,7 @@ export class SyncController extends Component{
   private pausedWrites=Promise.resolve();
   private joining=new Set<string>();
   private suspended=new Set<string>();
-  private autoJoinTimer?:ReturnType<typeof setTimeout>;
+  private autoJoinTimer?:ReturnType<typeof scheduleTimeout>;
   private autoJoinFailures=new Map<string,{until:number;attempt:number;reason?:string}>();
   private collaborationGeneration=0;
   private get collaborationDir(){return this.app.vault.configDir+"/plugins/compressed-obsidian/collaboration";}
@@ -64,8 +68,8 @@ export class SyncController extends Component{
     return this.pausedLoaded??= (async()=>{
       const a=this.app.vault.adapter,path=this.collaborationDir+"/paused.json";
       if(!await a.exists(path))return;
-      const raw=JSON.parse(await a.read(path));
-      if(!Array.isArray(raw)||raw.length>10000||raw.some(x=>!Array.isArray(x)||x.length!==2||typeof x[0]!=="string"||!validKey("vault/"+x[0])||typeof x[1]!=="string"||x[1].length>4096))throw Error("Invalid protected collaboration records");
+      const raw:unknown=JSON.parse(await a.read(path));
+      if(!isList(raw)||raw.length>10000||!raw.every((x):x is [string,string]=>isList(x)&&x.length===2&&typeof x[0]==="string"&&validKey("vault/"+x[0])&&typeof x[1]==="string"&&x[1].length<=4096))throw Error("Invalid protected collaboration records");
       this.paused=new Map(raw);
     })();
   }
@@ -167,7 +171,7 @@ export class SyncController extends Component{
    * new rooms; an attached room is retained until its editor actually unmounts. */
   scheduleAutoCollaboration(delay=180){
     if(this.disposed||!this.ready||this.config.collaborationMode==="off"||this.autoJoinTimer!==undefined)return;
-    this.autoJoinTimer=setTimeout(()=>{this.autoJoinTimer=undefined;void this.autoJoinActive();},delay);
+    this.autoJoinTimer=scheduleTimeout(()=>{this.autoJoinTimer=undefined;void this.autoJoinActive();},delay);
   }
   private async autoJoinActive(){
     if(this.disposed||!this.ready||this.config.collaborationMode==="off")return;
@@ -305,13 +309,17 @@ export class SyncController extends Component{
     const vault=this.app.vault;
     const mark=(f:unknown)=>{
       if(!this.ready)return;
-      if(f instanceof TFile)this.engine.mark("vault/"+f.path);else if(f instanceof TFolder)this.engine.invalidate();
+      if(f instanceof TFile){if(isSyncRecovery(f.path))return;this.engine.mark("vault/"+f.path);}else if(f instanceof TFolder){if(isSyncRecovery(f.path))return;this.engine.invalidate();}
       this.queueChange();
     };
     this.registerEvent(vault.on("create",mark));this.registerEvent(vault.on("modify",mark));
     this.registerEvent(vault.on("delete",f=>{mark(f);}));
     this.registerEvent(vault.on("rename",(file,old)=>{
       if(!this.ready)return;
+      if(isSyncRecovery(old)||isSyncRecovery(file.path)){
+        if(file instanceof TFile){if(!isSyncRecovery(old))this.engine.mark("vault/"+old);if(!isSyncRecovery(file.path))this.engine.mark("vault/"+file.path);}else this.engine.invalidate();
+        this.queueChange();return;
+      }
       const move=(from:string,to:string)=>{
         this.engine.rename("vault/"+from,"vault/"+to);
         const session=this.collaboration.get(from);
@@ -338,13 +346,15 @@ export class SyncController extends Component{
     this.registerEvent(this.app.workspace.on("layout-change",()=>{if(this.report?.deferred.length)this.queueChange();this.scheduleAutoCollaboration();}));
     this.registerEvent(this.app.workspace.on("file-open",()=>{if(this.report?.deferred.length)this.queueChange();this.scheduleAutoCollaboration();}));
     this.registerEvent(this.app.workspace.on("active-leaf-change",()=>this.scheduleAutoCollaboration()));
-    this.registerDomEvent(document,"focusout",()=>{if(this.report?.deferred.length)this.queueChange();});
-    this.registerDomEvent(document,"visibilitychange",()=>{
-      if(document.visibilityState==="visible"&&this.liveSync){this.nextPoll=Math.max(this.graceUntil,Date.now(),this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);this.reschedule();}
+    observeDocuments(this,this.app,doc=>{
+      const focusout=()=>{if(this.report?.deferred.length)this.queueChange();};
+      const visibility=()=>{if(doc.visibilityState==="visible"&&this.liveSync){this.nextPoll=Math.max(this.graceUntil,Date.now(),this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);this.reschedule();}};
+      doc.addEventListener("focusout",focusout);doc.addEventListener("visibilitychange",visibility);
+      return ()=>{doc.removeEventListener("focusout",focusout);doc.removeEventListener("visibilitychange",visibility);};
     });
     this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);void this.startPeerHosts();this.scheduleAutoCollaboration();});
   }
-  onunload(){this.disposed=true;this.cancelled=true;clearTimeout(this.autoJoinTimer);this.collaborationGeneration++;if(this.timer!==undefined)clearTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();}
+  onunload(){this.disposed=true;this.cancelled=true;cancelTimeout(this.autoJoinTimer);this.collaborationGeneration++;if(this.timer!==undefined)cancelTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();}
   configure(config:SyncConfig){
     config=readSyncConfig(config);
     const changed=JSON.stringify(config)!==JSON.stringify(this.config);
@@ -369,7 +379,7 @@ export class SyncController extends Component{
     this.reschedule();
   }
   private reschedule(reset=false){
-    if(this.timer!==undefined)clearTimeout(this.timer);this.timer=undefined;
+    if(this.timer!==undefined)cancelTimeout(this.timer);this.timer=undefined;
     if(!this.ready||this.disposed)return;
     const now=Date.now();
     if(reset){
@@ -380,11 +390,11 @@ export class SyncController extends Component{
       this.nextChange=Infinity;this.nextRetry=Infinity;this.retryDelay=5000;
     }
     const next=Math.min(this.nextBackup,this.nextArchive,this.nextSync,this.nextPoll,this.nextChange,this.nextRetry);
-    if(Number.isFinite(next))this.timer=setTimeout(()=>void this.tick(),Math.min(2147483647,Math.max(500,next-now)));
+    if(Number.isFinite(next))this.timer=scheduleTimeout(()=>void this.tick(),Math.min(2147483647,Math.max(500,next-now)));
   }
   private async tick(){
     if(this.disposed)return;
-    if(this.busy||this.scheduling){this.timer=setTimeout(()=>void this.tick(),5000);return;}
+    if(this.busy||this.scheduling){this.timer=scheduleTimeout(()=>void this.tick(),5000);return;}
     this.scheduling=true;
     try{
       // Check the last successful operation only after layout-ready grace.
@@ -488,9 +498,9 @@ export class SyncController extends Component{
     if(result.status===409)throw Error(tr("This repository contains data from the former encryption protocol. Create a new repository in the server dashboard. No data was overwritten.","该仓库含旧版加密数据，请在服务端新建仓库。原数据未被覆盖。"));
     if(result.status!==200)throw Error(tr("Repository authentication failed: HTTP ","仓库身份验证失败：HTTP ")+result.status);
     if(result.arrayBuffer.byteLength>1024)throw Error("Invalid repository key response");
-    const parsed=JSON.parse(new TextDecoder().decode(result.arrayBuffer));
+    const parsed=parseRecord(new TextDecoder().decode(result.arrayBuffer));
     if(parsed?.version!==1||typeof parsed.key!=="string"||!/^[a-f0-9]{64}$/.test(parsed.key))throw Error("Invalid repository key response");
-    return parsed.key as string;
+    return parsed.key;
   }
   async setCredentials(password:string,passphrase:string,purpose:"sync"|"backup"|"collaboration"="sync"){
     const config=this.settings,id=await this.identity(config,purpose),old=await this.credentials(config,purpose,true);
@@ -648,8 +658,8 @@ export class SyncController extends Component{
     const response=await requestUrl({url:new URL("v1/vaults",base).href,method:"GET",headers:{Authorization:"Basic "+token},throw:false});
     if(response.status!==200)throw Error(tr("Repository list unavailable. Check credentials and update the sync server. HTTP ","无法获取仓库列表，请检查账号并更新同步服务端。HTTP ")+response.status);
     const raw=response.json as {vaults?:unknown};
-    if(!Array.isArray(raw.vaults)||raw.vaults.length>1024)throw Error("Invalid repository listing");
-    return raw.vaults.filter((v):v is {id:string;name:string}=>!!v&&typeof v.id==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(v.id)&&typeof v.name==="string").map(v=>({id:v.id,name:v.name.slice(0,160),url:new URL("vault/"+v.id+"/",base).href}));
+    if(!isList(raw.vaults)||raw.vaults.length>1024)throw Error("Invalid repository listing");
+    return raw.vaults.filter((v):v is {id:string;name:string}=>isRecord(v)&&typeof v.id==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(v.id)&&typeof v.name==="string").map(v=>({id:v.id,name:v.name.slice(0,160),url:new URL("vault/"+v.id+"/",base).href}));
   }
   async testConfiguration(config:SyncConfig,purpose:"sync"|"backup",password="",passphrase=""){
     return this.job(tr("Testing connection","测试连接"),async()=>{
@@ -681,14 +691,14 @@ export class SyncController extends Component{
       const username=custom?config.collaborationUsername:config.username;
       await new Promise<void>((resolve,reject)=>{
         const ws=new WebSocket(url);let done=false,opened=false;
-        let timer:ReturnType<typeof setTimeout>|undefined;
-        const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);ws.close();error?reject(error):resolve();};
-        const arm=(message:string)=>{clearTimeout(timer);timer=setTimeout(()=>finish(Error(message)),20000);};
+        let timer:ReturnType<typeof scheduleTimeout>|undefined;
+        const finish=(error?:Error)=>{if(done)return;done=true;cancelTimeout(timer);ws.close();error?reject(error):resolve();};
+        const arm=(message:string)=>{cancelTimeout(timer);timer=scheduleTimeout(()=>finish(Error(message)),20000);};
         const unavailable=tr("Cannot reach WebSocket service. Check its address, network access and whether the server has expired.","无法连接 WebSocket 服务，请检查服务地址、网络以及临时服务是否到期。");
         const authTimeout=tr("The WebSocket connected but authentication did not complete.","WebSocket 已连接，但服务端未完成身份验证。");
         arm(unavailable);
         ws.onopen=()=>{opened=true;arm(authTimeout);try{ws.send(JSON.stringify({type:"auth",mode:"probe",username,password:secret}));}catch{finish(Error(authTimeout));}};
-        ws.onmessage=e=>{try{const result=JSON.parse(String(e.data));if(result.type==="probe-ok"&&result.version===2)finish();else finish(Error(result.message||"Unsupported collaboration protocol"));}catch(err){finish(Error(String(err)));}};
+        ws.onmessage=e=>{try{const result=parseRecord(isString(e.data)?e.data:"");if(result.type==="probe-ok"&&result.version===2)finish();else finish(Error(isString(result.message)?result.message:"Unsupported collaboration protocol"));}catch(err){finish(Error(String(err)));}};
         ws.onerror=()=>finish(Error(opened?authTimeout:unavailable));
         ws.onclose=e=>finish(Error(e.code===1008?tr("Real-time authentication or protocol rejected","实时协作身份验证或协议被拒绝"):opened?authTimeout:unavailable));
       });
@@ -720,7 +730,6 @@ export class SyncController extends Component{
       if(config.initialSyncMode==="join"&&this.engine.initialPending(remote.url,config.initialSyncMode)&&this.collaboration.size)throw Error(tr("Close active collaboration before joining a repository.","接入仓库前请结束当前实时协作。"));
       const initialJoin=config.initialSyncMode==="join"&&this.engine.initialPending(remote.url,config.initialSyncMode);
       const scope={config:config.syncConfig,plugins:false,profiles:config.profilePlugins,profileData:config.profileData};
-      const collaborative=(key:string)=>key.startsWith("vault/")&&this.isCollaborating(key.slice(6));
       const run=async(selected?:Resolution,full=false,delta=false)=>{
         for(let retry=0;;retry++){
           try{return await this.engine.sync(remote,scope,selected,full,delta,config.mergeNotes,()=>false,key=>key.startsWith("vault/")&&this.paused.has(key.slice(6)),config.initialSyncMode);}

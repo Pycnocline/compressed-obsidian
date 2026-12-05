@@ -5,7 +5,7 @@ export function normalizeExportTableLinks(markdown:string):string{
   const lines=markdown.split(/(\r?\n)/);
   const separator=/^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$/;
   let fence:{char:string;length:number}|undefined,table=false,previous=-1;
-  const row=(line:string)=>line.replace(/(`+)(?:(?!\1)[^\n])*?\1|!?\[\[(?:\\.|[^\[\]\\\n])+\]\]/g,token=>{
+  const row=(line:string)=>line.replace(/(`+)(?:(?!\1)[^\n])*?\1|!?\[\[(?:\\.|[^[\]\\\n])+\]\]/g,token=>{
     if(token.startsWith("`"))return token;
     return token.replace(/\\.|\|/g,part=>part==="|"?"\\|":part);
   });
@@ -28,5 +28,5 @@ export function normalizeExportTableLinks(markdown:string):string{
 
 export function escapeExportLabel(value:string):string{
   // Pipe escaping is required even in a link/image label inside GFM cells.
-  return value.replace(/[\r\n]+/g," ").replace(/([!#*+_~`|\\\[\]<>])/g,"\\$1");
+  return value.replace(/[\r\n]+/g," ").replace(/([!#*+_~`|\\[\]<>])/g,"\\$1");
 }

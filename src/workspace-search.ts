@@ -1,3 +1,4 @@
+import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {Component,ItemView,TFile,MarkdownView,setIcon,type Plugin,type App,type WorkspaceLeaf,type ViewState} from "obsidian";
 import {WorkspaceStore,ROOT_SCOPE,rememberResourceOpen} from "./workspace-store";
 import {virtualCollectionPath,isMetadata,isManagedNote,managedAssetHash,type Resource} from "./workspace-model";
@@ -10,7 +11,7 @@ const normalizePath=(key:string)=>{try{return decodeURIComponent(key).toLowerCas
 type Hit={resource:Resource;score:number;snippet:string;folder:string};
 class SearchView extends ItemView{
   private query="";private mode:SearchMode="all";private input?:HTMLInputElement;private modes?:HTMLElement;private result?:HTMLElement;private status?:HTMLElement;
-  private generation=0;private timer?:ReturnType<typeof setTimeout>;private unsubscribe?:()=>void;private composing=false;private closed=false;
+  private generation=0;private timer?:ReturnType<typeof scheduleTimeout>;private unsubscribe?:()=>void;private composing=false;private closed=false;
   private cache=new Map<string,{stamp:number;size:number;body:string}>();private cacheSize=0;
   constructor(leaf:WorkspaceLeaf,private store:WorkspaceStore){super(leaf);}
   getViewType(){return SEARCH_VIEW;}getDisplayText(){return tr("Search","搜索");}getIcon(){return "search";}
@@ -28,7 +29,7 @@ class SearchView extends ItemView{
     const row=controls.createDiv({cls:"cw-global-search-input"});setIcon(row.createSpan(),"search");
     this.input=row.createEl("input",{type:"text",value:this.query,placeholder:tr("Search titles, tags, and note text","搜索标题、标签与正文"),attr:{"aria-label":tr("Search all resources","搜索全部资源")}});
     const clear=row.createEl("button",{cls:"clickable-icon",attr:{type:"button","aria-label":tr("Clear search","清除搜索")}});setIcon(clear,"x");clear.onclick=()=>this.setQuery("");
-    this.input.addEventListener("compositionstart",()=>{this.composing=true;clearTimeout(this.timer);this.generation++;});
+    this.input.addEventListener("compositionstart",()=>{this.composing=true;cancelTimeout(this.timer);this.generation++;});
     const commit=()=>{if(this.input&&this.query!==this.input.value){this.query=this.input.value;this.schedule();}};
     this.input.addEventListener("compositionend",()=>{this.composing=false;commit();});
     this.input.addEventListener("input",e=>{if(!this.composing&&!(e as InputEvent).isComposing)commit();});
@@ -60,7 +61,7 @@ class SearchView extends ItemView{
     }
     return body;
   }
-  private schedule(){clearTimeout(this.timer);const seq=++this.generation;if(!this.closed)this.timer=setTimeout(()=>void this.run(seq).catch(()=>{if(seq===this.generation&&this.status)this.status.textContent=tr("Search failed; retry.","搜索失败，请重试。");}),130);}
+  private schedule(){cancelTimeout(this.timer);const seq=++this.generation;if(!this.closed)this.timer=scheduleTimeout(()=>void this.run(seq).catch(()=>{if(seq===this.generation&&this.status)this.status.textContent=tr("Search failed; retry.","搜索失败，请重试。");}),130);}
   private async run(seq:number){
     const alive=()=>!this.closed&&seq===this.generation&&!!this.result&&!!this.status;
     await this.store.ready;if(!alive())return;
@@ -90,7 +91,7 @@ class SearchView extends ItemView{
       }));
       if(!alive())return;for(const hit of rows)if(hit)hits.push(hit);
       done+=rows.length;this.status!.textContent=tr("Searching ","正在搜索 ")+done+" / "+candidates.length;
-      if(start%32===0)await new Promise(r=>setTimeout(r,0));
+      if(start%32===0)await new Promise(r=>scheduleTimeout(r,0));
     }
     if(!alive())return;
     hits.sort((a,b)=>b.score-a.score||b.resource.modified-a.resource.modified||this.store.displayTitle(a.resource).localeCompare(this.store.displayTitle(b.resource)));
@@ -111,14 +112,14 @@ class SearchView extends ItemView{
       rendered+=100;if(rendered<hits.length)root.append(more);
     };more.onclick=append;append();
   }
-  async onClose(){this.closed=true;this.generation++;clearTimeout(this.timer);this.unsubscribe?.();this.cache.clear();this.cacheSize=0;this.contentEl.empty();}
+  async onClose(){this.closed=true;this.generation++;cancelTimeout(this.timer);this.unsubscribe?.();this.cache.clear();this.cacheSize=0;this.contentEl.empty();}
 }
 
 type NativeSearch={openGlobalSearch?:(query?:string)=>unknown;getGlobalSearchQuery?:()=>string};
 type NativeSwitcher={onOpen?:()=>void;activeModal?:object|null;QuickSwitcherModal?:{prototype:{open?:()=>unknown}}};
 type SearchHost={commands?:{commands?:Record<string,{callback?:()=>unknown}>};internalPlugins?:{plugins?:Record<string,{instance?:unknown}>}};
 export class WorkspaceSearch extends Component{
-  private enabled:boolean;private disposed=false;private autoPending=true;private pending?:Promise<WorkspaceLeaf|undefined>;private undo:(()=>void)[]=[];private patched=new WeakMap<object,Map<string,Function>>();private old=new Map<WorkspaceLeaf,ViewState>();private owned=new Set<WorkspaceLeaf>();
+  private enabled:boolean;private disposed=false;private autoPending=true;private pending?:Promise<WorkspaceLeaf|undefined>;private undo:(()=>void)[]=[];private patched=new WeakMap<object,Map<string,unknown>>();private old=new Map<WorkspaceLeaf,ViewState>();private owned=new Set<WorkspaceLeaf>();
   constructor(private plugin:Plugin,private store:WorkspaceStore,enabled:boolean){
     super();this.enabled=enabled;plugin.registerView(SEARCH_VIEW,leaf=>new SearchView(leaf,store));
     plugin.addCommand({id:"search-resources",name:tr("Search all resources","搜索全部资源"),checkCallback:checking=>{if(!this.enabled)return false;if(!checking)void this.open(undefined,"all");return true;}});
@@ -129,10 +130,10 @@ export class WorkspaceSearch extends Component{
   setEnabled(enabled:boolean){if(this.enabled===enabled)return;this.enabled=enabled;if(enabled){this.autoPending=true;this.schedule();}else{this.autoPending=false;void this.restore();}}
   private patch<T extends object,K extends keyof T>(target:T|undefined,key:K,make:(original:NonNullable<T[K]>)=>T[K]){
     const current=target?.[key];if(!target||typeof current!=="function")return;
-    const keys=this.patched.get(target)??new Map<string,Function>();this.patched.set(target,keys);
+    const keys=this.patched.get(target)??new Map<string,unknown>();this.patched.set(target,keys);
     if(keys.get(String(key))===current)return;
-    const own=Object.prototype.hasOwnProperty.call(target,key),replacement=make(current as NonNullable<T[K]>);
-    target[key]=replacement;keys.set(String(key),replacement as Function);
+    const own=Object.prototype.hasOwnProperty.call(target,key),replacement=make(current);
+    target[key]=replacement;keys.set(String(key),replacement);
     this.undo.push(()=>{if(target[key]===replacement){if(own)target[key]=current;else delete target[key];}});
   }
   private hook(){
@@ -146,10 +147,10 @@ export class WorkspaceSearch extends Component{
     this.patch(switcher,"onOpen",()=>()=>void this.open(undefined,"all"));
     // The native ribbon stores a bound onOpen at registration time. Patch
     // only its specific modal prototype (not the common Modal base).
-    const self=this;
+    const openSearch=()=>void this.open(undefined,"all");
     this.patch(switcher?.QuickSwitcherModal?.prototype,"open",()=>function(this:object){
       if(switcher?.activeModal===this)switcher.activeModal=null;
-      void self.open(undefined,"all");
+      openSearch();
     });
   }
   private schedule(){

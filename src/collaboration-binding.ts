@@ -1,6 +1,7 @@
+import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {realmPlugin,addTopAreaChild$,addTableCellEditorChild$,setMarkdown$,readOnly$,rootEditor$,markdown$,useCellValue,usePublisher} from "@mdxeditor/editor";
 import {createBinding,createUndoManager,initLocalState,setLocalStateFocus,syncCursorPositions,syncLexicalUpdateToYjs,syncYjsChangesToLexical} from "@lexical/yjs";
-import {$createParagraphNode,$getRoot,FOCUS_COMMAND,BLUR_COMMAND,UNDO_COMMAND,REDO_COMMAND,CAN_UNDO_COMMAND,CAN_REDO_COMMAND,COMMAND_PRIORITY_CRITICAL,SKIP_COLLAB_TAG,type LexicalEditor} from "lexical";
+import {$createParagraphNode,$getRoot,FOCUS_COMMAND,BLUR_COMMAND,UNDO_COMMAND,REDO_COMMAND,CAN_UNDO_COMMAND,CAN_REDO_COMMAND,COMMAND_PRIORITY_CRITICAL,SKIP_COLLAB_TAG} from "lexical";
 import {useEffect} from "react";
 import {UndoManager,type Transaction,type YEvent,type XmlText} from "yjs";
 import {CollaborativeTableCell} from "./collaboration-nested";
@@ -86,8 +87,8 @@ function CollaborationMount(options:Options,currentMarkdown:()=>string){
         if(!source.trim()){editor.update(()=>$getRoot().append($createParagraphNode()),{discrete:true});resolve();return;}
         // MDXEditor imports the original Markdown using its complete registered
         // visitor set. No duplicate node tree is created by later participants.
-        const timeout=setTimeout(()=>{release();reject(Error("Initial rich-text import did not complete"));},5000);
-        const release=editor.registerUpdateListener(()=>{if(shared.length){clearTimeout(timeout);release();for(const manager of managers.keys())manager.clear();resolve();}});
+        const timeout=scheduleTimeout(()=>{release();reject(Error("Initial rich-text import did not complete"));},5000);
+        const release=editor.registerUpdateListener(()=>{if(shared.length){cancelTimeout(timeout);release();for(const manager of managers.keys())manager.clear();resolve();}});
         setMarkdown(source);
       });
       let projectionDelivered=false,lastReadOnly=!session.editable;

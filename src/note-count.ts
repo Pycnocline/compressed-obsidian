@@ -33,7 +33,7 @@ export function visibleCharacterCount(text:string):number {
   let count=0;
   for(const line of text.split(/\r\n|[\n\r\u2028\u2029]/)){
     if(!line.trim())continue;
-    if(segmenter){for(const _ of segmenter.segment(line))count++;}
+    if(segmenter){count+=Array.from(segmenter.segment(line)).length;}
     else count+=Array.from(line).length;
   }
   return count;

@@ -1,3 +1,4 @@
+import {parseRecord,isList,isRecord,isSafeInteger,isFiniteNumber} from "./data-validation.ts";
 import {decodeText,MAX_FILE_BYTES,MAX_GC_OBJECTS,sha256,textBytes} from "./sync-model.ts";
 import {conditionalMaintenance,type RemoteObjectInventory} from "./sync-maintenance.ts";
 import type {HttpRequest,HttpResponse,Transport} from "./sync-remote.ts";
@@ -13,15 +14,15 @@ type ReplicaMap=Map<string,Transport>;
 type Connections=(minimum:number,waitPending?:boolean)=>Promise<ReplicaMap>;
 function parseMarker(r:HttpResponse):Marker{
   if(r.status!==200||r.arrayBuffer.byteLength>256)throw Error("Invalid P2P replica marker");
-  const m=JSON.parse(decodeText(r.arrayBuffer));
-  if(m.version!==1||!Number.isSafeInteger(m.size)||m.size<28||m.size>MAX_FILE_BYTES+64*1024*1024||typeof m.digest!=="string"||!/^[a-f0-9]{64}$/.test(m.digest))throw Error("Invalid P2P replica marker");
-  return m;
+  const m=parseRecord(decodeText(r.arrayBuffer));
+  if(m.version!==1||!isSafeInteger(m.size)||m.size<28||m.size>MAX_FILE_BYTES+64*1024*1024||typeof m.digest!=="string"||!/^[a-f0-9]{64}$/.test(m.digest))throw Error("Invalid P2P replica marker");
+  return {version:1,size:m.size,digest:m.digest};
 }
 function inventory(r:HttpResponse,blobsOnly=false):RemoteObjectInventory{
   if(r.status!==200||r.arrayBuffer.byteLength>MAX_GC_OBJECTS*160)throw Error("P2P replica inventory unavailable");
-  const rows=JSON.parse(decodeText(r.arrayBuffer));
-  if(!Array.isArray(rows)||rows.length>MAX_GC_OBJECTS||rows.some(r=>!r||!(blobsOnly?blob:object).test(r.name)||!Number.isSafeInteger(r.size)||r.size<0||!Number.isFinite(r.modified)||r.modified<0))throw Error("Invalid P2P replica inventory");
-  return rows;
+  const rows:unknown=JSON.parse(decodeText(r.arrayBuffer));
+  if(!isList(rows)||rows.length>MAX_GC_OBJECTS)throw Error("Invalid P2P replica inventory");
+  return rows.map(r=>{if(!isRecord(r)||typeof r.name!=="string"||!(blobsOnly?blob:object).test(r.name)||!isSafeInteger(r.size)||r.size<0||!isFiniteNumber(r.modified)||r.modified<0)throw Error("Invalid P2P replica inventory");return {name:r.name,size:r.size,modified:r.modified};});
 }
 
 /** The coordinator contains only CAS head/history, opaque digests and sizes.
@@ -156,7 +157,7 @@ export class ReplicatedPeerTransport{
   private async deleteObject(name:string){
     if(!this.admin)return response(403);
     const head=await this.meta("head.json"),tag=header(head.headers,"etag");
-    if(head.status!==200||!tag||JSON.parse(decodeText(head.arrayBuffer)).gcLock!==1)return response(409);
+    if(head.status!==200||!tag||parseRecord(decodeText(head.arrayBuffer)).gcLock!==1)return response(409);
     if(blob.test(name)){
       // Every storage device verifies the exact live coordinator lock and
       // its keep set before deleting. Offline replicas retain extra data.
@@ -179,11 +180,11 @@ export class ReplicatedPeerTransport{
     if(req.method==="DELETE"&&object.test(name))return this.deleteObject(name);
     if(name==="head.json"&&req.method==="PUT"){
       if(!req.body)return response(400);
-      const next=JSON.parse(decodeText(req.body));
+      const next=parseRecord(decodeText(req.body));
       // Maintenance changes are fenced by the coordinator's conditional
       // lock; they don't publish additional user data.
       const current=await this.meta("head.json");
-      const locked=current.status===200&&JSON.parse(decodeText(current.arrayBuffer)).gcLock===1&&header(current.headers,"etag")===header(req.headers,"if-match");
+      const locked=current.status===200&&parseRecord(decodeText(current.arrayBuffer)).gcLock===1&&header(current.headers,"etag")===header(req.headers,"if-match");
       if(next.gcLock!==1&&!locked)await this.ensureCatalog();
       else if(!this.admin)return response(403);
     }

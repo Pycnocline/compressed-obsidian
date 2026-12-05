@@ -8,7 +8,7 @@ export function reportWorkspaceError(error:unknown){
   console.error("Compressed Obsidian: resource operation failed",error);
   new Notice(error instanceof Error?error.message:String(error));
 }
-export function runWorkspace(action:()=>unknown|Promise<unknown>){
+export function runWorkspace(action:()=>unknown){
   try{void Promise.resolve(action()).catch(reportWorkspaceError);}catch(error){reportWorkspaceError(error);}
 }
 export const kinds: [ResourceKind|"all",string,string][]=[
@@ -17,22 +17,22 @@ export const kinds: [ResourceKind|"all",string,string][]=[
 export const kindLabel=(kind:string)=>{const v=kinds.find(k=>k[0]===kind);return v?tr(v[1],v[2]):kind;};
 
 export class ConfirmPrompt extends InlinePanel {
-  constructor(app:App,private readonly heading:string,private readonly message:string,private readonly apply:()=>unknown|Promise<unknown>){super(app);}
+  constructor(app:App,private readonly heading:string,private readonly message:string,private readonly apply:()=>unknown){super(app);}
   onOpen(){
     this.setTitle(this.heading);this.contentEl.createEl("p",{text:this.message});
     new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Cancel","取消")).onClick(()=>this.close()))
-      .addButton(b=>b.setButtonText(tr("Confirm","确认")).setWarning().onClick(()=>{this.close();runWorkspace(this.apply);}));
+      .addButton(b=>b.setButtonText(tr("Confirm","确认")).setClass("mod-warning").onClick(()=>{this.close();runWorkspace(this.apply);}));
   }
   onClose(){this.contentEl.empty();}
 }
 export class ResourcePicker extends InlinePicker<Resource>{
-  constructor(private readonly store:WorkspaceStore,private readonly choose:(r:Resource)=>unknown|Promise<unknown>,private readonly onlyNotes=false){super(store.app);this.setPlaceholder(tr("Find a resource","查找资源"));}
+  constructor(private readonly store:WorkspaceStore,private readonly choose:(r:Resource)=>unknown,private readonly onlyNotes=false){super(store.app);this.setPlaceholder(tr("Find a resource","查找资源"));}
   getItems(){return this.store.all.filter(r=>!r.archived&&(!this.onlyNotes||r.kind==="note"));}
   getItemText(r:Resource){return [r.title,r.path,...(r.names||[]),...r.tags].join(" · ");}
   onChooseItem(r:Resource){runWorkspace(()=>this.choose(r));}
 }
 export class CollectionPicker extends InlinePicker<CollectionRecord>{
-  constructor(private readonly store:WorkspaceStore,private readonly choose:(c:CollectionRecord)=>unknown|Promise<unknown>,private readonly exclude?:string){super(store.app);this.setPlaceholder(tr("Choose a virtual folder or project","选择虚拟文件夹或项目"));}
+  constructor(private readonly store:WorkspaceStore,private readonly choose:(c:CollectionRecord)=>unknown,private readonly exclude?:string){super(store.app);this.setPlaceholder(tr("Choose a virtual folder or project","选择虚拟文件夹或项目"));}
   getItems(){return this.store.listCollections().filter(c=>c.id!==this.exclude);}
   getItemText(c:CollectionRecord){return c.title+" · "+tr(c.kind,c.kind==="project"?"项目":c.kind==="query"?"查询":"文件夹");}
   onChooseItem(c:CollectionRecord){runWorkspace(()=>this.choose(c));}
@@ -73,7 +73,7 @@ export class CollectionEditor extends InlinePanel {
 }
 
 export class AppearancePanel extends InlinePanel {
-  constructor(app:App,private title:string,private initial:Appearance,private apply:(value:Appearance)=>unknown|Promise<unknown>){super(app);}
+  constructor(app:App,private title:string,private initial:Appearance,private apply:(value:Appearance)=>unknown){super(app);}
   onOpen(){
     this.setTitle(this.title);
     let icon=this.initial.icon||"",color=this.initial.color||"",backgroundColor=this.initial.backgroundColor||"";

@@ -1,9 +1,9 @@
 {
   "id": "compressed-obsidian",
-  "name": "Compressed Obsidian",
+  "name": "Compressed Workspace",
   "version": "0.16.16",
   "minAppVersion": "1.8.7",
-  "description": "Edit, format, export and collaborate on notes inside Obsidian.",
+  "description": "Edit, format, export and collaborate on notes in your vault.",
   "author": "Pycnocline",
   "isDesktopOnly": false
 }

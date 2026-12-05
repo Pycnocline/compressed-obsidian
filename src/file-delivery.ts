@@ -21,7 +21,7 @@ function bridge(win:Window):NativeBridge|undefined {
   return native?.isNativePlatform?.()===true?native.Plugins:undefined;
 }
 function toBase64(file:File):Promise<string>{
-  return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(",")[1]||"");reader.onerror=()=>reject(reader.error);reader.readAsDataURL(file);});
+  return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>typeof reader.result==="string"?resolve(reader.result.split(",")[1]||""):reject(Error("Invalid file data"));reader.onerror=()=>reject(reader.error??Error("Could not read file"));reader.readAsDataURL(file);});
 }
 export interface Delivery { shareable:boolean; share:()=>Promise<void>; download:()=>void; dispose:()=>Promise<void> }
 /** Prepare native cache files before the user's final tap. Do not put them in

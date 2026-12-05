@@ -1,3 +1,4 @@
+import {hasControlCharacters} from "./data-validation.ts";
 import type JSZip from "jszip";
 export const W="http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 export const X="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -19,13 +20,13 @@ export function parseOfficeXml(value:string){
   return doc;
 }
 export function partTarget(base:string,target:string){
-  if(!target||/^(?:[\w+.-]+:|\/\/)/.test(target)||/[\\\x00-\x1f?#]/.test(target))return;
+  if(!target||/^(?:[\w+.-]+:|\/\/)/.test(target)||(hasControlCharacters(target)||/[\\?#]/.test(target)))return;
   const out=target.startsWith("/")?[]:base.split("/").slice(0,-1);
   try{
     for(const p of decodeURIComponent(target).split("/")){
       if(!p||p===".")continue;
       if(p===".."){if(!out.length)return;out.pop();}
-      else if(/[\\:\x00-\x1f]/.test(p))return;else out.push(p);
+      else if((hasControlCharacters(p)||/[\\:]/.test(p)))return;else out.push(p);
     }
     return out.join("/");
   }catch{return undefined;}

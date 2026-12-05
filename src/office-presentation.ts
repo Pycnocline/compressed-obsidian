@@ -1,5 +1,5 @@
 import {tr} from "./settings";
-import {OfficePackage,A,attr,child,children,descendants,nsAttr,number,rid,setTextRuns} from "./office-package";
+import {OfficePackage,A,attr,child,children,descendants,number,rid,setTextRuns} from "./office-package";
 
 type Box={x:number;y:number;w:number;h:number;angle:number;flipH:boolean;flipV:boolean};
 type Slide={path:string;doc:Document;layout?:Document;master?:Document;theme?:Document;layoutPath?:string;masterPath?:string};
@@ -44,7 +44,7 @@ function fillColor(el:Element|undefined,map:Record<string,string>){
   if(!color)return;
   let value=hex(attr(color,"val"))??hex(attr(color,"lastClr"))??(color.localName==="schemeClr"?map[attr(color,"val")??""]:undefined);
   if(!value)return;
-  let rgb=[1,3,5].map(i=>parseInt(value!.slice(i,i+2),16));
+  let rgb=[1,3,5].map(i=>parseInt(value.slice(i,i+2),16));
   for(const item of Array.from(color.children)){
     const factor=Math.max(0,Math.min(1,number(attr(item,"val"))/100000));
     if(item.localName==="tint")rgb=rgb.map(v=>v+(255-v)*factor);
@@ -59,9 +59,9 @@ function styleRun(target:HTMLElement,props:Element|undefined,map:Record<string,s
   // A 1pt font occupies 12700 EMUs. Container-relative units scale the
   // slide on narrow touch screens without changing its source coordinates.
   target.style.fontSize=(pt*12700/width*100)+"cqw";
-  if(attr(props,"b")==="1")target.style.fontWeight="bold";
-  if(attr(props,"i")==="1")target.style.fontStyle="italic";
-  if(attr(props,"u")&&attr(props,"u")!=="none")target.style.textDecoration="underline";
+  if(attr(props,"b")==="1")target.classList.add("cw-office-bold");
+  if(attr(props,"i")==="1")target.classList.add("cw-office-italic");
+  if(attr(props,"u")&&attr(props,"u")!=="none")target.classList.add("cw-office-underlined");
   const color=solid(props,map);if(color)target.style.color=color;
 }
 function renderText(host:HTMLElement,body:Element,slide:Slide,source:OfficePackage,editing:boolean,map:Record<string,string>,width:number,onDirty:()=>void,placeholderSource?:Element){

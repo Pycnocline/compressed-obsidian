@@ -51,12 +51,12 @@ export class TabShortcutMenu {
     const original = proto.onTabMenu;
     if (typeof original !== "function") return;
     let active = true;
-    const self = this;
+    const add=(menu:Menu,leaf:WorkspaceLeaf)=>this.add(menu,leaf);
     const patched = function (this: View, menu: Menu): void {
       original.call(this, menu);
       if (!active) return;
       try {
-        self.add(menu, this.leaf);
+        add(menu, this.leaf);
       } catch (error) {
         console.error("[obsidian-link] 无法扩展标签页菜单", error);
       }

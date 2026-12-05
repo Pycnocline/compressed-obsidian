@@ -1,3 +1,4 @@
+import {domInstance} from "./dom-types";
 import { useEffect, useRef, type RefObject, type PointerEvent } from "react";
 import { EditorIcon } from "./editor-icons";
 import { tr } from "./settings";
@@ -58,7 +59,7 @@ export function useReorderDrag(root:RefObject<HTMLDivElement|null>,drop:Drop){
     const win=root.current?.ownerDocument.defaultView;if(!win)return;
     // The host's drawer swipe recognizer must not see a touch that starts on
     // a reorder handle. All other touches (including list scrolling) are native.
-    const touchStart=(e:TouchEvent)=>{if(e.target instanceof Element&&root.current?.contains(e.target)&&e.target.closest(".cw-reorder-handle"))e.stopImmediatePropagation();};
+    const touchStart=(e:TouchEvent)=>{if(domInstance(e.target,Element)&&root.current?.contains(e.target)&&e.target.closest(".cw-reorder-handle"))e.stopImmediatePropagation();};
     const touchMove=(e:TouchEvent)=>{if(active.current){if(e.cancelable)e.preventDefault();e.stopImmediatePropagation();}};
     const pointerCancel=(e:globalThis.PointerEvent)=>{if(active.current?.pointer===e.pointerId)cleanup();};
     const keydown=(e:KeyboardEvent)=>{if(active.current&&e.key==="Escape"){e.preventDefault();e.stopImmediatePropagation();cleanup();}};

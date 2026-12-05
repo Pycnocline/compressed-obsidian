@@ -196,7 +196,7 @@ export class ShortcutEditorModal extends InlinePanel {
         }).open();
       }));
 
-    this.contentEl.createEl("div", {
+    this.contentEl.createDiv({
       cls: "obsidian-link-target",
       text: this.targetLabel + " — " + targetDescription(this.target)
     });

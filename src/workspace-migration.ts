@@ -1,4 +1,5 @@
-import { getLinkpath, parseYaml, stringifyYaml, MarkdownView, TFile, type App } from "obsidian";
+import {parseRecord,isList,isRecord,isString} from "./data-validation.ts";
+import { getLinkpath, parseYaml, stringifyYaml, MarkdownView, type App } from "obsidian";
 import { ASSET_ROOT, NOTE_ROOT, WORKSPACE_ROOT, INDEX_PATH, isMetadata, contentHash, newId, safeExtension, validPath, readIndex, type Resource } from "./workspace-model";
 import { WorkspaceStore, ROOT_SCOPE } from "./workspace-store";
 import { parseNote, visitNote, applySourceEdits, type SourceEdit } from "./note-ast";
@@ -19,7 +20,6 @@ export interface MigrationPlan {id:string;original:Resource[];folders:string[];m
 const hashText=(text:string)=>contentHash(encode.encode(text).buffer);
 const filePath=(path:string)=>path.includes("/")?path.slice(0,path.lastIndexOf("/")):"";
 const decoded=(s:string)=>{try{return decodeURIComponent(s);}catch{return s;}};
-const extension=(path:string)=>path.slice(path.lastIndexOf(".")+1);
 const basename=(path:string)=>path.slice(path.lastIndexOf("/")+1);
 const external=/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 function relativeLink(from:string,to:string){
@@ -32,13 +32,13 @@ type Resolver=(target:string)=>LinkTarget|undefined;
 type CanvasNode={type:string;file?:string;text?:string;background?:string;[key:string]:unknown};
 type CanvasDocument={nodes:CanvasNode[];edges?:unknown[];[key:string]:unknown};
 function readMigrationCanvas(source:string):CanvasDocument{
-  const value=JSON.parse(source);
-  if(!value||typeof value!=="object"||Array.isArray(value)||!Array.isArray(value.nodes)||value.edges!==undefined&&!Array.isArray(value.edges))throw Error("Invalid canvas structure");
+  const value=parseRecord(source);
+  if(!isList(value.nodes)||value.edges!==undefined&&!isList(value.edges))throw Error("Invalid canvas structure");
   for(const node of value.nodes){
-    if(!node||typeof node!=="object"||!["text","file","link","group"].includes(node.type))throw Error("Unsupported canvas node");
-    if(node.type==="file"&&typeof node.file!=="string"||node.type==="text"&&typeof node.text!=="string"||node.background!==undefined&&typeof node.background!=="string")throw Error("Invalid canvas node");
+    if(!isRecord(node)||!isString(node.type)||!["text","file","link","group"].includes(node.type))throw Error("Unsupported canvas node");
+    if(node.file!==undefined&&!isString(node.file)||node.text!==undefined&&!isString(node.text)||node.type==="file"&&typeof node.file!=="string"||node.type==="text"&&typeof node.text!=="string"||node.background!==undefined&&typeof node.background!=="string")throw Error("Invalid canvas node");
   }
-  return value;
+  return {...value,nodes:value.nodes as CanvasNode[],edges:value.edges};
 }
 function rewriteMigrationCanvas(source:string,oldPath:string,newPath:string,resolve:Resolver,relocations:Map<string,string>,unresolved:Set<string>){
   const canvas=readMigrationCanvas(source);let changed=false;
@@ -74,8 +74,8 @@ export function rewriteMigrationMarkdown(source:string,oldPath:string,newPath:st
     const split=interior.indexOf("|"),target=split<0?interior:interior.slice(0,split),alias=split<0?"":interior.slice(split);
     const dest=resolvePath(target);if(!dest)return raw;
     const mapped=dest.found.extension==="md"?dest.mapped.replace(/\.md$/i,""):dest.mapped;
-    if(/[|\[\]#^\r\n]/.test(mapped))throw Error("Cannot safely migrate link to "+dest.mapped);
-    const label=!embedded&&!alias&&dest.mapped!==dest.found.path?"|"+dest.found.title.replace(/[|\[\]\r\n]/g,"_"):"";
+    if(/[|[\]#^\r\n]/.test(mapped))throw Error("Cannot safely migrate link to "+dest.mapped);
+    const label=!embedded&&!alias&&dest.mapped!==dest.found.path?"|"+dest.found.title.replace(/[|[\]\r\n]/g,"_"):"";
     return prefix+mapped+dest.fragment+alias+label+"]]";
   };
   const markdownUrl=(raw:string)=>{
@@ -104,7 +104,7 @@ export function rewriteMigrationMarkdown(source:string,oldPath:string,newPath:st
     }
     if(node.type==="yaml"){
       foundYaml=true;
-      const fm=parseYaml(node.value);
+      const fm:unknown=parseYaml(node.value);
       if(fm!==null&&fm!==undefined&&(typeof fm!=="object"||Array.isArray(fm)))throw Error("Invalid properties in "+oldPath);
       let changed=false;
       const transform=(v:unknown):unknown=>{
@@ -115,9 +115,9 @@ export function rewriteMigrationMarkdown(source:string,oldPath:string,newPath:st
       };
       const properties=(transform(fm||{})||{}) as Record<string,unknown>;
       if(note){
-        const aliases=Array.isArray(properties.aliases)?properties.aliases:typeof properties.aliases==="string"?[properties.aliases]:[];
+        const aliases=isList(properties.aliases)?properties.aliases:typeof properties.aliases==="string"?[properties.aliases]:[];
         const tags=tagValues(properties.tags,properties.tag).map(tag=>tag.slice(1));
-        const rawTags=Array.isArray(properties.tags)?properties.tags:properties.tags==null?[]:[properties.tags];
+        const rawTags=isList(properties.tags)?properties.tags:properties.tags==null?[]:[properties.tags];
         if(tags.length)properties.tags=[...new Set([...rawTags.filter(v=>typeof v!=="string"||!tagValues(v).length),...tags])];
         properties["compressed-id"]=note.id;properties.title=note.title;
         properties.aliases=[...new Set([...aliases,note.title,basename(oldPath).replace(/\.md$/i,"")])];changed=true;
@@ -184,7 +184,7 @@ export async function prepareMigration(store:WorkspaceStore,physical:boolean,pro
     // An unreadable Canvas cannot be inspected at all: preserve all paths.
     if(source===undefined){for(const r of original)protectedPaths.add(r.path);return;}
     let decodedSource=source;
-    try{decodedSource=JSON.stringify(JSON.parse(source));}catch{}
+    try{decodedSource=JSON.stringify(JSON.parse(source));}catch{/* An unreadable optional recovery entry is skipped. */}
     const haystack=(source+"\n"+decodedSource+"\n"+decoded(source)).toLocaleLowerCase();
     for(const r of original){
       const path=r.path.toLocaleLowerCase(),name=basename(path),stem=name.replace(/\.md$/i,"");
@@ -323,9 +323,9 @@ export async function executeMigration(store:WorkspaceStore,plan:MigrationPlan,p
     verifyHash(move.beforeHash,await contentHash(await app.vault.readBinary(canonical)),canonical.path);
     const id=store.resourceFor(canonical).id;ids.set(move.id,id);
     await store.mergeMigratedResource(move.id,id);
-    // The original is retained in the verified recovery backup and in the
-    // vault's trash, never permanently deleted by migration.
-    await app.vault.trash(duplicate,false);
+    // The original is retained in the verified recovery backup; honor the
+    // host deletion preference only after that backup has been verified.
+    await app.fileManager.trashFile(duplicate);
   }
   const root=await makeOrganizations(store,plan,ids);
   await store.flush();
@@ -336,13 +336,13 @@ export async function executeMigration(store:WorkspaceStore,plan:MigrationPlan,p
 export async function recoveryJournals(store:WorkspaceStore):Promise<Journal[]>{
   const adapter=store.app.vault.adapter;if(!await adapter.exists(RECOVERY))return [];
   const dirs=(await adapter.list(RECOVERY)).folders;const result:Journal[]=[];
-  for(const dir of dirs){try{const raw=JSON.parse(await adapter.read(dir+"/journal.json")) as Journal;if(raw.version===1&&raw.stage!=="restored"&&/^[0-9a-f-]{36}$/.test(raw.id)&&Array.isArray(raw.entries)&&raw.entries.every(e=>validPath(e.oldPath)&&validPath(e.newPath)&&validPath(e.backup)&&e.backup.startsWith(RECOVERY+"/"+raw.id+"/files/")&&/^\d+\.bin$/.test(e.backup.slice((RECOVERY+"/"+raw.id+"/files/").length))&&!e.oldPath.startsWith(".")&&!e.newPath.startsWith(".")&&!isMetadata(e.oldPath)&&!isMetadata(e.newPath)&&/^[0-9a-f]{64}$/.test(e.beforeHash)&&/^[0-9a-f]{64}$/.test(e.afterHash)))result.push(raw);}catch{}}
+  for(const dir of dirs){try{const raw=JSON.parse(await adapter.read(dir+"/journal.json")) as Journal;if(raw.version===1&&raw.stage!=="restored"&&/^[0-9a-f-]{36}$/.test(raw.id)&&Array.isArray(raw.entries)&&raw.entries.every(e=>validPath(e.oldPath)&&validPath(e.newPath)&&validPath(e.backup)&&e.backup.startsWith(RECOVERY+"/"+raw.id+"/files/")&&/^\d+\.bin$/.test(e.backup.slice((RECOVERY+"/"+raw.id+"/files/").length))&&!e.oldPath.startsWith(".")&&!e.newPath.startsWith(".")&&!isMetadata(e.oldPath)&&!isMetadata(e.newPath)&&/^[0-9a-f]{64}$/.test(e.beforeHash)&&/^[0-9a-f]{64}$/.test(e.afterHash)))result.push(raw);}catch{/* An unreadable optional recovery entry is skipped. */}}
   return result.reverse();
 }
 export async function rollbackMigration(store:WorkspaceStore,journal:Journal,progress:(message:string)=>void=()=>{}){
   await saveEditors(store.app);
   const app=store.app;
-  const structural=(raw:string)=>JSON.stringify(JSON.parse(raw),(key,value)=>["scroll","recentIds","selected","session","sessionStates","updated","navClosed","navSections"].includes(key)?undefined:value);
+  const structural=(raw:string)=>JSON.stringify(JSON.parse(raw),(key:string,value:unknown)=>["scroll","recentIds","selected","session","sessionStates","updated","navClosed","navSections"].includes(key)?undefined:value);
   if(journal.stage==="complete"&&journal.indexAfter&&structural(await indexRaw(store))!==structural(journal.indexAfter))throw Error(tr("Workspace metadata changed after migration. Automatic rollback would overwrite newer changes. Use the recovery copy instead.","迁移后工作台元数据已变化，自动回滚可能覆盖新修改，请使用恢复备份。"));
   // Check all paths before restoring a single byte.
   for(const e of journal.entries){
@@ -408,7 +408,7 @@ export class MigrationPanel extends InlinePanel {
     new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Scan and preview","扫描并预览")).setCta().onClick(()=>void this.scan(physical)));
     void recoveryJournals(this.store).then(items=>{if(!items.length||!this.modalEl.isConnected)return;const section=this.contentEl.createDiv({cls:"cw-recovery"});section.createEl("h4",{text:tr("Recovery backups","迁移恢复备份")});for(const item of items){
       const row=new Setting(section).setName(item.id.slice(0,8)+" · "+item.stage);
-      row.addButton(b=>b.setButtonText(tr("Restore","回滚")).onClick(()=>{this.contentEl.empty();this.contentEl.createEl("p",{text:tr("Restore original paths and content from this recovery copy. Newer edits cause rollback to stop.","从恢复备份恢复原路径与内容，检测到新修改时停止。")});new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Confirm rollback","确认回滚")).setWarning().onClick(()=>void this.restore(item)));}));
+      row.addButton(b=>b.setButtonText(tr("Restore","回滚")).onClick(()=>{this.contentEl.empty();this.contentEl.createEl("p",{text:tr("Restore original paths and content from this recovery copy. Newer edits cause rollback to stop.","从恢复备份恢复原路径与内容，检测到新修改时停止。")});new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Confirm rollback","确认回滚")).setClass("mod-warning").onClick(()=>void this.restore(item)));}));
       if(item.stage==="complete"&&item.indexAfter)row.addButton(b=>b.setButtonText(tr("Recover tags","恢复标签")).onClick(()=>void this.scanTags(item)));
     }});
   }

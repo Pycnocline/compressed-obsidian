@@ -1,3 +1,4 @@
+import {parseRecord,isList,isString} from "./data-validation.ts";
 import {sha256,textBytes,decodeText,MAX_GC_BYTES,MAX_GC_OBJECTS} from "./sync-model.ts";
 import type {Transport} from "./sync-remote.ts";
 export type RemoteObjectInventory=Array<{name:string;modified:number;size:number}>;
@@ -6,10 +7,10 @@ const gcResponse=(status:number,data?:unknown)=>({status,headers:{},arrayBuffer:
 const header=(r:{headers:Record<string,string>},name:string)=>Object.entries(r.headers).find(([k])=>k.toLowerCase()===name)?.[1];
 function readLock(body:ArrayBuffer,label:string):{gcLock:1;plan:string;id:string}|undefined{
   if(body.byteLength>MAX_GC_BYTES)throw Error(label+" metadata exceeds limit");
-  const value=JSON.parse(decodeText(body));
+  const value=parseRecord(decodeText(body));
   if(value?.gcLock!==1)return;
   if(typeof value.plan!=="string"||!/^h-[a-f0-9]{64}$/.test(value.plan)||typeof value.id!=="string")throw Error("Invalid "+label+" maintenance lock");
-  return value;
+  return {gcLock:1,plan:value.plan,id:value.id};
 }
 
 // The head is the write fence. Persist the plan, verify references, CAS the
@@ -20,10 +21,10 @@ export function conditionalMaintenance(transport:Transport,base:string,list:()=>
   const put=async(name:string,data:ArrayBuffer)=>{const r=await raw(name,"PUT",{"If-None-Match":"*"},data);if(![200,201,204,412].includes(r.status))throw Error(label+" maintenance object write failed: "+r.status);};
   const validatePlan=(body:ArrayBuffer)=>{
     if(body.byteLength>MAX_GC_BYTES)throw Error(label+" cleanup plan exceeds limit");
-    const plan=JSON.parse(decodeText(body));
-    if(plan.version!==1||typeof plan.head!=="string"||!Array.isArray(plan.keep)||plan.keep.length>MAX_GC_OBJECTS||plan.keep.some((n:unknown)=>typeof n!=="string"||!objectName.test(n)))throw Error("Invalid "+label+" cleanup plan");
+    const plan=parseRecord(decodeText(body));
+    if(plan.version!==1||typeof plan.head!=="string"||!isList(plan.keep)||plan.keep.length>MAX_GC_OBJECTS||!plan.keep.every((n):n is string=>isString(n)&&objectName.test(n)))throw Error("Invalid "+label+" cleanup plan");
     const head=Uint8Array.from(atob(plan.head),c=>c.charCodeAt(0)).buffer;
-    const envelope=JSON.parse(decodeText(head));if(head.byteLength>64*1024*1024||envelope.version!==1||typeof envelope.data!=="string"||!/^[a-f0-9]{32}$/.test(envelope.salt))throw Error("Invalid compacted head");
+    const envelope=parseRecord(decodeText(head));if(head.byteLength>64*1024*1024||envelope.version!==1||typeof envelope.data!=="string"||typeof envelope.salt!=="string"||!/^[a-f0-9]{32}$/.test(envelope.salt))throw Error("Invalid compacted head");
     return {head,keep:new Set<string>(plan.keep)};
   };
   return async req=>{
@@ -59,7 +60,7 @@ export function conditionalMaintenance(transport:Transport,base:string,list:()=>
     }
     if(!lockTag||!/^"[^"]+"$/.test(lockTag))throw Error(label+" maintenance lock lacks strong ETag; recover explicitly");
     let deleted=0,bytes=0,commit=false;
-    try{
+    const collect=async()=>{
       const items=await list(),names=new Set(items.map(i=>i.name));
       if([...keep].some(n=>!names.has(n)))return gcResponse(409);
       commit=true;
@@ -70,9 +71,15 @@ export function conditionalMaintenance(transport:Transport,base:string,list:()=>
         deleted++;bytes+=item.size;
       }
       return gcResponse(200,{version:1,deleted,bytes});
-    }finally{
+    };
+    let result:Awaited<ReturnType<typeof collect>>|undefined;
+    let failure:unknown,failed=false;
+    try{result=await collect();}catch(error){failure=error;failed=true;}
+
       const r=await raw("head.json","PUT",{"If-Match":lockTag},commit?head:current.arrayBuffer);
       if(![200,201,204].includes(r.status))throw Error(label+" maintenance lock interrupted; recover explicitly");
-    }
+    if(failed)throw failure instanceof Error?failure:Error("Repository collection failed");
+    return result!;
+
   };
 }

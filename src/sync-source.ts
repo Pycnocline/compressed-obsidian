@@ -1,13 +1,14 @@
+import {scheduleTimeout} from "./runtime-timers.ts";
 import {TFile,TFolder,MarkdownView,type App} from "obsidian";
 import {allowedConfig,decodeText,INDEX_KEY,defaultLimits,limitBytes,MAX_ENTRIES,portablePath,sha256,validKey} from "./sync-model";
 import {type Source,type Scope,type FileStamp,type Mutation} from "./sync-engine";
 import type {Entry} from "./sync-model";
-import {readIndex} from "./workspace-model";
+import {readIndex,SYNC_RECOVERY_ROOT} from "./workspace-model";
 import {mergeWorkspaceIndex} from "./sync-index";
 import {PluginProfiles} from "./sync-plugins";
 import {pluginKey} from "./sync-plugin-model";
 import type {WorkspaceStore} from "./workspace-store";
-const yieldNow=()=>new Promise<void>(r=>setTimeout(r,0));
+const yieldNow=()=>new Promise<void>(r=>scheduleTimeout(r,0));
 // Native auxiliary panels track the active file in their view state but
 // never own an editable Markdown buffer. They must not fence file updates.
 const passiveViews=new Set(["backlink","outgoing-link","outline"]);
@@ -19,6 +20,16 @@ export class ObsidianSyncSource implements Source{
     this.profiles=new PluginProfiles(app,approval,check);
   }
   private get adapter(){return this.app.vault.adapter;}
+  private async preserveRemoved(file:TFile|TFolder){
+    // This is a recoverable move, not interactive deletion. The hidden
+    // destination is excluded from sync and retains the original content.
+    const original=file.path,root=SYNC_RECOVERY_ROOT+"/"+crypto.randomUUID();
+    const target=root+"/"+original;
+    await this.ensureFolder(target.slice(0,target.lastIndexOf("/")),true);
+    this.check();
+    if(file.path!==original||this.app.vault.getAbstractFileByPath(original)!==file)throw Error("File moved during recovery");
+    await this.app.vault.rename(file,target);
+  }
   physical(key:string){
     if(!validKey(key,true))throw Error("Invalid vault path: "+key);
     const physical=key.startsWith("vault/")?key.slice(6):this.app.vault.configDir+"/"+key.slice(7);
@@ -237,9 +248,9 @@ export class ObsidianSyncSource implements Source{
     if(!expected&&target&&change.replaceEmptyFolder&&before?.type==="folder"&&!config){
       const folder=vault.getAbstractFileByPath(path),children=await this.adapter.list(path);
       if(!(folder instanceof TFolder)||folder.children.length||children.files.length||children.folders.length)return false;
-      // Native local trash maintains the host file tree and retains the folder
-      // even if a concurrent hidden file appears after the emptiness check.
-      this.check();await vault.trash(folder,false);before=await this.adapter.stat(path);
+      // Atomic rename retains the folder even if a concurrent hidden file
+      // appears after the emptiness check. Never permanently delete on sync.
+      this.check();await this.preserveRemoved(folder);before=await this.adapter.stat(path);
       if(before)return false;
     }
     let old:ArrayBuffer|undefined;
@@ -258,7 +269,9 @@ export class ObsidianSyncSource implements Source{
     if(!target){
       if(!expected)return true;
       if(config){await this.adapter.trashLocal(path);}
-      else {const file=vault.getFileByPath(path);if(!file)return false;await vault.trash(file,false);}
+      else {const file=vault.getFileByPath(path);if(!file)return false;
+        await this.preserveRemoved(file);}
+
       return true;
     }
     if(!data)throw Error("Missing data");
@@ -280,7 +293,7 @@ export class ObsidianSyncSource implements Source{
         let previous:string|undefined,next:string|undefined;
         try{previous=decodeText(old);next=decodeText(data);}catch{/* preserve binary encoding */}
         if(previous!==undefined&&next!==undefined){
-          await vault.process(file,raw=>{if(raw!==previous)throw Error("File changed during sync");return next!;});
+          await vault.process(file,raw=>{if(raw!==previous)throw Error("File changed during sync");return next;});
         }else await vault.modifyBinary(file,data);
       }else await vault.modifyBinary(file,data);
     }

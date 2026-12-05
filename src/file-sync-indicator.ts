@@ -18,7 +18,7 @@ export class FileSyncIndicator extends Component{
   }
   private readonly schedule=()=>{
     if(this.queued||this.disposed)return;this.queued=true;
-    requestAnimationFrame(()=>{this.queued=false;if(!this.disposed)this.refresh();});
+    window.requestAnimationFrame(()=>{this.queued=false;if(!this.disposed)this.refresh();});
   };
   private remove(){this.button?.remove();this.button=undefined;this.drawer=undefined;this.previous="";}
   private refresh(){

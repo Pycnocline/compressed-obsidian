@@ -557,7 +557,9 @@ body .cw-virtual-path-active > .view-header-title-parent{display:none!important;
  * index is loading. The guard is removed immediately after title binding. */
 body.cw-title-initializing .workspace-tab-header-inner-title,
 body.cw-title-initializing .inline-title,
-body.cw-title-initializing .view-header-title{visibility:hidden!important}
+body.cw-title-initializing .view-header-title,
+body.cw-title-initializing .workspace-drawer-header-name-text,
+body.cw-title-initializing .markdown-source-view .metadata-container{visibility:hidden!important}
 
 /* Compact rows stay the same height; the tree owns the disclosure column. */
 body .cw-workspace .cw-attachment-marker{display:flex;align-items:center;flex:none;color:var(--text-muted);--icon-size:14px;}
@@ -614,3 +616,29 @@ body:not(.cw-workspace-disabled) .workspace-leaf-content[data-type="search"]>.vi
 .cw-search-modes>button[aria-pressed=true]{color:var(--text-on-accent);background:var(--interactive-accent);}
 
 body .tooltip.cw-attachment-tooltip{white-space:pre-line;overflow-wrap:anywhere;text-align:start;max-width:min(360px,calc(100vw - 24px));}
+
+/* The native mobile drawer fades into its bottom tab switcher. Leave actual
+   scrollable room after the final row, without changing virtual row offsets.
+   The host already reserves the switcher's height; do not count it twice. */
+body.is-mobile .workspace-drawer .cw-workspace {
+  --cw-scroll-end: max(32px, calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + 12px));
+}
+body.is-mobile .workspace-drawer .cw-workspace :is(.cw-nav-scroll, .cw-virtual-scroll, .cw-physical-scroll, .cw-canvas-scroll, .cw-archive) {
+  padding-block-end: var(--cw-scroll-end);
+  scroll-padding-block-end: var(--cw-scroll-end);
+}
+body.is-mobile .workspace-drawer .cw-workspace .cw-calendar-bottom {
+  margin-block-end: var(--cw-scroll-end);
+}
+
+/* Host UI styles shared across image previews, gestures and PDF pages. */
+.cw-image-auto{height:auto!important}
+.cw-image-stretched{object-fit:fill}
+.cw-image-zoomable{cursor:zoom-in}
+.cw-position-relative{position:relative}
+.cw-pdf-canvas{width:100%;height:100%}
+.cw-tooltip-pending{visibility:hidden}
+body.cw-title-initializing :is(.inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text),
+body.cw-title-initializing .markdown-source-view .metadata-container{visibility:hidden!important}
+
+.cw-office-bold{font-weight:bold}.cw-office-medium{font-weight:600}.cw-office-italic{font-style:italic}.cw-office-underlined{text-decoration:underline}.cw-office-small{font-size:.75em}.cw-office-default-ink{color:#202124}

@@ -1,3 +1,4 @@
+import {parseRecord,optionalRecord,isList} from "./data-validation.ts";
 import * as Y from "yjs";
 import type {Binding,ExcludedProperties} from "@lexical/yjs";
 import {$getNodeByKey,$isDecoratorNode,COLLABORATION_TAG,HISTORIC_TAG,SKIP_COLLAB_TAG,SKIP_DOM_SELECTION_TAG,type EditorState,type LexicalEditor,type LexicalNode} from "lexical";
@@ -72,7 +73,7 @@ export class DecoratorBinding{
     list.set(key,value);this.byId.set(id,list);
   }
   private onUpdates=(event:Y.YMapEvent<Uint8Array>)=>{
-    for(const key of event.keysChanged)this.index(key,this.updates.get(key));
+    for(const key of event.keysChanged){if(typeof key==="string")this.index(key,this.updates.get(key));}
   };
   private ensure(key:string,type:string,element:Y.XmlElement,local?:LexicalNode){
     const original=idOf(element),stored=element.getAttribute(ID),id=typeof stored==="string"&&/^\d+:\d+$/.test(stored)?stored:original;
@@ -82,8 +83,7 @@ export class DecoratorBinding{
       const raw=element.getAttribute(BASE),names=fields[type]!;
       let base:Dict={};
       if(typeof raw==="string"){
-        const value=JSON.parse(raw);
-        if(!value||typeof value!=="object"||Array.isArray(value))throw Error("Invalid collaborative decorator base");
+        const value=parseRecord(raw);
         for(const name of names){const v=normalizeField(value[name]);if(v!==undefined)base[name]=v;}
       }else{
         // Legacy rooms stored decorator properties atomically. Freeze that
@@ -140,7 +140,7 @@ export class DecoratorBinding{
   }
   cellBase(key:string,rowIndex:number,colIndex:number,visible:unknown,clientId?:number):NestedSnapshot|undefined{
     const state=this.stateByKey(key);if(!state||state.type!=="table")return;
-    const projected=state.model.value().__mdastNode as any,cell=projected?.children?.[rowIndex]?.children?.[colIndex];
+    const projected=optionalRecord(state.model.value().__mdastNode),rows=isList(projected.children)?projected.children:[],rowData=optionalRecord(rows[rowIndex]),cells=isList(rowData.children)?rowData.children:[],cell=optionalRecord(cells[colIndex]);
     if(!cell||typeof cell.__cacheKey!=="string"||!sameInline(cell.children,visible))return;
     const [row,col]=cell.__cacheKey.split(":");if(!row||!col)return;
     return {id:state.id,kind:"cell",row,col,snapshot:state.model.snapshot(),visible:normalizeField(visible),clientId:clientId??newClientId()};
@@ -187,6 +187,7 @@ export class DecoratorBinding{
   }
 }
 function newClientId(){return crypto.getRandomValues(new Uint32Array(1))[0]||1;}
-function tableKeys(value:any){
-  return Array.isArray(value?.children)?JSON.stringify(value.children.map((row:any)=>Array.isArray(row.children)?row.children.map((cell:any)=>cell.__cacheKey??null):[])):"";
+function tableKeys(value:unknown){
+  const children=optionalRecord(value).children;
+  return isList(children)?JSON.stringify(children.map(row=>{const cells=optionalRecord(row).children;return isList(cells)?cells.map(cell=>optionalRecord(cell).__cacheKey??null):[];})):"";
 }

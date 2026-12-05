@@ -22,7 +22,7 @@ function WikiLinkView({ raw, editor, nodeKey }: { raw: string; editor: LexicalEd
   const embed = raw.startsWith("!");
   const content = raw.slice(embed ? 3 : 2, -2);
   const [link, ...label] = content.split("|");
-  const target = (link ?? "").replace(/\\([\[\]\\])/g, "$1");
+  const target = (link ?? "").replace(/\\([[\]\\])/g, "$1");
   const store=context?workspaceStore(context.app):undefined;
   const resolved=context?.app.metadataCache.getFirstLinkpathDest(getLinkpath(target),context.path);
   const display = label.join("|") || (store?.enabled&&resolved?store.titleFor(resolved):target);
@@ -91,7 +91,7 @@ class WikiLinkNode extends DecoratorNode<ReactElement> {
   }
 
   createDOM(): HTMLElement {
-    return document.createElement("span");
+    return createSpan();
   }
 
   updateDOM(): boolean {
@@ -135,7 +135,7 @@ class MarkdownEmbedNode extends DecoratorNode<ReactElement> {
   static clone(n:MarkdownEmbedNode):MarkdownEmbedNode{return new MarkdownEmbedNode(n.image,n.__key);}
   static importJSON(n:SerializedMarkdownEmbed):MarkdownEmbedNode{return $applyNodeReplacement(new MarkdownEmbedNode(n.image));}
   exportJSON():SerializedMarkdownEmbed{return {...super.exportJSON(),image:this.image};}
-  createDOM():HTMLElement{return document.createElement("span");}
+  createDOM():HTMLElement{return createSpan();}
   updateDOM():boolean{return false;}
   isInline():boolean{return true;}
   getImage():Image{return this.getLatest().image;}

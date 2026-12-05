@@ -89,15 +89,13 @@ export class InlinePanel {
     if(!isMobileDrawer(right)){
       // Use the host's own focus trap, escape and backdrop handling on
       // desktop. Keep the same action page content and editor selection.
-      const panel=this;
+      const openPanel=(modal:Modal)=>{modal.modalEl.addClass("cw-desktop-action-modal");this.modalEl.classList.add("cw-desktop-panel");this.headerEl.hidden=true;modal.setTitle(this.titleEl.textContent||tr("Resource actions","资源操作"));this.mount(modal.contentEl);};
+      const closePanel=()=>{this.desktopModal=undefined;this.close();};
       const modal=new class extends Modal {
         onOpen(){
-          this.modalEl.addClass("cw-desktop-action-modal");
-          panel.modalEl.classList.add("cw-desktop-panel");panel.headerEl.hidden=true;
-          this.setTitle(panel.titleEl.textContent||tr("Resource actions","资源操作"));
-          panel.mount(this.contentEl);
+          openPanel(this);
         }
-        onClose(){panel.desktopModal=undefined;panel.close();this.contentEl.empty();}
+        onClose(){closePanel();this.contentEl.empty();}
       }(this.app);
       this.desktopModal=modal;modal.shouldRestoreSelection=false;modal.open();return;
     }

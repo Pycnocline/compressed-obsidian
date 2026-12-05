@@ -1,4 +1,4 @@
-import {$getRoot,$getSelection,$createRangeSelection,$setSelection,$isRangeSelection,$isTextNode,$isElementNode,$getNodeByKey,SKIP_SCROLL_INTO_VIEW_TAG,type LexicalEditor,type LexicalNode,type RangeSelection} from "lexical";
+import {$getRoot,$getSelection,$createRangeSelection,$setSelection,$isRangeSelection,$isTextNode,$isElementNode,$getNodeByKey,SKIP_SCROLL_INTO_VIEW_TAG,type LexicalEditor,type RangeSelection} from "lexical";
 import type {LexicalVisitor} from "@mdxeditor/editor";
 import {editorChanges} from "./sync-text";
 
@@ -14,12 +14,12 @@ function markedExport(exportMarkdown:Export,visitors:LexicalVisitor[],marks:Mark
   const byKey=new Map<string,Marker[]>();
   for(const m of marks){const list=byKey.get(m.key)??[];list.push(m);byKey.set(m.key,list);}
   return exportMarkdown(visitors.map(v=>({...v,visitLexicalNode:args=>{
-    const node=args.lexicalNode as LexicalNode,list=byKey.get(node.getKey());
+    const node=args.lexicalNode,list=byKey.get(node.getKey());
     if(!list||!$isTextNode(node)){v.visitLexicalNode?.(args);return;}
     let text=node.getTextContent();
     for(const m of [...list].sort((a,b)=>b.offset-a.offset))text=text.slice(0,m.offset)+m.token+text.slice(m.offset);
-    const proxy=new Proxy(node,{get(target,key,receiver){return key==="getTextContent"?()=>text:Reflect.get(target,key,receiver);}});
-    v.visitLexicalNode?.({...args,lexicalNode:proxy} as typeof args);
+    const proxy=new Proxy(node,{get(target,key,receiver):unknown{return key==="getTextContent"?()=>text:Reflect.get(target,key,receiver);}});
+    v.visitLexicalNode?.({...args,lexicalNode:proxy});
   }})));
 }
 function positions(exportMarkdown:Export,visitors:LexicalVisitor[],points:Position[]){

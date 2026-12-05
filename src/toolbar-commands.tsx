@@ -49,7 +49,7 @@ export function RegisteredToolbarCommands({app,view,run,readOnly}:{app:App;view:
   const [commands,setCommands]=useState(()=>items(app,view));
   useEffect(()=>{
     const win=view.containerEl.ownerDocument.defaultView;if(!win)return;
-    const refresh=()=>{if(app.workspace.activeLeaf!==view.leaf)return;const next=items(app,view);setCommands(old=>JSON.stringify(old)===JSON.stringify(next)?old:next);};
+    const refresh=()=>{if(app.workspace.getMostRecentLeaf()!==view.leaf)return;const next=items(app,view);setCommands(old=>JSON.stringify(old)===JSON.stringify(next)?old:next);};
     refresh();
     // Native config/command registry have no public subscription for all
     // registration and icon changes. Poll only the current editor.
@@ -57,7 +57,7 @@ export function RegisteredToolbarCommands({app,view,run,readOnly}:{app:App;view:
     const event=app.workspace.on("active-leaf-change",refresh);
     return()=>{win.clearInterval(timer);app.workspace.offref(event);};
   },[app,view]);
-  const activate=()=>{if(app.workspace.activeLeaf!==view.leaf)app.workspace.setActiveLeaf(view.leaf,{focus:false});};
+  const activate=()=>{if(app.workspace.getMostRecentLeaf()!==view.leaf)app.workspace.setActiveLeaf(view.leaf,{focus:false});};
   return <>
     {commands.map(c=><ToolbarActionButton key={c.id} type="button" data-toolbar-item data-cw-command-id={c.id} aria-label={c.name} disabled={readOnly} onMouseDown={e=>e.preventDefault()} onClick={()=>{activate();run(c.id);}} onContextMenu={e=>{
       e.preventDefault();const vault=config(app);if(!vault.setConfig)return;

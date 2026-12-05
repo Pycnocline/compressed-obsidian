@@ -1,3 +1,5 @@
+import {parseRecord,isList,isRecord,isString} from "./data-validation.ts";
+import {scheduleTimeout} from "./runtime-timers.ts";
 import {entriesByPath,INDEX_KEY,defaultLimits,limitBytes,zipInputLimit,type CapacityLimits,MAX_ENTRIES,planMoves,reconcile,sameEntry,sameVersion,groupStructuralConflicts,requiresVersion,sha256,validKey,allowedConfig,validateEntries,readSnapshot,textBytes,decodeText,isVaultNote,legacyIdentity,type Change,type ConflictChoice,type Entry,type Snapshot,type Stamp,type InitialSyncMode} from "./sync-model.ts";
 import {emptyCheckpoint,SnapshotRepository,type Checkpoint,type Baseline} from "./sync-storage.ts";
 import {readIndex,emptyIndex} from "./workspace-model.ts";
@@ -47,7 +49,7 @@ export const included=(key:string,scope:Scope)=>{
   return key.startsWith("vault/")?validKey(key):scope.config&&key.startsWith("config/")&&allowedConfig(key.slice(7),scope.plugins);
 };
 const applyOrder=(path:string)=>path===INDEX_KEY?3:pluginKey(path)?.kind==="settings"?1:pluginKey(path)?.kind==="metadata"?2:0;
-const pause=()=>new Promise<void>(r=>setTimeout(r,0));
+const pause=()=>new Promise<void>(r=>scheduleTimeout(r,0));
 const sameStamp=(a:Stamp|undefined,b:Stamp)=>!!a&&a.hash===b.hash&&a.size===b.size&&a.mtime===b.mtime&&a.id===b.id;
 const sameEntries=(a:readonly Entry[],b:readonly Entry[])=>a.length===b.length&&a.every((e,i)=>e.path===b[i]?.path&&sameEntry(e,b[i])&&e.id===b[i]?.id);
 export class SyncEngine {
@@ -168,7 +170,7 @@ export class SyncEngine {
     const fresh=!snapshot;
     snapshot??=await this.storage.snapshot(entries,reason);
     this.state={...this.state!,lastBackup:Date.now(),...(reason==="scheduled"?{scheduledId:snapshot.id}:{})};await this.save();
-    if(reason==="scheduled"&&fresh&&keep>0){this.check();await this.storage.prune(keep,this.state!,"scheduled");}
+    if(reason==="scheduled"&&fresh&&keep>0){this.check();await this.storage.prune(keep,this.state,"scheduled");}
     return snapshot;
   });}
   async list(){return this.run(()=>this.storage.summaries(),false);}
@@ -238,8 +240,9 @@ export class SyncEngine {
       if(move||!sameEntry(old,target))planned.push({target,old,source,move});
     }
     if(path===INDEX_KEY){
-      const historical=targets[0]!,index=JSON.parse(new TextDecoder().decode(await this.storage.get(historical)));
-      for(const record of index.resources??[]){
+      const historical=targets[0]!,index=parseRecord(new TextDecoder().decode(await this.storage.get(historical)));
+      for(const record of isList(index.resources)?index.resources:[]){
+          if(!isRecord(record)||!isString(record.id)||!isString(record.path))throw Error("Invalid historical resource record");
         const matches=byId.get(record.id);
         if(matches?.length===1&&matches[0]!.path!=="vault/"+record.path&&!record.deleted)
           throw Error("Historical index contains moved resources. Restore the full snapshot instead: "+record.path);
@@ -520,7 +523,7 @@ export class SyncEngine {
         const b=indexChange.base?await this.storage.get(indexChange.base):undefined;
         const decode=(value:ArrayBuffer)=>new TextDecoder("utf-8",{fatal:true}).decode(value);
         const merged=mergeWorkspaceIndex(b?decode(b):undefined,decode(l),decode(r));
-        if(merged.text!==undefined){indexChange.action="pull";mergeIndexBase=b??new TextEncoder().encode('{"version":1,"resources":[],"collections":[],"scopes":[]}').buffer as ArrayBuffer;}
+        if(merged.text!==undefined){indexChange.action="pull";mergeIndexBase=b??new TextEncoder().encode('{"version":1,"resources":[],"collections":[],"scopes":[]}').buffer;}
         else indexChange.reason=merged.conflict;
       }catch(error){if(error instanceof RemoteThrottle)throw error;indexChange.reason=String(error);}
     }
@@ -543,7 +546,7 @@ export class SyncEngine {
           const decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
           const merged=mergeNoteText(decoder.decode(ancestor),decoder.decode(local),decoder.decode(remoteData),collaborative(c.path));
           if(merged===undefined)continue;
-          const data=new TextEncoder().encode(merged).buffer as ArrayBuffer,entry={...c.local,hash:await sha256(data),size:data.byteLength};
+          const data=new TextEncoder().encode(merged).buffer,entry={...c.local,hash:await sha256(data),size:data.byteLength};
           await this.storage.put(c.remote.hash,remoteData);await this.storage.put(entry.hash,data);
           mergedNotes.set(c.path,{entry,data});c.action="pull";
         }catch(error){if(error instanceof RemoteThrottle)throw error;c.reason=String(error);}
@@ -880,7 +883,7 @@ export class SyncEngine {
         data=await this.storage.get(entry);
       }catch(e){versions.push({side,entry,unavailable:String(e)});continue;}
       let text:string|undefined;
-      try{text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(data);if(text.includes("\0"))text=undefined;}catch{}
+      try{text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(data);if(text.includes("\0"))text=undefined;}catch{/* A non-text backup remains a binary resource. */}
       versions.push({side,entry,text:text?.slice(0,24000),truncated:text!==undefined&&text.length>24000});
     }
     return versions;

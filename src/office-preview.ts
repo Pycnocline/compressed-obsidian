@@ -1,5 +1,6 @@
+import {desktopRequire} from "./desktop-modules";
 import {readDeviceSecret} from "./device-secrets";
-import {App,Platform,requestUrl} from "obsidian";
+import {App,requestUrl} from "obsidian";
 import {tr,type EditorSettings} from "./settings";
 
 import {OFFICE_PREVIEW_FORMATS,officeServerUrl,officeAuthKey} from "./office-config";
@@ -9,20 +10,14 @@ function checkedPdf(bytes:ArrayBuffer):ArrayBuffer{
   if(bytes.byteLength<8||bytes.byteLength>MAX_RESULT||new TextDecoder().decode(bytes.slice(0,5))!=="%PDF-")throw Error("The conversion engine did not return a supported PDF");
   return bytes;
 }
-function nodeRequire(){
-  // Electron desktop only. Mobile builds do not need Node or a desktop
-  // executable. esbuild must not bundle Node modules into the plugin.
-  if(!Platform.isDesktopApp)return;
-  return (window as unknown as {require?:(name:string)=>any}).require;
-}
 let localExecutable:Promise<string|null>|undefined;
 async function findLocalOffice():Promise<string|null>{
-  const req=nodeRequire();if(!req)return null;
+  const req=desktopRequire();if(!req)return null;
   if(localExecutable)return localExecutable;
   localExecutable=(async()=>{
     const cp=req("node:child_process"),fs=req("node:fs/promises"),path=req("node:path"),proc=req("node:process");
     const candidates:string[]=proc.platform==="win32"?[
-      ...[proc.env.ProgramFiles,proc.env["ProgramFiles(x86)"]].filter(Boolean).map((p:string)=>path.join(p,"LibreOffice","program","soffice.com")),
+      ...[proc.env.ProgramFiles,proc.env["ProgramFiles(x86)"]].filter((p):p is string=>typeof p==="string"&&!!p).map(p=>path.join(p,"LibreOffice","program","soffice.com")),
       "soffice.com"
     ]:proc.platform==="darwin"?["/Applications/LibreOffice.app/Contents/MacOS/soffice","soffice"]:["/usr/bin/libreoffice","/usr/bin/soffice","libreoffice","soffice"];
     for(const executable of candidates){
@@ -35,7 +30,7 @@ async function findLocalOffice():Promise<string|null>{
   const result=await localExecutable;if(!result)localExecutable=undefined;return result;
 }
 async function localOfficePdf(bytes:ArrayBuffer,ext:string):Promise<ArrayBuffer|null>{
-  const req=nodeRequire();if(!req)return null;
+  const req=desktopRequire();if(!req)return null;
   const executable=await findLocalOffice();if(!executable)return null;
   const fs=req("node:fs/promises"),os=req("node:os"),path=req("node:path"),cp=req("node:child_process"),url=req("node:url");
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),"compressed-office-"));

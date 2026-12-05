@@ -1,3 +1,5 @@
+import {hasControlCharacters} from "./data-validation.ts";
+import {parseRecord,isList,isRecord,isSafeInteger} from "./data-validation.ts";
 import {pluginKey,profileIds} from "./sync-plugin-model.ts";
 /** Portable file identities, manifests and three-way reconciliation.
  * No Obsidian or network dependencies. Missing entries are deletions only
@@ -41,12 +43,12 @@ export function readSyncConfig(raw:unknown):SyncConfig{
   const v=raw&&typeof raw==="object"?raw as Record<string,unknown>:{};
   const result={...syncDefaults};
   if(v.initialSyncMode==="join"||v.initialSyncMode==="create")result.initialSyncMode=v.initialSyncMode;
-  for(const k of ["autoBackup","archiveScheduled","autoSync","liveSync","mergeNotes","profileData","backupConfig","backupPlugins","syncConfig","allowHttp","showCollaborationStatus"] as const)if(typeof v[k]==="boolean")result[k]=v[k] as boolean;
+  for(const k of ["autoBackup","archiveScheduled","autoSync","liveSync","mergeNotes","profileData","backupConfig","backupPlugins","syncConfig","allowHttp","showCollaborationStatus"] as const)if(typeof v[k]==="boolean")result[k]=v[k];
   for(const k of ["backupMinutes","syncMinutes"] as const)if(typeof v[k]==="number"&&Number.isInteger(v[k])&&v[k]>=1&&v[k]<=1440)result[k]=v[k];
   if(typeof v.backupKeep==="number"&&Number.isInteger(v.backupKeep)&&v.backupKeep>=0&&v.backupKeep<=10000)result.backupKeep=v.backupKeep;
   if(typeof v.pollSeconds==="number"&&Number.isInteger(v.pollSeconds)&&v.pollSeconds>=2&&v.pollSeconds<=60)result.pollSeconds=v.pollSeconds;
-  for(const k of ["maxFileMiB","maxZipMiB"] as const)if(validLimitMiB(v[k]))result[k]=v[k] as number;
-  for(const k of ["s3Region","backupS3Region"] as const)if(typeof v[k]==="string"&&/^[a-z0-9-]{1,64}$/.test(v[k] as string))result[k]=v[k] as string;
+  for(const k of ["maxFileMiB","maxZipMiB"] as const)if(validLimitMiB(v[k]))result[k]=v[k];
+  for(const k of ["s3Region","backupS3Region"] as const)if(typeof v[k]==="string"&&/^[a-z0-9-]{1,64}$/.test(v[k]))result[k]=v[k];
   for(const [k,url] of [["syncBackend","url"],["backupBackend","backupUrl"]] as const){
     if(v[k]==="webdav"||v[k]==="s3"||v[k]==="selfhost"||v[k]==="p2p"||v[k]==="onedrive"||v[k]==="gdrive")result[k]=v[k];
     else if(typeof v[url]==="string"&&v[url])result[k]="webdav";
@@ -67,7 +69,7 @@ export function readSyncConfig(raw:unknown):SyncConfig{
 }
 export const isHash=(s:unknown):s is string=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
 export function portablePath(path:string):boolean{
-  return !!path&&path.length<=4096&&path.split("/").every(s=>!!s&&s!=="."&&s!==".."&&!/[\\:*?"<>|\x00-\x1f]/.test(s)&&!/[ .]$/.test(s)&&!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(s));
+  return !!path&&path.length<=4096&&path.split("/").every(s=>!!s&&s!=="."&&s!==".."&&!(hasControlCharacters(s)||/[\\:*?"<>|]/.test(s))&&!/[ .]$/.test(s)&&!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(s));
 }
 export function allowedConfig(relative:string,plugins=false):boolean{
   if(!portablePath(relative))return false;
@@ -83,17 +85,17 @@ export function validKey(path:string,plugins=false):boolean{
   return !!pluginKey(path)||path.startsWith("config/")&&allowedConfig(path.slice(7),plugins);
 }
 export function validateEntries(value:unknown,plugins=false):Entry[]{
-  if(!Array.isArray(value)||value.length>MAX_ENTRIES)throw Error("Invalid manifest entry count");
+  if(!isList(value)||value.length>MAX_ENTRIES)throw Error("Invalid manifest entry count");
   const seen=new Set<string>(),ids=new Set<string>(),files=new Set<string>(),folders=new Set<string>(),entries:Entry[]=[];
   for(const item of value){
-    if(!item||typeof item!=="object")throw Error("Invalid manifest entry");
-    const {path,hash,size,id}=item as Record<string,unknown>;
+    if(!isRecord(item))throw Error("Invalid manifest entry");
+    const {path,hash,size,id}=item;
     if(typeof path!=="string"||!validKey(path,plugins)||!isHash(hash)||typeof size!=="number"||!Number.isSafeInteger(size)||size<0||size>MAX_FILE_BYTES)throw Error("Invalid manifest path or content size");
     const key=path.normalize("NFC").toLowerCase();
     if(seen.has(key)||folders.has(key))throw Error("Duplicate or incompatible manifest path: "+path);
     const segments=key.split("/");
     for(let i=1;i<segments.length;i++){const parent=segments.slice(0,i).join("/");if(files.has(parent))throw Error("File/folder path collision: "+path);folders.add(parent);}
-    seen.add(key);files.add(key);if(id!==undefined&&(typeof id!=="string"||!id||id.length>4096||/[\x00-\x1f]/.test(id)))throw Error("Invalid resource identity");
+    seen.add(key);files.add(key);if(id!==undefined&&(typeof id!=="string"||!id||id.length>4096||(hasControlCharacters(id))))throw Error("Invalid resource identity");
     if(typeof id==="string"){if(ids.has(id))throw Error("Duplicate resource identity: "+id);ids.add(id);}
     entries.push({path,hash,size,...(typeof id==="string"?{id}:{})});
   }
@@ -101,13 +103,13 @@ export function validateEntries(value:unknown,plugins=false):Entry[]{
 }
 export function readManifest(raw:string,plugins=false):Manifest{
   if(raw.length>MAX_MANIFEST_BYTES)throw Error("Manifest too large");
-  const m=JSON.parse(raw);
+  const m=parseRecord(raw);
   if(m?.version!==1)throw Error("Unsupported sync manifest");
   return {version:1,entries:validateEntries(m.entries,plugins)};
 }
 export function readSnapshot(raw:string):Snapshot{
-  const m=readManifest(raw,true),s=JSON.parse(raw);
-  if(typeof s.id!=="string"||!/^[a-f0-9-]{36}$/.test(s.id)||!Number.isSafeInteger(s.created)||s.created<0||typeof s.reason!=="string"||s.reason.length>100)throw Error("Invalid backup snapshot");
+  const m=readManifest(raw,true),s=parseRecord(raw);
+  if(typeof s.id!=="string"||!/^[a-f0-9-]{36}$/.test(s.id)||!isSafeInteger(s.created)||s.created<0||typeof s.reason!=="string"||s.reason.length>100)throw Error("Invalid backup snapshot");
   return {...m,id:s.id,created:s.created,reason:s.reason};
 }
 export const entriesByPath=(entries:readonly Entry[])=>new Map(entries.map(e=>[e.path,e]));
@@ -142,7 +144,7 @@ export function archiveUrl(config:Pick<SyncConfig,"url"|"backupUrl"|"allowHttp">
   if(config.url&&url===normalizeRemoteUrl(config.url,config.allowHttp))throw Error("Use a separate collection for encrypted backups");
   return url;
 }
-export const textBytes=(value:string):ArrayBuffer=>new TextEncoder().encode(value).buffer as ArrayBuffer;
+export const textBytes=(value:string):ArrayBuffer=>new TextEncoder().encode(value).buffer;
 export const decodeText=(value:ArrayBuffer)=>new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(value);
 export async function sha256(value:ArrayBuffer):Promise<string>{return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",value)),b=>b.toString(16).padStart(2,"0")).join("");}
 

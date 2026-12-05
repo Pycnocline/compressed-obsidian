@@ -41,6 +41,6 @@ npm run lint:compat
 npm run lint:obsidian
 ```
 
-The full official lint audit still reports legacy diagnostics; the narrower compatibility gate rejects unsupported, unguarded Obsidian APIs and parser errors. Real-host tests require an isolated Linux Obsidian executable via `OBSIDIAN_TEST_EXECUTABLE`.
+CI requires the full official lint audit to pass with zero errors and warnings. The narrower compatibility command is also available for diagnostics. Real-host tests require an isolated Linux Obsidian executable via `OBSIDIAN_TEST_EXECUTABLE`.
 
 Licensed under [MIT](LICENSE).

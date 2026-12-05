@@ -1,3 +1,5 @@
+import {domInstance} from "./dom-types";
+import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {NoteTagsPanel} from "./workspace-note-tags";
 import { partitionToolbar,type ToolbarAction } from "./workspace-toolbar";
 import { initialRowMetrics,resourceRowHeight,type RowMetrics } from "./workspace-row-height";
@@ -58,7 +60,7 @@ function ResourceSearch({value,commit,disabled,fullSearch}:{value:string;commit:
     <input ref={input} type="text" aria-label={tr("Search resources","搜索资源")} placeholder={tr("Filter current list","筛选当前列表")} defaultValue={value} disabled={disabled}
       onCompositionStart={()=>{composing.current=true;}}
       onCompositionEnd={e=>{composing.current=false;apply(e.currentTarget.value);}}
-      onInput={e=>{if(!composing.current&&!(e.nativeEvent as InputEvent).isComposing)apply(e.currentTarget.value);}}
+      onInput={e=>{if(!composing.current&&!(e.nativeEvent).isComposing)apply(e.currentTarget.value);}}
       onKeyDown={e=>e.stopPropagation()} onKeyUp={e=>e.stopPropagation()}/>
     {fullSearch&&<IconButton icon="file-search" label={tr("Full-text search","全文搜索")} extra="cw-full-search" disabled={disabled} onClick={()=>fullSearch(input.current?.value??value)}/>}
     {value&&<IconButton icon="x" label={tr("Clear search","清除搜索")} disabled={disabled} onClick={()=>{composing.current=false;if(input.current)input.current.value="";apply("");}}/>}
@@ -101,7 +103,7 @@ function showMenu(element:HTMLElement,build:(menu:Menu)=>void){
   const root=[...doc.querySelectorAll<HTMLElement>(".menu")].reverse().find(e=>!before.has(e));
   if(root){root.classList.add("cw-workspace-menu");const release=stabilizeMenuTaps(root);menu.onHide(release);}
 }
-function addMenu(menu:Menu,title:string,icon:string,action:()=>unknown|Promise<unknown>,disabled=false){
+function addMenu(menu:Menu,title:string,icon:string,action:()=>unknown,disabled=false){
   menu.addItem(item=>item.setTitle(title).setIcon(icon).setWarning(icon==="trash-2"||icon==="trash").setDisabled(disabled).onClick(()=>runWorkspace(action)));
 }
 type LayoutMode="auto"|"single"|"double";
@@ -210,7 +212,7 @@ function ResourceThumbnail({store,r,compact=false}: {store:WorkspaceStore;r:Reso
   useEffect(()=>setFailed(false),[src]);
   return <span className={compact?"cw-shortcut-thumbnail":"cw-thumbnail"}>{src&&!failed?<img src={src} alt="" loading="lazy" decoding="async" onError={()=>setFailed(true)}/>:<EditorIcon name={resourceIcon(r)}/>}</span>;
 }
-type InlineEdit={where:"resource"|"collection"|"pane";id?:string;label:string;initial:string;allowEmpty?:boolean;apply:(value:string)=>unknown|Promise<unknown>};
+type InlineEdit={where:"resource"|"collection"|"pane";id?:string;label:string;initial:string;allowEmpty?:boolean;apply:(value:string)=>unknown};
 function InlineField({edit,close,compact=false}:{edit:InlineEdit;close:()=>void;compact?:boolean}){
   const input=useRef<HTMLInputElement>(null),finished=useRef(false);
   useLayoutEffect(()=>{input.current?.focus({preventScroll:true});input.current?.select();},[]);
@@ -225,7 +227,7 @@ function InlineField({edit,close,compact=false}:{edit:InlineEdit;close:()=>void;
     <div className="cw-inline-controls"><input ref={input} type="text" aria-label={edit.label} placeholder={edit.label} maxLength={240} defaultValue={edit.initial} onBlur={e=>{
       // Closing the native menu can briefly focus the document instead of another control.
       if(compact&&(e.currentTarget.value!==edit.initial||(e.relatedTarget&&e.relatedTarget!==e.currentTarget.ownerDocument.body)))submit(true);
-    }} onKeyDownCapture={e=>{e.stopPropagation();if(e.nativeEvent.isComposing||e.keyCode===229)return;if(e.key==="Enter"||e.key==="Escape"){e.preventDefault();submit(e.key==="Enter");}}} enterKeyHint="done"/>
+    }} onKeyDownCapture={e=>{e.stopPropagation();if(e.nativeEvent.isComposing||e.key==="Process")return;if(e.key==="Enter"||e.key==="Escape"){e.preventDefault();submit(e.key==="Enter");}}} enterKeyHint="done"/>
     {!compact&&<><button type="button" className="cw-icon" aria-label={tr("Apply","应用")} onMouseDown={e=>e.preventDefault()} onClick={()=>submit(true)}><EditorIcon name="check"/></button><button type="button" className="cw-icon" aria-label={tr("Cancel","取消")} onMouseDown={e=>e.preventDefault()} onClick={()=>submit(false)}><EditorIcon name="x"/></button></>}</div>
   </div>;
 }
@@ -237,7 +239,7 @@ function tagDropHandlers(store:WorkspaceStore,id:string|undefined){
   const reset=(e:DragEvent<HTMLElement>)=>e.currentTarget.classList.remove("cw-tag-drop-target");
   return {
     onDragOver:(e:DragEvent<HTMLElement>)=>{if(!eligible(e))return;e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect="copy";e.currentTarget.classList.add("cw-tag-drop-target");},
-    onDragLeave:(e:DragEvent<HTMLElement>)=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))reset(e);},
+    onDragLeave:(e:DragEvent<HTMLElement>)=>{if(!(domInstance(e.relatedTarget,Node))||!e.currentTarget.contains(e.relatedTarget))reset(e);},
     onDrop:(e:DragEvent<HTMLElement>)=>{
       reset(e);if(!eligible(e))return;
       e.preventDefault();e.stopPropagation();const tag=e.dataTransfer.getData(TAG_DRAG_TYPE);
@@ -505,7 +507,7 @@ export class ResourceWorkspaceView extends ItemView {
   private initialScope=ROOT_SCOPE;
   private initialPane:"nav"|"list"="nav";
   private initialLayout:LayoutMode="auto";
-  constructor(leaf:WorkspaceLeaf,readonly store:WorkspaceStore){super(leaf);const saved=this.app.loadLocalStorage(LAYOUT_KEY);if(validLayout(saved))this.initialLayout=saved;}
+  constructor(leaf:WorkspaceLeaf,readonly store:WorkspaceStore){super(leaf);const saved:unknown=this.app.loadLocalStorage(LAYOUT_KEY);if(validLayout(saved))this.initialLayout=saved;}
   getViewType(){return WORKSPACE_VIEW;}
   getDisplayText(){return tr("Resource workspace","资源工作台");}
   getIcon(){return "folders";}
@@ -514,7 +516,7 @@ export class ResourceWorkspaceView extends ItemView {
     const value=state as {scope?:unknown;pane?:unknown;layout?:unknown}|undefined;
     if(typeof value?.scope==="string")this.initialScope=value.scope;
     if(value?.pane==="list"||value?.pane==="nav")this.initialPane=value.pane;
-    const saved=this.app.loadLocalStorage(LAYOUT_KEY);
+    const saved:unknown=this.app.loadLocalStorage(LAYOUT_KEY);
     if(validLayout(saved))this.initialLayout=saved;
     else if(validLayout(value?.layout)){this.initialLayout=value.layout;this.app.saveLocalStorage(LAYOUT_KEY,this.initialLayout);}
     await super.setState(state,result);this.render();
@@ -600,7 +602,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const history=useRef<string[]>([]);
   const historyIndex=useRef(-1);
   const scrollRef=useRef(0);
-  const scrollTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  const scrollTimer=useRef<ReturnType<typeof scheduleTimeout>|undefined>(undefined);
   const input=useRef<HTMLInputElement>(null);
   const mobile=!!ref.current?.ownerDocument.body.classList.contains("is-mobile");
   const wide=layoutMode==="double"||layoutMode==="auto"&&size.width>=store.layoutWidth;
@@ -623,11 +625,11 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const units=useMemo(()=>makeUnits(resources,mode,view,columns,store,expanded,rowMetrics),[resources,mode,view,columns,store,expanded,rowMetrics]);
   useEffect(()=>{store.setScope(scope);scrollRef.current=store.view(scope).scroll;onNavigate(scope,pane);},[scope,pane]);
   const update=(patch:Partial<ViewConfig>)=>runWorkspace(()=>store.setView(scope,patch));
-  const rememberScroll=()=>{clearTimeout(scrollTimer.current);if(scope.startsWith(COLLECTION_SCOPE)&&!store.collection(scope))return;if(scrollRef.current!==store.view(scope).scroll&&!store.storageBlocked)update({scroll:scrollRef.current});};
-  useEffect(()=>()=>{clearTimeout(scrollTimer.current);},[]);
+  const rememberScroll=()=>{cancelTimeout(scrollTimer.current);if(scope.startsWith(COLLECTION_SCOPE)&&!store.collection(scope))return;if(scrollRef.current!==store.view(scope).scroll&&!store.storageBlocked)update({scroll:scrollRef.current});};
+  useEffect(()=>()=>{cancelTimeout(scrollTimer.current);},[]);
   const onScrollPosition=(y:number)=>{
-    scrollRef.current=y;clearTimeout(scrollTimer.current);
-    scrollTimer.current=setTimeout(()=>{if(!store.storageBlocked&&store.view(scope).scroll!==y)runWorkspace(()=>store.setView(scope,{scroll:y}));},400);
+    scrollRef.current=y;cancelTimeout(scrollTimer.current);
+    scrollTimer.current=scheduleTimeout(()=>{if(!store.storageBlocked&&store.view(scope).scroll!==y)runWorkspace(()=>store.setView(scope,{scroll:y}));},400);
   };
   const navigate=(next:string,nextPane:"nav"|"list"="list",record=true,openHome=false)=>{
     if(record&&next!==scope){history.current=history.current.slice(0,historyIndex.current+1);if(historyIndex.current<0)history.current.push(scope);history.current.push(next);historyIndex.current=history.current.length-1;}
@@ -673,7 +675,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   };
   useEffect(()=>{
     const recovered=recoverScope(scope);
-    if(recovered!==scope){clearTimeout(scrollTimer.current);setScope(recovered);store.setScope(recovered);onNavigate(recovered,pane);}
+    if(recovered!==scope){cancelTimeout(scrollTimer.current);setScope(recovered);store.setScope(recovered);onNavigate(recovered,pane);}
   },[revision,scope,pane]);
   const stepHistory=(direction:number)=>{let index=historyIndex.current+direction;while(index>=0&&index<history.current.length){const target=recoverScope(history.current[index]!);if(target!==scope){historyIndex.current=index;navigate(target,"list",false);return;}index+=direction;}};
   const createNote=async(targetScope=scope)=>{
@@ -793,7 +795,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
       for(const [offset,label,icon] of [[-1,tr("Move up","上移"),"arrow-up"],[1,tr("Move down","下移"),"arrow-down"]] as const)addMenu(menu,label,icon,()=>moveStep(r.id,resourceGroup(r),offset));
     }
     if(r.kind==="note"&&c)addMenu(menu,tr("Set as folder homepage","设为文件夹首页"),"home",()=>store.setHome(c.id,r.id));
-    if(r.kind==="note")addMenu(menu,tr("Set status","设置状态"),"list-checks",()=>editField(tr("Status","状态"),String(r.properties.status??""),async status=>{
+    if(r.kind==="note")addMenu(menu,tr("Set status","设置状态"),"list-checks",()=>editField(tr("Status","状态"),typeof r.properties.status==="string"?r.properties.status:"",async status=>{
       const file=store.fileFor(r.id);if(file)await store.setProperty(file,"status",status);
     },true));
     if(r.kind!=="note")addMenu(menu,tr("Show referencing notes","查看引用笔记"),"link",()=>{
@@ -908,7 +910,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const resizeNav=(e:PointerEvent<HTMLDivElement>)=>{const el=e.currentTarget,start=e.clientX,width=rootView.navWidth;el.setPointerCapture(e.pointerId);const move=(ev:globalThis.PointerEvent)=>{const w=Math.max(160,Math.min(500,width+ev.clientX-start));if(ref.current)ref.current.style.setProperty("--cw-nav-width",w+"px");};const end=(ev:globalThis.PointerEvent)=>{el.removeEventListener("pointermove",move);el.removeEventListener("pointerup",end);el.removeEventListener("pointercancel",end);runWorkspace(()=>store.setView(ROOT_SCOPE,{navWidth:Math.max(160,Math.min(500,width+ev.clientX-start))}));};el.addEventListener("pointermove",move);el.addEventListener("pointerup",end);el.addEventListener("pointercancel",end);};
   const onKeys=(e:import("react").KeyboardEvent<HTMLDivElement>)=>{
     const target=e.target as HTMLElement;
-    if(e.nativeEvent.isComposing||e.keyCode===229||target.closest("input:not([type=checkbox]),select,textarea,[contenteditable=true]"))return;
+    if(e.nativeEvent.isComposing||e.key==="Process"||target.closest("input:not([type=checkbox]),select,textarea,[contenteditable=true]"))return;
     const focused=target.closest(".cw-resource")??target.closest(".cw-tile-wrap")?.querySelector(".cw-resource"),id=focused?.getAttribute("data-resource-id")??target.closest("[data-recent-id]")?.getAttribute("data-recent-id")??undefined;
     const folderId=target.closest("[data-collection-id]")?.getAttribute("data-collection-id"),folder=folderId?store.collections.get(folderId):undefined;
     const stop=()=>{e.preventDefault();e.stopPropagation();};
@@ -923,7 +925,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
     if(e.key==="Escape"&&(selecting||editing)){stop();setSelecting(false);setSelection(new Set());setEditing(null);return;}
     if(e.key==="F2"&&(id||folder)){stop();if(folder)renameCollection(folder);else{const r=store.resources.get(id!);if(r)renameResource(r);}return;}
     if((e.metaKey||e.ctrlKey)&&id&&view.sort==="manual"&&mode!=="canvas"&&(e.key==="ArrowUp"||e.key==="ArrowDown")){
-      stop();const r=store.resources.get(id);if(r){runWorkspace(()=>moveStep(id,resourceGroup(r),e.key==="ArrowUp"?-1:1));const container=e.currentTarget;requestAnimationFrame(()=>[...container.querySelectorAll<HTMLElement>(".cw-resource-open")].find(el=>el.closest(".cw-resource")?.getAttribute("data-resource-id")===id)?.focus({preventScroll:true}));}
+      stop();const r=store.resources.get(id);if(r){runWorkspace(()=>moveStep(id,resourceGroup(r),e.key==="ArrowUp"?-1:1));const container=e.currentTarget;window.requestAnimationFrame(()=>[...container.querySelectorAll<HTMLElement>(".cw-resource-open")].find(el=>el.closest(".cw-resource")?.getAttribute("data-resource-id")===id)?.focus({preventScroll:true}));}
     }else if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="a"&&target.closest(".cw-list-pane")){stop();setSelecting(true);setSelection(new Set(resources.map(r=>r.id)));}
     else if(["ArrowDown","ArrowUp","Home","End"].includes(e.key)){const container=target.closest(".cw-nav-pane,.cw-list-pane")??e.currentTarget;const buttons=[...container.querySelectorAll<HTMLElement>(".cw-resource-open,.cw-nav-row,.cw-collection-open")].filter(el=>el.getBoundingClientRect().height>0);const index=buttons.indexOf(target);const next=e.key==="Home"?0:e.key==="End"?buttons.length-1:Math.max(0,Math.min(buttons.length-1,index+(e.key==="ArrowDown"?1:-1)));if(buttons[next]){stop();buttons[next]?.focus();}}
     else if(e.key==="ArrowLeft"&&!wide){stop();navigate(scope,"nav");}else if(e.key==="ArrowRight"&&!wide&&pane==="nav"){stop();navigate(scope,"list");}
@@ -1026,7 +1028,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
           data-collection-id={folder.id} data-depth={depth} {...dragAttrs(folder.id,folderGroup(folder),navEnabled)} draggable={!mobile&&!store.storageBlocked&&!navReorder&&!editing}
           onDragStart={e=>{if(mobile||store.storageBlocked||navReorder||editing){e.preventDefault();return;}collectionDrag.current=folder.id;e.dataTransfer.setData(collectionDragType,folder.id);e.dataTransfer.effectAllowed="move";}}
           onDragEnd={()=>{collectionDrag.current=undefined;clearCollectionDrop();}}
-          onDragLeave={e=>{if(!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))clearCollectionDrop();}}
+          onDragLeave={e=>{if(!(domInstance(e.relatedTarget,Node))||!e.currentTarget.contains(e.relatedTarget))clearCollectionDrop();}}
           onContextMenu={e=>{e.preventDefault();collectionMenu(folder,e.currentTarget);}} onDragOver={e=>{if(collectionDrop(e,folder))return;if(e.dataTransfer.types.includes(dragType)&&!store.storageBlocked){e.preventDefault();e.dataTransfer.dropEffect=e.dataTransfer.types.includes(memberDragType)&&!e.ctrlKey&&!e.metaKey&&!e.altKey?"move":"link";}}} onDrop={e=>{if(collectionDrop(e,folder,true))return;const id=e.dataTransfer.getData(dragType);if(id&&!store.storageBlocked&&store.fileFor(id)){e.preventDefault();const origin=e.dataTransfer.getData(memberDragType),copy=e.ctrlKey||e.metaKey||e.altKey;runWorkspace(()=>store.moveMember(id,folder.id,copy?undefined:origin));}}}>
           {children?<IconButton icon="chevron-right" extra="cw-tree-chevron" expanded={!closed.has(folder.id)} label={closed.has(folder.id)?tr("Expand folder","展开文件夹"):tr("Collapse folder","折叠文件夹")} onClick={()=>setClosed(old=>{const n=new Set(old);if(n.has(folder.id))n.delete(folder.id);else n.add(folder.id);return n;})}/>:<span className="cw-nav-spacer"/>}
           {editing?.where==="collection"&&editing.id===folder.id&&(wide||pane==="nav")?<div className="cw-collection-open"><span className="cw-custom-icon"><EditorIcon name={collectionIcon(folder)}/></span><InlineField edit={editing} close={closeEdit} compact/></div>:<button className="cw-collection-open" onClick={()=>navigate(COLLECTION_SCOPE+folder.id,"list",true,true)}><span className="cw-custom-icon"><EditorIcon name={collectionIcon(folder)}/></span><span className="cw-nav-label">{folder.title}</span><span className="cw-nav-count">{collectionCounts.get(folder.id)||""}</span></button>}
@@ -1070,7 +1072,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
       <div className="cw-view-body" onDragOver={e=>{if(e.dataTransfer.types.includes("Files")){e.preventDefault();e.dataTransfer.dropEffect="copy";}}} onDrop={e=>{const files=Array.from(e.dataTransfer.files);if(files.length){e.preventDefault();runWorkspace(()=>importFiles(files));}}}>
         {!resources.length?<div className="cw-empty"><EditorIcon name="folder-open"/><span>{tr("No matching resources","暂无匹配资源")}</span></div>:
           mode==="canvas"?<CanvasView resources={resources} view={view} update={update} render={r=>renderTile(r,0,"list")}/>:
-          mode==="board"?<div className="cw-board">{Object.entries(resources.reduce<Record<string,Resource[]>>((groups,r)=>{const k=groupKey(r,view.group==="none"?"status":view.group,view.propertyKey);(groups[k]??=[]).push(r);return groups;},Object.create(null))).map(([group,items])=><div className="cw-board-column" key={group} onDragOver={e=>{if(e.dataTransfer.types.includes(dragType)&&(view.group==="none"||view.group==="status"))e.preventDefault();}} onDrop={e=>{const id=e.dataTransfer.getData(dragType),file=store.fileFor(id);if(file?.extension==="md"&&(view.group==="none"||view.group==="status")){e.preventDefault();runWorkspace(()=>store.setProperty(file,"status",group==="—"?"":group));}}}>
+          mode==="board"?<div className="cw-board">{Object.entries(resources.reduce<Record<string,Resource[]>>((groups,r)=>{const k=groupKey(r,view.group==="none"?"status":view.group,view.propertyKey);(groups[k]??=[]).push(r);return groups;},Object.create(null) as Record<string,Resource[]>)).map(([group,items])=><div className="cw-board-column" key={group} onDragOver={e=>{if(e.dataTransfer.types.includes(dragType)&&(view.group==="none"||view.group==="status"))e.preventDefault();}} onDrop={e=>{const id=e.dataTransfer.getData(dragType),file=store.fileFor(id);if(file?.extension==="md"&&(view.group==="none"||view.group==="status")){e.preventDefault();runWorkspace(()=>store.setProperty(file,"status",group==="—"?"":group));}}}>
             <div className="cw-board-heading">{view.group==="type"?kindLabel(group):group} <span>{items.length}</span></div>
             <VirtualRows units={makeUnits(items,"summary",{...view,group:"none"},1,store,new Set(),rowMetrics)} render={r=>renderTile(r,0,"summary")}/>
           </div>)}</div>:
