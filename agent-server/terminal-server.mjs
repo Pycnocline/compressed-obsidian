@@ -61,7 +61,7 @@ function auth(value,token){
 export function createTerminalServer({token,root,pty,profiles=terminalProfiles(),idleMs=15*60*1000}={}){
   if(typeof token!=="string"||token.length<32||token.length>512||/\s/.test(token))throw Error("A separate strong CW_TERMINAL_TOKEN is required");
   if(typeof root!=="string"||!path.isAbsolute(root))throw Error("An explicit absolute CW_TERMINAL_ROOT is required");
-  root=realpathSync(root);
+  root=realpathSync.native(root);
   if(!statSync(root).isDirectory())throw Error("Terminal root is not a directory");
   let unavailable="";
   if(!pty){
