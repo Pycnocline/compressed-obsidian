@@ -58,7 +58,7 @@ try{
   const menuEntry=async()=>{
     await sleep(200);
     const id=await ev(`${plugin}.workspaceController.store.resourceFor(app.vault.getFileByPath(${JSON.stringify(path)})).id`);
-    await ev(`(async()=>{const c=${plugin}.workspaceController;await c.open();c.store.setScope("all");})()`);
+    await ev(`(async()=>{const c=${plugin}.workspaceController;c.store.setView("all",{filter:"Export fixture",mode:"list",kind:"note",scroll:0});await c.openScope("all");})()`);
     if(await ev("app.isMobile"))await ev("app.workspace.leftSplit.expand()");
     const selector='[data-resource-id="'+id+'"]';
     await wait(()=>ev('!!document.querySelector('+JSON.stringify(selector)+')'),"workspace resource row");
