@@ -134,7 +134,7 @@ export class AgentWorkspace extends Component{
   }
   get isEnabled(){return this.enabled&&!this.disposed;}
   get connected(){return this.transport.connected;}
-  get location(){const mode=this.config().location;return mode==="local"&&!this.localAvailable?"native":mode;}
+  get location(){return this.config().location;}
   get nativeMode(){return this.location==="native";}
   get localAvailable(){return this.transport.local.available;}
   private disconnect(){
@@ -377,7 +377,7 @@ class AgentWorkspaceView extends ItemView{
       row.createSpan({cls:"cw-agent-state",text:h.connected?(s?label(s.status):tr("Connected","已连接")):tr("Not connected","未连接")});
       const connect=action(row,h.connected?tr("Reconnect","重新连接"):tr("Connect","连接"),"plug",()=>void h.connect());connect.disabled=h.busy;
       if(!h.connected){
-        this.connection.createDiv({cls:"cw-agent-muted",text:h.nativeMode?tr("Runs in Obsidian on this device. Configure a model API and key in settings.","在本机 Obsidian 中运行，请先配置模型 API 和密钥。"):h.location==="local"&&h.localAvailable?tr("Start the locally installed agent runner. Install the ACP adapters and sign in on this computer first.","启动本机运行端。请先在本机安装 ACP 适配器并登录。"):tr("Configure a trusted remote runner in plugin settings.","请在插件的智能体协作设置中配置可信远程运行端。")});
+        this.connection.createDiv({cls:"cw-agent-muted",text:h.nativeMode?tr("Runs in Obsidian on this device. Configure a model API and key in settings.","在本机 Obsidian 中运行，请先配置模型 API 和密钥。"):h.location==="local"?(h.localAvailable?tr("Start the locally installed agent runner. Install the ACP adapters and sign in on this computer first.","启动本机运行端。请先在本机安装 ACP 适配器并登录。"):tr("Local CLI unavailable. Select a remote runner or model API explicitly.","本机 CLI 不可用，请明确选择远程运行端或模型 API。")):tr("Configure a trusted remote runner in plugin settings.","请在插件的智能体协作设置中配置可信远程运行端。")});
       }
       if(h.error||s?.error)this.connection.createDiv({cls:"cw-agent-error",text:h.error||s?.error});
     }

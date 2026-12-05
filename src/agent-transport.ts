@@ -1,15 +1,19 @@
 import {App,Platform,requestUrl} from "obsidian";
 import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,nativeSettings,nativeSecretId,automaticAgentNamespace,type AgentSettings,type AgentNote,type AgentNoteRef,type AgentState,type AgentSummary,type AgentProvider} from "./agent-config";
+import {unzipSync} from "fflate";
+import terminalSource from "../agent-server/terminal-server.mjs?raw";
+import ptyPayloads from "../agent-server/pty-payloads?raw";
 import runnerSource from "../agent-server/server.mjs?raw";
 import {tr} from "./settings";
 import {NativeAgentRuntime} from "./agent-native";
 
-type Connection={url:string;token:string;namespace:string};
+export type Connection={url:string;token:string;namespace:string};
 type NodeRequire=(module:string)=>any;
 const nodeRequire=()=>Platform.isDesktopApp&&!(document.body.classList.contains("is-mobile"))?(window as unknown as {require?:NodeRequire}).require:undefined;
 const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
 export class LocalAgentRunner{
   private child:any;private dir?:string;private current?:Connection;private starting?:Promise<Connection>;private disposed=false;
+  constructor(private readonly terminalRoot?:string){}
   get available(){return !!nodeRequire();}
   async connect(){
     if(this.disposed)throw Error("Runner disposed");
@@ -20,18 +24,33 @@ export class LocalAgentRunner{
   private async start():Promise<Connection>{
     const req=nodeRequire();if(!req)throw Error(tr("Mobile requires a trusted remote agent runner.","手机端需要连接可信的远程智能体运行端。"));
     const fs=req("node:fs/promises"),path=req("node:path"),os=req("node:os"),cp=req("node:child_process"),proc=req("node:process");
-    const dirs=proc.platform==="win32"?[proc.env.APPDATA&&path.join(proc.env.APPDATA,"npm"),proc.env.ProgramFiles&&path.join(proc.env.ProgramFiles,"nodejs")]:["/opt/homebrew/bin","/usr/local/bin","/usr/bin",path.join(os.homedir(),".local","bin")];
-    const env={...proc.env,PATH:[proc.env.PATH||"",...dirs.filter(Boolean)].join(path.delimiter)};
+    const dirs=proc.platform==="win32"?[proc.env.APPDATA&&path.join(proc.env.APPDATA,"npm"),proc.env.ProgramFiles&&path.join(proc.env.ProgramFiles,"nodejs"),proc.env.ProgramFiles&&path.join(proc.env.ProgramFiles,"PowerShell","7"),proc.env.SystemRoot&&path.join(proc.env.SystemRoot,"System32"),proc.env.SystemRoot&&path.join(proc.env.SystemRoot,"System32","WindowsPowerShell","v1.0"),proc.env.npm_config_prefix,path.join(os.homedir(),".local","bin")]:["/opt/homebrew/bin","/usr/local/bin","/usr/bin",path.join(os.homedir(),".local","bin")];
+    const env={...proc.env};
+    const pathKey=Object.keys(env).find(k=>k.toUpperCase()==="PATH")||"PATH";
+    env[pathKey]=[env[pathKey]||"",...dirs.filter(Boolean)].join(path.delimiter);
+    for(const k of Object.keys(env))if(/^CW_(AGENT|TERMINAL)_/i.test(k)||/^NODE_(OPTIONS|PATH)$/i.test(k))delete env[k];
     const node=proc.platform==="win32"?"node.exe":"node";
     const version:string=await new Promise((resolve,reject)=>cp.execFile(node,["--version"],{env,timeout:5000,windowsHide:true,maxBuffer:4096},(error:unknown,stdout:string)=>error?reject(Error(tr("Install Node.js 22 or newer and make it available on PATH.","请安装 Node.js 22 或更新版本并加入 PATH。"))):resolve(stdout.trim())));
-    if(Number(/^v(\d+)/.exec(version)?.[1])<22)throw Error("Node.js 22 or newer is required");
+    if(!(Number(/^v(\d+)/.exec(version)?.[1])>=22))throw Error("Node.js 22 or newer is required");
     if(this.disposed)throw Error("Runner disposed");
     const dir=this.dir=await fs.mkdtemp(path.join(os.tmpdir(),"cw-agent-host-"));
     try{
       const script=path.join(dir,"server.mjs"),token=crypto.randomUUID().replace(/-/g,"")+crypto.randomUUID().replace(/-/g,"");
-      await fs.writeFile(script,runnerSource,{mode:0o600});
+      if(this.terminalRoot){
+        const target:string=await new Promise((resolve,reject)=>cp.execFile(node,["-p","process.platform+'-'+process.arch"],{env,timeout:5000,windowsHide:true,maxBuffer:4096},(error:unknown,stdout:string)=>error?reject(error):resolve(stdout.trim())));
+        const payload=ptyPayloads[target];
+        if(!payload)throw Error("No bundled PTY runtime for "+target);
+        const archive=unzipSync(new Uint8Array(req("node:buffer").Buffer.from(payload,"base64")));
+        for(const [relative,data] of Object.entries(archive)){
+          if(!relative.startsWith("node_modules/node-pty/")||relative.split("/").some(part=>!part||part===".."||part==="."||part.includes("\\")))throw Error("Invalid bundled PTY path");
+          const destination=path.join(dir,...relative.split("/"));
+          await fs.mkdir(path.dirname(destination),{recursive:true,mode:0o700});
+          await fs.writeFile(destination,data,{mode:relative.endsWith("/spawn-helper")?0o700:0o600});
+        }
+      }
+      await fs.writeFile(script,this.terminalRoot?terminalSource:runnerSource,{mode:0o600});
       if(this.disposed)throw Error("Runner disposed");
-      const child=this.child=cp.spawn(node,[script],{cwd:dir,env:{...env,CW_AGENT_TOKEN:token,CW_AGENT_HOST:"127.0.0.1",CW_AGENT_PORT:"0",CW_AGENT_PARENT:"1",CW_AGENT_ROOT:dir,CW_AGENT_PROFILES:""},stdio:["pipe","pipe","pipe"],windowsHide:true,shell:false});
+      const child=this.child=cp.spawn(node,[script],{cwd:dir,env:{...env,...(this.terminalRoot?{CW_TERMINAL_TOKEN:token,CW_TERMINAL_HOST:"127.0.0.1",CW_TERMINAL_PORT:"0",CW_TERMINAL_PARENT:"1",CW_TERMINAL_ROOT:this.terminalRoot}:{CW_AGENT_TOKEN:token,CW_AGENT_HOST:"127.0.0.1",CW_AGENT_PORT:"0",CW_AGENT_PARENT:"1",CW_AGENT_ROOT:dir,CW_AGENT_PROFILES:""})},stdio:["pipe","pipe","pipe"],windowsHide:true,shell:false});
       child.stderr.resume();
       child.stdin.on("error",()=>{});
       child.once("exit",()=>{if(this.child===child){this.child=undefined;this.current=undefined;}void fs.rm(dir,{recursive:true,force:true,maxRetries:3}).catch(()=>{});});
@@ -42,7 +61,7 @@ export class LocalAgentRunner{
         child.stdout.setEncoding("utf8");child.stdout.on("data",(chunk:string)=>{
           buffer+=chunk;if(buffer.length>8192){clearTimeout(timer);reject(Error("Invalid runner output"));return;}
           const line=buffer.indexOf("\n");if(line<0)return;
-          try{const v=JSON.parse(buffer.slice(0,line));if(v.protocol!==1||!Number.isInteger(v.port)||v.port<1||v.port>65535)throw Error("Invalid runner address");clearTimeout(timer);resolve(v.port);}
+          try{const v=JSON.parse(buffer.slice(0,line));if(v.protocol!==1||!Number.isInteger(v.port)||v.port<1||v.port>65535)throw Error("Invalid runner address");clearTimeout(timer);child.stdout.removeAllListeners("data");child.stdout.resume();resolve(v.port);}
           catch(e){clearTimeout(timer);reject(e);}
         });
       });
@@ -77,7 +96,8 @@ export class AgentTransport{
   async connect(config:AgentSettings){
     if(this.disposed)throw Error("Agent transport disposed");
     this.disconnect();
-    if(config.location==="native"||config.location==="local"&&!this.local.available){
+    if(config.location==="local"&&!this.local.available)throw Error(tr("Local CLI is unavailable. Explicitly choose a remote runner or the model API.","本机 CLI 不可用，请明确选择远程运行端或模型 API。"));
+    if(config.location==="native"){
       const native=nativeSettings(config.native),key=this.app.secretStorage?.getSecret(await nativeSecretId(native))||"";
       if(this.disposed)throw Error("Agent transport disposed");
       if(!native.model||!key)throw Error(tr("Configure a model and API key in Agent collaboration settings.","请在智能体协作设置中配置模型和 API 密钥。"));

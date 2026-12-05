@@ -1,6 +1,8 @@
 @import "./link/styles.css";
 @import "@mdxeditor/editor/style.css";
 @import "./workspace.css";
+@import "@xterm/xterm/css/xterm.css";
+@import "./terminal.css";
 
 .compressed-editor-active:has(.compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content) + .cm-editor {
   display: none !important;

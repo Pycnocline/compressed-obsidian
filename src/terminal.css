@@ -1,0 +1,32 @@
+.cw-terminal-host {
+  padding: 0 !important;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.cw-terminal {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  gap: 6px;
+  padding: 8px;
+}
+.cw-terminal [hidden] { display: none !important; }
+.cw-terminal-details { flex: 0 1 auto; min-height: 0; overflow: auto; }
+.cw-terminal-details p { margin: 4px 0 8px; font-size: var(--font-ui-small); color: var(--text-muted); }
+.cw-terminal-path { overflow-wrap: anywhere; }
+.cw-terminal-buttons, .cw-terminal-controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0;
+}
+.cw-terminal-controls select { min-width: 0; flex: 1 1 100px; max-width: 100%; }
+.cw-terminal-remote { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.cw-terminal-remote input { min-width: 0; width: 100%; }
+.cw-terminal-status { font-size: var(--font-ui-small); color: var(--text-muted); overflow-wrap: anywhere; max-height: 5em; overflow: auto; }
+.cw-terminal-body { position: relative; flex: 1 1 0; min-height: 0; min-width: 0; overflow: hidden; }
+.cw-terminal-instance { position: absolute; inset: 0; overflow: hidden; color: var(--text-normal); background: var(--background-primary); font-family: var(--font-monospace); }
+.cw-terminal-instance .xterm { height: 100%; width: 100%; padding: 2px; }
+.cw-terminal-instance .xterm-viewport { overflow-y: auto; }

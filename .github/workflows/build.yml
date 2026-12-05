@@ -23,6 +23,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - run: npm run test:terminal-native
       - name: Browser administration UI
         run: CHROMIUM_TEST_EXECUTABLE="$(command -v google-chrome)" npm run test:admin-host
       - uses: actions/upload-artifact@v4
@@ -33,6 +34,20 @@ jobs:
             dist/manifest.json
             dist/styles.css
           if-no-files-found: error
+
+  terminal-windows:
+    name: Windows ConPTY (Node 22, packaged native runtime)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:terminal-native
 
   host-tests:
     name: Obsidian host tests (${{ matrix.suite }})
@@ -97,6 +112,10 @@ jobs:
           CW_BENCH_VERIFY: '1'
         run: npm run test:startup-host
 
+      - name: Verify real Obsidian terminal sidebar
+        if: matrix.suite == 'test:host'
+        run: npm run test:terminal-ui
+
       - name: Run selected Obsidian suite
         env:
           TEST_SUITE: ${{ matrix.suite }}
@@ -115,7 +134,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && (github.ref_type == 'tag' || startsWith(github.ref, 'refs/heads/release/'))
-    needs: [plugin, host-tests]
+    needs: [plugin, host-tests, terminal-windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -157,7 +176,8 @@ jobs:
             git push origin "$GITHUB_SHA:refs/tags/$RELEASE_VERSION"
           fi
           cp agent-server/server.mjs dist/agent-server.mjs
+          cp agent-server/terminal-server.mjs dist/terminal-server.mjs
           git archive --format=zip --output=dist/sync-server.zip "$GITHUB_SHA" sync-server
           gh release create "$RELEASE_VERSION" \
-            dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs dist/sync-server.zip \
+            dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs dist/terminal-server.mjs dist/sync-server.zip \
             --verify-tag --title "$RELEASE_VERSION" --prerelease --notes ""

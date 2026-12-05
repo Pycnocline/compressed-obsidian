@@ -4,6 +4,8 @@
  * and compiles a module only when requested (see build-optional.mjs).
  */
 const libraries={
+  "@xterm/xterm":()=>import("@xterm/xterm"),
+  "@xterm/addon-fit":()=>import("@xterm/addon-fit"),
   "prettier/standalone":()=>import("prettier/standalone"),
   "prettier/plugins/markdown":()=>import("prettier/plugins/markdown"),
   "prettier/plugins/yaml":()=>import("prettier/plugins/yaml"),

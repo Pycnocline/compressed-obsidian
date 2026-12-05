@@ -1,4 +1,5 @@
 import {needsResolution,syncResultText} from "./sync-report";
+import {registerTerminalView} from "./terminal-view";
 import {AgentWorkspace} from "./agent-workspace";
 import {NoteCountBridge} from "./note-count-bridge";
 import {AgentVault} from "./agent-vault";
@@ -78,11 +79,12 @@ export default class CompressedObsidian extends Plugin {
     }});
     this.agentWorkspace=this.addChild(new AgentWorkspace(this,this.app,()=>this.editorSettings.agent,new AgentVault(this.app,path=>syncController.agentEditAccess(path),(view,previous,next)=>[...this.editors].find(e=>e.owner===view)?.applyAgentEdit(previous,next)??false),()=>this.editorSettings.sync.url,this.editorSettings.agentEnabled));
     const openAgent=()=>this.agentWorkspace?.open().catch(e=>{new Notice(String(e),8000);});
-    this.addCommand({id:"open-agent-workspace",name:tr("Open agent collaboration (Claude Code / Codex)","打开智能体协作（Claude Code / Codex）"),checkCallback:checking=>{
+    this.addCommand({id:"open-agent-workspace",name:tr("Open agent collaboration","打开智能体协作"),checkCallback:checking=>{
       if(!this.editorSettings.agentEnabled)return false;
       if(!checking)void openAgent();return true;
     }});
     this.updateAgentRibbon();
+    registerTerminalView(this);
     this.noteCount=this.addChild(new NoteCountBridge(this.app,()=>[...this.editors].find(editor=>editor.owner===this.app.workspace.getActiveViewOfType(MarkdownView)&&editor.richActive)));
     this.collaborationIndicator=new CollaborationIndicator(this.app,this.addStatusBarItem(),()=>this.editorSettings,syncController);
     this.register(()=>this.collaborationIndicator?.dispose());
@@ -204,7 +206,7 @@ export default class CompressedObsidian extends Plugin {
 
   private updateAgentRibbon(){
     if(this.editorSettings.agentEnabled){
-      if(!this.agentRibbon)this.agentRibbon=this.addRibbonIcon("bot",tr("Agent collaboration (Claude Code / Codex)","智能体协作（Claude Code / Codex）"),()=>{void this.agentWorkspace?.open().catch(e=>new Notice(String(e),8000));});
+      if(!this.agentRibbon)this.agentRibbon=this.addRibbonIcon("bot",tr("Agent collaboration","智能体协作"),()=>{void this.agentWorkspace?.open().catch(e=>new Notice(String(e),8000));});
     }else{this.agentRibbon?.remove();this.agentRibbon=undefined;}
   }
 
