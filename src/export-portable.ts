@@ -68,6 +68,28 @@ export async function rtfNote(article: HTMLElement, assets: ExportAsset[]): Prom
       } catch { output.push(rtfText(element.getAttribute("alt") ?? asset.name)); }
       return;
     }
+    if(name==="table"){
+      const rows=[...element.querySelectorAll(":scope > tr,:scope > thead > tr,:scope > tbody > tr,:scope > tfoot > tr")];
+      const cols=Math.max(1,...rows.map(row=>[...row.children].reduce((n,cell)=>n+Math.max(1,Number(cell.getAttribute("colspan"))||1),0)));
+      for(const row of rows){
+        const cells=[...row.children];let column=0;
+        output.push("\\trowd\\trgaph90\\trleft0");
+        for(const cell of cells){
+          column+=Math.max(1,Number(cell.getAttribute("colspan"))||1);
+          output.push("\\clbrdrt\\brdrs\\brdrw10\\clbrdrl\\brdrs\\brdrw10\\clbrdrb\\brdrs\\brdrw10\\clbrdrr\\brdrs\\brdrw10\\cellx"+Math.round(9638*column/cols));
+        }
+        output.push("\n");
+        for(const cell of cells){
+          output.push("\\pard\\intbl ");
+          if(cell.localName==="th")output.push("{\\b ");
+          for(const child of cell.childNodes)await write(child);
+          if(cell.localName==="th")output.push("}");
+          output.push("\\cell ");
+        }
+        output.push("\\row\n");
+      }
+      output.push("\\pard\\par\n");return;
+    }
     let style = /^(b|strong)$/.test(name) ? "\\b" : /^(i|em)$/.test(name) ? "\\i" : "";
     if(element.dataset.documentTitle==="true")style="\\s1\\b\\fs48\\sa320";
     else if (/^h[1-6]$/.test(name)) style = "\\s"+Math.min(4,Number(name.slice(1))+1)+"\\b\\fs"+Math.max(22,38-Number(name.slice(1))*2)+"\\sb240\\sa120";

@@ -97,6 +97,9 @@ jobs:
           CW_BENCH_VERIFY: '1'
         run: npm run test:startup-host
 
+      - name: Verify rendered document exports
+        if: matrix.suite == 'test:host'
+        run: npm run test:export-host
       - name: Run selected Obsidian suite
         env:
           TEST_SUITE: ${{ matrix.suite }}

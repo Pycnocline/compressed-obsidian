@@ -1,31 +1,39 @@
 import { Component, MarkdownRenderer, getLanguage, type App } from "obsidian";
+import { toHast } from "mdast-util-to-hast";
+import { toHtml } from "hast-util-to-html";
+import { parseNote } from "./note-ast";
+import { nativeReason } from "./compatibility";
 import { assetHref, type ExportAsset, type ExportSource } from "./export-assets";
 
 const tags = new Set([
   "a", "abbr", "article", "b", "blockquote", "br", "caption", "code", "dd", "del", "details", "div",
   "dl", "dt", "em", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img",
   "input", "kbd", "li", "mark", "ol", "p", "pre", "s", "section", "small", "span", "strong", "sub",
-  "summary", "sup", "table", "tbody", "td", "th", "thead", "tr", "u", "ul",
+  "summary", "sup", "table", "tbody", "tfoot", "td", "th", "thead", "tr", "u", "ul",
 ]);
 const blocked = new Set(["audio", "canvas", "embed", "iframe", "object", "script", "style", "template", "video"]);
 const safeLink = /^(?:https?:|mailto:|tel:|#)/i;
 
-export const exportCss = `
-  :root { color-scheme: light; }
-  body { margin: 0 auto; max-width: 55rem; padding: 2rem; background: #fff; color: #202124; }
-  .compressed-export-prose { font: 15px/1.55 system-ui, "Microsoft YaHei", sans-serif; overflow-wrap: anywhere; }
+export const exportProseCss = `
+  .compressed-export-prose { display: flow-root; color: #202124; background: #fff; font: 15px/1.55 system-ui, "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; overflow-wrap: anywhere; }
+  .compressed-export-prose *, .compressed-export-prose *::before, .compressed-export-prose *::after { box-sizing: border-box; }
   .compressed-export-prose :is(h1,h2,h3,h4,h5,h6) { line-height: 1.23; margin: 1.1em 0 .45em; }
   .compressed-export-prose h1 { font-size: 2em; }
+  .compressed-export-prose h1[data-document-title] { margin-top: 0; margin-bottom: .85em; }
   .compressed-export-prose p { margin: .6em 0; }
   .compressed-export-prose img { display: inline-block; max-width: 100%; max-height: 900px; width: auto; height: auto; }
   .compressed-export-prose blockquote { border-left: 3px solid #888; margin: .8em 0; padding: .2em 1em; }
   .compressed-export-prose pre { padding: .6em; background: #f2f3f5; white-space: pre-wrap; overflow-wrap: anywhere; }
   .compressed-export-prose code { font-family: ui-monospace, monospace; white-space: pre-wrap; }
-  .compressed-export-prose table { border-collapse: collapse; max-width: 100%; }
-  .compressed-export-prose :is(td,th) { border: 1px solid #afb2b8; padding: .3em .5em; }
+  .compressed-export-prose table { display: table; border-collapse: collapse; width: 100%; max-width: 100%; table-layout: fixed; margin: .9em 0; }
+  .compressed-export-prose :is(td,th) { display: table-cell; border: 1px solid #afb2b8; padding: .4em .55em; vertical-align: top; overflow-wrap: anywhere; }
+  .compressed-export-prose th { background: #e8edf4; font-weight: 650; }
+  .compressed-export-prose td p, .compressed-export-prose th p { margin: 0; }
+  .compressed-export-prose mark { background: #fff1a8; color: inherit; }
   .compressed-export-prose a { color: #2856a8; text-decoration: underline; }
   .compressed-export-prose hr { border: 0; border-top: 1px solid #999; margin-block: 1em; }
 `;
+export const exportCss = ` :root { color-scheme: light; } body { margin: 0 auto; max-width: 55rem; padding: 2rem; background: #fff; color: #202124; } ` + exportProseCss;
 
 export function escapeXml(value: string): string {
   return value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[char]!);
@@ -62,11 +70,31 @@ export async function loadExportImage(image: HTMLImageElement, asset: ExportAsse
 }
 
 export async function renderExport(app: App, document: Document, path: string, title: string, source: ExportSource) {
-  const container = document.createElement("div");
-  const component = new Component();
-  component.load();
-  try {
-    await MarkdownRenderer.render(app, source.renderMarkdown, container, path, component);
+  // Render the portable projection with the same GFM/wiki parser as the editor.
+  // Unlike Obsidian's reading view, this is independent of async postprocessors,
+  // live vault paths, host CSS and editor controls. Raw inline HTML from the
+  // editor is parsed only in an inert template, then copied through the allowlist.
+  const reason=nativeReason(source.renderMarkdown);
+  // Keep native-only constructs (e.g. Obsidian comments, math and
+  // callouts) on their existing renderer. The source has already been
+  // normalized and its links resolved; ordinary GFM needs no host renderer.
+  const native=!!reason&&reason!=="html"&&reason!=="table-link";
+  const component=native?new Component():undefined;
+  const container=document.createElement("div");
+  try{
+    let root:Node;
+    if(component){
+      component.load();
+      await MarkdownRenderer.render(app,source.renderMarkdown,container,path,component);
+      root=container;
+    }else{
+      const template=document.createElement("template");
+      const tree=toHast(parseNote(source.renderMarkdown),{allowDangerousHtml:true,handlers:{
+        obsidianWikiLink:(_state,node)=>({type:"text",value:String((node as {value?:string}).value??"")})
+      }});
+      template.innerHTML=toHtml(tree,{allowDangerousHtml:true});
+      root=template.content;
+    }
     const assets = new Map(source.assets.map(asset => [asset.url, asset]));
     const article = document.createElement("article");
     article.className = "compressed-export-prose";
@@ -96,7 +124,7 @@ export async function renderExport(app: App, document: Document, path: string, t
         }
         if (tag === "details") element.setAttribute("open", "");
         if(tag==="p"||/^h[1-6]$/.test(tag)||tag==="td"||tag==="th"){
-          const align=(children as HTMLElement).style.textAlign;if(["left","right","center","justify"].includes(align))element.style.textAlign=align;
+          const align=(children as HTMLElement).style.textAlign||children.getAttribute("align")||"";if(["left","right","center","justify"].includes(align))element.style.textAlign=align;
         }
         if (tag === "a" || tag === "img") {
           const attr = tag === "a" ? "href" : "src";
@@ -118,7 +146,7 @@ export async function renderExport(app: App, document: Document, path: string, t
       }
       for (const node of children.childNodes) copy(node, element);
     }
-    for (const child of container.childNodes) copy(child, article);
+    for (const child of root.childNodes) copy(child, article);
     // Suppress only a duplicated leading H1, not later section headings.
     const first=heading.nextElementSibling;
     if(first?.localName==="h1"&&first.textContent?.trim()===title.trim())first.remove();
@@ -140,10 +168,7 @@ export async function renderExport(app: App, document: Document, path: string, t
       article.append(appendix);
     }
     return article;
-  } finally {
-    component.unload();
-    container.remove();
-  }
+  }finally{component?.unload();container.remove();}
 }
 
 export function portableHtml(article: HTMLElement, title: string, language: string): string {

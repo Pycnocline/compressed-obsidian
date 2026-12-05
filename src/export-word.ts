@@ -7,7 +7,7 @@ import type { ExportAsset } from "./export-assets";
 
 type Part = TextRun | ImageRun | ExternalHyperlink;
 type Block = Paragraph | Table;
-type RunStyle = { bold?: boolean; italics?: boolean; strike?: boolean; underline?: {}; font?: string; color?: string };
+type RunStyle = { bold?: boolean; italics?: boolean; strike?: boolean; underline?: {}; font?: string; color?: string; highlight?:"yellow"; subScript?:boolean; superScript?:boolean };
 const headings = [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3,
   HeadingLevel.HEADING_4, HeadingLevel.HEADING_5, HeadingLevel.HEADING_6];
 
@@ -67,6 +67,9 @@ export async function wordNote(title: string, article: HTMLElement, assets: Expo
       ...(/^(?:i|em)$/.test(tag) ? { italics: true } : {}),
       ...(/^(?:s|del)$/.test(tag) ? { strike: true } : {}),
       ...(tag === "u" ? { underline: {} } : {}),
+      ...(tag === "mark" ? { highlight: "yellow" as const } : {}),
+      ...(tag === "sub" ? { subScript: true } : {}),
+      ...(tag === "sup" ? { superScript: true } : {}),
       ...(/^(?:code|kbd)$/.test(tag) ? { font: "Consolas" } : {}),
       ...(tag === "a" ? { color: "2856A8", underline: {} } : {}),
     };
@@ -98,7 +101,7 @@ export async function wordNote(title: string, article: HTMLElement, assets: Expo
         for (const row of element.querySelectorAll(":scope > tr, :scope > thead > tr, :scope > tbody > tr")) {
           const cells: TableCell[] = [];
           for (const cell of row.children) {
-            cells.push(new TableCell({columnSpan:Math.max(1,Number(cell.getAttribute("colspan"))||1),margins:{top:80,bottom:80,left:100,right:100},shading:cell.localName==="th"?{type:ShadingType.CLEAR,fill:"E8EDF4"}:undefined,children: [new Paragraph({children:await inline(cell,{bold:cell.localName==="th"}),spacing:{after:0}})]}));
+            cells.push(new TableCell({columnSpan:Math.max(1,Number(cell.getAttribute("colspan"))||1),margins:{top:80,bottom:80,left:100,right:100},shading:cell.localName==="th"?{type:ShadingType.CLEAR,fill:"E8EDF4"}:undefined,children: [new Paragraph({children:await inline(cell,{bold:cell.localName==="th"}),alignment:(cell as HTMLElement).style.textAlign==="right"?AlignmentType.RIGHT:(cell as HTMLElement).style.textAlign==="center"?AlignmentType.CENTER:(cell as HTMLElement).style.textAlign==="left"?AlignmentType.LEFT:undefined,spacing:{after:0}})]}));
           }
           if (cells.length) rows.push(new TableRow({ children: cells, tableHeader: row.parentElement?.localName === "thead" }));
         }

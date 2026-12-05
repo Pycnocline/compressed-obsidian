@@ -14,7 +14,8 @@
     "test:admin-host": "node tests/sync-admin-host.mjs",
     "test:sync-host": "node tests/sync-host.mjs",
     "test:turn-host": "node tests/turn-host.mjs",
-    "test:s3": "node --experimental-transform-types --disable-warning=ExperimentalWarning tests/s3-integration.mjs"
+    "test:s3": "node --experimental-transform-types --disable-warning=ExperimentalWarning tests/s3-integration.mjs",
+    "test:export-host": "node tests/export-host.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "6.11.2",
@@ -32,8 +33,9 @@
     "docx": "9.16.2",
     "docx-preview": "0.4.1",
     "dompurify": "3.5.0",
-    "fflate": "0.8.3",
     "fast-xml-parser": "5.12.1",
+    "fflate": "0.8.3",
+    "hast-util-to-html": "9.0.7",
     "html2canvas": "1.4.1",
     "jspdf": "4.2.1",
     "jszip": "3.10.2",
@@ -41,6 +43,7 @@
     "mdast-util-from-markdown": "2.0.0",
     "mdast-util-frontmatter": "2.0.1",
     "mdast-util-gfm": "3.1.0",
+    "mdast-util-to-hast": "13.2.2",
     "micromark-extension-frontmatter": "2.0.0",
     "micromark-extension-gfm": "3.0.0",
     "micromark-util-character": "^2.1.1",

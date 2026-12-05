@@ -478,22 +478,6 @@
   scroll-padding-bottom: max(var(--size-4-4, 16px), env(safe-area-inset-bottom));
 }
 
-.compressed-pdf-render {
-  position: fixed;
-  inset: 0 auto auto -10000px;
-  width: 696px;
-  pointer-events: none;
-  color-scheme: light;
-  background: #fff;
-  color: #202124;
-}
-
-.compressed-pdf-render > article {
-  display: flow-root;
-  width: 696px;
-}
-
-
 /* Formatting menus live outside the clipped horizontal strip. */
 .compressed-choice {
   display: inline-flex;

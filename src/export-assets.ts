@@ -1,3 +1,6 @@
+import { normalizeExportTableLinks, escapeExportLabel } from "./export-markdown";
+import { isManagedNote } from "./workspace-model";
+import { parseImageAttributes } from "./image-attributes";
 import { workspaceStore } from "./workspace-store";
 import { getLinkpath, normalizePath, type App, type TFile } from "obsidian";
 import type { Nodes } from "mdast";
@@ -32,10 +35,6 @@ const absolute = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 export function safeExportName(value: string): string {
   const name = value.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/^[. ]+|[. ]+$/g, "").slice(0, 100);
   return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ? "_" + name : name || "Note";
-}
-
-function markdownLabel(value: string): string {
-  return value.replace(/([\\\[\]])/g, "\\$1").replace(/[\r\n]+/g, " ");
 }
 
 function plainLabel(node: Nodes): string {
@@ -95,17 +94,26 @@ export async function exportSource(app: App, sourceFile: TFile, source: string):
   }
 
   async function collect(markdown: string, file: TFile): Promise<[string, string]> {
+    markdown=normalizeExportTableLinks(markdown);
     const tree = parseNote(markdown);
     const definitions = new Map(tree.children.filter(node => node.type === "definition").map(node => [node.identifier, node.url]));
-    const links: { from: number; to: number; target: string; label: string; embed: boolean }[] = [];
+    const links: { from: number; to: number; target: string; label: string; embed: boolean; wiki?: boolean }[] = [];
     const frontmatter: SourceEdit[] = [];
+    const internalProperties: SourceEdit[] = [];
     visitNote(tree, node => {
       const from = node.position?.start.offset;
       const to = node.position?.end.offset;
       if (from === undefined || to === undefined) return;
-      if (node.type === "yaml") frontmatter.push({ from, to, text: "" });
+      if (node.type === "yaml") {
+        frontmatter.push({from,to,text:""});
+        if(isManagedNote(file.path)){
+          const original=markdown.slice(from,to);
+          const clean=original.replace(/^compressed-id:[^\r\n]*(?:\r?\n|$)/gm,"");
+          if(clean!==original)internalProperties.push({from,to,text:clean});
+        }
+      }
       if (node.type === "obsidianWikiLink") {
-        links.push({ from, to, ...splitWiki(node.value) });
+        links.push({ from, to, ...splitWiki(node.value), wiki: true });
         return false;
       }
       if (node.type === "link" || node.type === "image" || node.type === "linkReference" || node.type === "imageReference") {
@@ -117,11 +125,13 @@ export async function exportSource(app: App, sourceFile: TFile, source: string):
     });
     const portable: SourceEdit[] = [];
     const rendered: SourceEdit[] = [];
-    for (const { from, to, target, label: alias, embed } of links) {
-      const dimensions=embed?/^(.*?)(?:\|)?(\d+)(?:x(\d+))?$/.exec(alias):null;
-      const imageSize=dimensions&&(/^\d+(?:x\d+)?$/.test(alias)||alias.includes("|"))?{width:Number(dimensions[2]),height:dimensions[3]?Number(dimensions[3]):undefined,remark:dimensions[1]||""}:undefined;
-      const label = markdownLabel(imageSize?.remark||alias||target);
-      if (target.startsWith("#") && !embed) continue;
+    for (const { from, to, target, label: alias, embed, wiki } of links) {
+      const imageSize=embed&&wiki?parseImageAttributes(alias):undefined;
+      const local=absolute.test(target)||target.startsWith("#")?null:resolve(target,file);
+      const store=workspaceStore(app);
+      const display=local?(store?.enabled?store.titleFor(local):local.extension==="md"?local.basename:local.name):target;
+      const label=escapeExportLabel((imageSize?.width?imageSize.remark:alias)||display);
+      if (target.startsWith("#") && !embed && !wiki) continue;
       if (absolute.test(target)) {
         if (embed || !safeExternal.test(target)) {
           const text = safeExternal.test(target) ? `[${label}](<${target.replace(/[<>\r\n]/g, "")}>)` : label;
@@ -130,7 +140,6 @@ export async function exportSource(app: App, sourceFile: TFile, source: string):
         }
         continue;
       }
-      const local = resolve(target, file);
       if (!local || (local.extension === "md" && !embed)) {
         if (!local && embed) missing.add(target);
         portable.push({ from, to, text: label });
@@ -159,7 +168,7 @@ export async function exportSource(app: App, sourceFile: TFile, source: string):
         const href = entry.path.split("/").map(encodeURIComponent).join("/");
         const image = embed && entry.image && entry.bytes.byteLength <= 12 * 1024 * 1024;
         portable.push({ from, to, text: `${image ? "!" : ""}[${label}](<${href}>)` });
-        const renderedLabel=image&&imageSize?`${label}||cw-size:${imageSize.width}${imageSize.height?"x"+imageSize.height:""}`:label;
+        const renderedLabel=image&&imageSize?.width?`${label}\\|\\|cw-size:${imageSize.width}${imageSize.height?"x"+imageSize.height:""}`:label;
         rendered.push({ from, to, text: image ? `![${renderedLabel}](${placeholderImage}${entry.url})` : `[${label}](${entry.url})` });
       } catch {
         missing.add(target);
@@ -167,7 +176,7 @@ export async function exportSource(app: App, sourceFile: TFile, source: string):
         rendered.push({ from, to, text: label });
       }
     }
-    return [applySourceEdits(markdown, portable), applySourceEdits(markdown, [...rendered, ...frontmatter])];
+    return [applySourceEdits(markdown, [...portable,...internalProperties]), applySourceEdits(markdown, [...rendered, ...frontmatter])];
   }
   const [markdown, renderMarkdown] = await collect(source, sourceFile);
   return { markdown, renderMarkdown, assets: [...assets.values()], missing: [...missing] };
