@@ -23,6 +23,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - run: npm run lint:compat
       - name: Browser administration UI
         run: CHROMIUM_TEST_EXECUTABLE="$(command -v google-chrome)" npm run test:admin-host
       - uses: actions/upload-artifact@v4
@@ -99,7 +100,9 @@ jobs:
 
       - name: Verify rendered document exports
         if: matrix.suite == 'test:host'
-        run: npm run test:export-host
+        run: |
+          npm run test:export-host
+          npm run test:export-ui-host
       - name: Run selected Obsidian suite
         env:
           TEST_SUITE: ${{ matrix.suite }}

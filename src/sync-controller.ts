@@ -1,3 +1,4 @@
+import {readDeviceSecret,writeDeviceSecret} from "./device-secrets";
 import {conflictCount} from "./sync-report";
 import {Component,MarkdownView,TFile,TFolder,Notice,requestUrl,type App} from "obsidian";
 import {SyncEngine,type SyncReport,type Resolution} from "./sync-engine";
@@ -498,16 +499,16 @@ export class SyncController extends Component{
     if(managed)credentials.passphrase=await this.serverKey(config,purpose as "sync"|"backup",credentials.password,purpose==="backup"||config.initialSyncMode!=="join");
     if(credentials.passphrase.length<12)throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少需要 12 个字符。"));
     this.session.set(id,credentials);
-    const storage=this.app.secretStorage;
-    if(storage?.setSecret){storage.setSecret("compressed-sync-"+id+"-password",credentials.password);storage.setSecret("compressed-sync-"+id+"-phrase",managed?"":credentials.passphrase);}
+    const saved=writeDeviceSecret(this.app,"compressed-sync-"+id+"-password",credentials.password);
+    if(saved)writeDeviceSecret(this.app,"compressed-sync-"+id+"-phrase",managed?"":credentials.passphrase);
     if(purpose!=="collaboration"){this.closePeer(purpose);this.remotes.delete(purpose);}this.reschedule(true);this.emit();void this.startPeerHosts();
-    return !!storage?.setSecret;
+    return saved;
   }
   private async credentials(config:SyncConfig,purpose:"sync"|"backup"|"collaboration",optional=false):Promise<Credentials>{
     const id=await this.identity(config,purpose),managed=this.managedKey(config,purpose);
     const session=this.session.get(id);if(session)return managed&&optional?{password:session.password,passphrase:""}:session;
-    const store=this.app.secretStorage,password=store?.getSecret("compressed-sync-"+id+"-password")??"";
-    let passphrase=managed?"":store?.getSecret("compressed-sync-"+id+"-phrase")??"";
+    const password=readDeviceSecret(this.app,"compressed-sync-"+id+"-password");
+    let passphrase=managed?"":readDeviceSecret(this.app,"compressed-sync-"+id+"-phrase");
     if(managed&&!optional){passphrase=await this.serverKey(config,purpose as "sync"|"backup",password,purpose==="backup"||config.initialSyncMode!=="join");const next={password,passphrase};this.session.set(id,next);return next;}
     if(!optional&&!passphrase)throw Error(purpose==="sync"?tr("Set the synchronization passphrase.","请先设置同步加密口令。"):tr("Set the backup passphrase.","请先设置备份加密口令。"));
     return {password,passphrase};
@@ -622,7 +623,7 @@ export class SyncController extends Component{
         const previous=credentials.password;credentials.password=secret;
         if(!persist)return;
         const current=this.session.get(id);if(current&&current.password!==previous&&current.password!==secret)return;
-        this.session.set(id,{...credentials});this.app.secretStorage?.setSecret("compressed-sync-"+id+"-password",secret);
+        this.session.set(id,{...credentials});writeDeviceSecret(this.app,"compressed-sync-"+id+"-password",secret);
         const cached=this.remotes.get(purpose);if(cached?.password===previous)cached.password=secret;
       });
       return new WebDavRepository(url,false,"",{password:"",passphrase:credentials.passphrase},adapter,purpose,fileLimit);

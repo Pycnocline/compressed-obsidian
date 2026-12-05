@@ -1,10 +1,11 @@
+import {writeDeviceSecret} from "./device-secrets";
 import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,readAgentSettings,defaultAgentSettings,nativeSettings,nativeDefaults,nativeSecretId,type AgentSettings} from "./agent-config";
 import {officeServerUrl,officeAuthKey,type OfficePreviewMode} from "./office-config";
 import {readCards,defaultCards,type DashboardCard} from "./dashboard-model";
 import {workspaceStore,COLLECTION_SCOPE,ROOT_SCOPE} from "./workspace-store";
 import {readSyncConfig,syncDefaults,type SyncConfig} from "./sync-model";
 import { NAV_ACTIONS, LIST_ACTIONS, actionLabels, defaultToolbar, readToolbar, type ToolbarPreferences } from "./workspace-toolbar";
-import { App, Notice, Platform, PluginSettingTab, Setting, SettingPage, getLanguage, type Plugin, type SettingDefinitionItem } from "obsidian";
+import { App, Notice, Platform, PluginSettingTab, Setting, SettingPage, getLanguage, requireApiVersion, type Plugin, type SettingDefinitionItem } from "obsidian";
 import { formatDefaults, loadFormatSettings, numberInRange, parseCustomOptions, type FormatSettings } from "./format-settings";
 
 export interface EditorSettings {
@@ -202,21 +203,28 @@ export class EditorSettingsTab extends PluginSettingTab {
   }
 
   getSettingDefinitions(): SettingDefinitionItem[] {
+    // Native settings treats a non-void render return as a teardown function.
+    // Our legacy row callbacks sometimes return a fluent Setting object.
+    // Discard that return at the native adapter boundary.
+    const nativeGroups=(groups:Group[]):Group[]=>groups.map(group=>({
+      ...group,items:group.items.map(row=>({...row,render:setting=>{row.render(setting);}})),
+    }));
     return [{
       type: "page", name: tr("Editor", "编辑器"),
       desc: tr("Editing, formatting and note exports.", "编辑、自动格式化与笔记导出。"),
-      items: this.editorGroups(),
+      items: nativeGroups(this.editorGroups()),
     },{
       type:"page",name:tr("Resource workspace","资源工作台"),
       desc:tr("Virtual organization and content-addressed attachment storage.","虚拟组织与内容寻址附件存储。"),
-      items:this.workspaceGroups(),
-    },{type:"page",name:tr("Agent collaboration","智能体协作"),desc:tr("Configure a local or shared remote ACP runner.","配置本机或共享的远程 ACP 运行端。"),items:this.agentGroups()},{
+      items:nativeGroups(this.workspaceGroups()),
+    },{type:"page",name:tr("Agent collaboration","智能体协作"),desc:tr("Configure a local or shared remote ACP runner.","配置本机或共享的远程 ACP 运行端。"),items:nativeGroups(this.agentGroups())},{
       type: "page", name: syncTitle(), desc: syncDescription(),
       page: () => this.createSyncPage("sync"),
     },{type:"page",name:issuesTitle(),desc:issuesDescription(),page:()=>this.createSyncPage("issues")},{type:"page",name:backupTitle(),desc:backupDescription(),page:()=>this.createSyncPage("backup")}];
   }
 
   private createSyncPage(section:SyncSettingsSection): SettingPage {
+    if(!requireApiVersion("1.13.0"))throw Error("Native settings pages require Obsidian 1.13.0");
     const mount = this.mountSync;
     // The factory runs only on hosts that provide the native settings page API.
     return new class extends SettingPage {
@@ -244,7 +252,7 @@ export class EditorSettingsTab extends PluginSettingTab {
     if (!settings) return;
     settings.open();
     await settings.openTabById(pluginId);
-    if (typeof SettingPage !== "function") {
+    if (!requireApiVersion("1.13.0") || typeof SettingPage !== "function") {
       this.legacyPage = section;
       this.display();
       return;
@@ -259,7 +267,7 @@ export class EditorSettingsTab extends PluginSettingTab {
     return [{type:"group",heading:tr("Agent runner","智能体运行端"),items:[
       {name:tr("Enable agent collaboration","启用智能体协作"),desc:tr("Disabled by default. Enabling opens the right sidebar; disabling closes it and stops the local runtime.","默认关闭。启用后打开右侧面板；关闭后收起面板并停止本机运行端。"),render:setting=>setting.addToggle(t=>t.setValue(this.readSettings().agentEnabled).onChange(async agentEnabled=>{await this.persist({...this.readSettings(),agentEnabled});this.refreshSettings();}))},
       {name:tr("Open agent collaboration","打开智能体协作"),desc:tr("Open the Claude Code / Codex panel in the right sidebar.","在右侧栏打开 Claude Code / Codex 智能体面板。"),render:setting=>setting.addButton(b=>b.setButtonText(tr("Open","打开")).setDisabled(!this.readSettings().agentEnabled).onClick(async()=>{(this.app as App&{setting?:{close():void}}).setting?.close();await this.openAgent();}))},
-      {name:tr("Runner location","运行位置"),desc:tr("On-device agent runs in Obsidian on desktop and mobile with a model API. Desktop ACP runs the original CLI; remote ACP is optional.","本机智能体在电脑和手机 Obsidian 内运行，使用模型 API。桌面 ACP 运行原版 CLI；远程 ACP 为可选模式。"),render:setting=>setting.addDropdown(d=>d.addOption("native",tr("On-device agent","本机智能体（全平台）")).addOption("local",tr("Desktop CLI (ACP)","桌面 CLI（ACP）")).addOption("remote",tr("Remote runner","远程运行端")).setValue(this.readSettings().agent.location==="local"&&(Platform.isMobile||document.body.classList.contains("is-mobile"))?"native":this.readSettings().agent.location).onChange(value=>this.persist({...this.readSettings(),agent:{...this.readSettings().agent,location:value==="remote"?"remote":value==="native"?"native":"local"}})))},
+      {name:tr("Runner location","运行位置"),desc:tr("On-device agent runs in Obsidian on desktop and mobile with a model API. Desktop ACP runs the original CLI; remote ACP is optional.","本机智能体在电脑和手机 Obsidian 内运行，使用模型 API。桌面 ACP 运行原版 CLI；远程 ACP 为可选模式。"),render:setting=>setting.addDropdown(d=>d.addOption("native",tr("On-device agent","本机智能体（全平台）")).addOption("local",Platform.isMobile||setting.settingEl.ownerDocument.body.classList.contains("is-mobile")?tr("Desktop CLI (unavailable on mobile)","桌面 CLI（移动端不可用）"):tr("Desktop CLI (ACP)","桌面 CLI（ACP）")).addOption("remote",tr("Remote runner","远程运行端")).setValue(this.readSettings().agent.location).onChange(value=>this.persist({...this.readSettings(),agent:{...this.readSettings().agent,location:value==="remote"?"remote":value==="native"?"native":"local"}})))},
       {name:tr("Model API provider","模型 API 类型"),desc:tr("For the on-device agent. API billing is separate from CLI subscriptions.","本机智能体使用。模型 API 计费与 CLI 订阅独立。"),render:setting=>setting.addDropdown(d=>d.addOption("openai","OpenAI / Compatible").addOption("anthropic","Anthropic Claude").setValue(nativeSettings(this.readSettings().agent.native).provider).onChange(async value=>{
         const provider=value==="anthropic"?"anthropic":"openai";
         await this.persist({...this.readSettings(),agent:{...this.readSettings().agent,native:nativeDefaults(provider)}});
@@ -278,8 +286,8 @@ export class EditorSettingsTab extends PluginSettingTab {
       {name:tr("Model API key","模型 API 密钥"),desc:tr("Stored in this device's Secret Storage only; not synchronized or sent to an ACP runner.","仅保存于本设备密钥存储，不参与同步，也不发送给 ACP 运行端。"),render:setting=>{
         let input!:HTMLInputElement;
         setting.addText(t=>{input=t.inputEl;input.type="password";input.autocomplete="new-password";});
-        setting.addButton(b=>b.setButtonText(tr("Save","保存")).onClick(async()=>{try{const key=input.value.trim();if(!key||key.length>4096)throw Error("Invalid API key");this.app.secretStorage.setSecret(await nativeSecretId(nativeSettings(this.readSettings().agent.native)),key);input.value="";new Notice(tr("API key saved","API 密钥已保存"));}catch(e){new Notice(String(e));}}));
-        setting.addButton(b=>b.setButtonText(tr("Clear","清除")).onClick(async()=>{this.app.secretStorage.setSecret(await nativeSecretId(nativeSettings(this.readSettings().agent.native)),"");input.value="";}));
+        setting.addButton(b=>b.setButtonText(tr("Save","保存")).onClick(async()=>{try{const key=input.value.trim();if(!key||key.length>4096)throw Error("Invalid API key");if(!writeDeviceSecret(this.app,await nativeSecretId(nativeSettings(this.readSettings().agent.native)),key))throw Error(tr("Secret Storage requires Obsidian 1.11.4 or later.","密钥存储需要 Obsidian 1.11.4 或更新版本。"));input.value="";new Notice(tr("API key saved","API 密钥已保存"));}catch(e){new Notice(String(e));}}));
+        setting.addButton(b=>b.setButtonText(tr("Clear","清除")).onClick(async()=>{if(!writeDeviceSecret(this.app,await nativeSecretId(nativeSettings(this.readSettings().agent.native)),"")){new Notice(tr("Secret Storage requires Obsidian 1.11.4 or later.","密钥存储需要 Obsidian 1.11.4 或更新版本。"));return;}input.value="";}));
       }},
       {name:tr("Remote runner address","远程运行端地址"),desc:tr("HTTPS is required except for localhost. The runner can read shared notes; use only a trusted host.","除本机回环地址外必须使用 HTTPS。运行端能够读取共享笔记明文，请仅使用可信主机。"),render:setting=>setting.addText(t=>{
         t.setPlaceholder("https://agent.example.org/").setValue(this.readSettings().agent.endpoint);
@@ -292,8 +300,8 @@ export class EditorSettingsTab extends PluginSettingTab {
       {name:tr("Runner access token","运行端访问令牌"),desc:tr("Stored only in Obsidian Secret Storage, not synchronization settings. Model subscriptions and API credentials stay on the runner.","仅保存于 Obsidian 密钥存储，不写入同步配置；模型订阅及 API 凭据保留在运行端。"),render:setting=>{
         let input:HTMLInputElement;
         setting.addText(t=>{input=t.inputEl;input.type="password";input.autocomplete="new-password";t.setPlaceholder(tr("Access token","访问令牌"));});
-        setting.addButton(b=>b.setButtonText(tr("Save","保存")).onClick(async()=>{try{const endpoint=this.readSettings().agent.endpoint,token=input.value.trim();if(!endpoint||!validAgentToken(token))throw Error(tr("Configure the address and a token of at least 32 characters.","请配置地址及至少 32 字符的令牌。"));if(!this.app.secretStorage?.setSecret)throw Error("Secret Storage is unavailable");this.app.secretStorage.setSecret(await agentSecretId(endpoint),token);input.value="";new Notice(tr("Token saved","令牌已保存"));}catch(error){new Notice(String(error));}}));
-        setting.addButton(b=>b.setButtonText(tr("Clear","清除")).onClick(async()=>{const endpoint=this.readSettings().agent.endpoint;if(endpoint&&this.app.secretStorage?.setSecret)this.app.secretStorage.setSecret(await agentSecretId(endpoint),"");input.value="";}));
+        setting.addButton(b=>b.setButtonText(tr("Save","保存")).onClick(async()=>{try{const endpoint=this.readSettings().agent.endpoint,token=input.value.trim();if(!endpoint||!validAgentToken(token))throw Error(tr("Configure the address and a token of at least 32 characters.","请配置地址及至少 32 字符的令牌。"));if(!writeDeviceSecret(this.app,await agentSecretId(endpoint),token))throw Error(tr("Secret Storage requires Obsidian 1.11.4 or later.","密钥存储需要 Obsidian 1.11.4 或更新版本。"));input.value="";new Notice(tr("Token saved","令牌已保存"));}catch(error){new Notice(String(error));}}));
+        setting.addButton(b=>b.setButtonText(tr("Clear","清除")).onClick(async()=>{const endpoint=this.readSettings().agent.endpoint;if(endpoint&&!writeDeviceSecret(this.app,await agentSecretId(endpoint),"")){new Notice(tr("Secret Storage requires Obsidian 1.11.4 or later.","密钥存储需要 Obsidian 1.11.4 或更新版本。"));return;}input.value="";}));
       }}
     ]}];
   }
@@ -426,10 +434,9 @@ export class EditorSettingsTab extends PluginSettingTab {
           setting.addButton(b=>b.setButtonText(tr("Save","保存")).onClick(async()=>{try{
             const endpoint=this.readSettings().officePreviewServer,value=secret.value.trim();
             if(!endpoint||!value||!/^(?:Bearer|Basic) [^\r\n]+$/.test(value))throw Error(tr("Enter a server address and Basic or Bearer authorization.","请输入服务地址及 Basic 或 Bearer 认证头。"));
-            if(!this.app.secretStorage?.setSecret)throw Error(tr("Secret Storage is not available on this version.","当前版本不支持密钥存储。"));
-            this.app.secretStorage.setSecret(await officeAuthKey(endpoint),value);secret.value="";new Notice(tr("Authorization saved","认证已保存"));
+            if(!writeDeviceSecret(this.app,await officeAuthKey(endpoint),value))throw Error(tr("Secret Storage requires Obsidian 1.11.4 or later.","密钥存储需要 Obsidian 1.11.4 或更新版本。"));secret.value="";new Notice(tr("Authorization saved","认证已保存"));
           }catch(error){new Notice(String(error));}}));
-          setting.addButton(b=>b.setButtonText(tr("Clear","清除")).onClick(async()=>{const endpoint=this.readSettings().officePreviewServer;if(endpoint&&this.app.secretStorage?.setSecret){this.app.secretStorage.setSecret(await officeAuthKey(endpoint),"");secret.value="";new Notice(tr("Authorization cleared","认证已清除"));}}));
+          setting.addButton(b=>b.setButtonText(tr("Clear","清除")).onClick(async()=>{const endpoint=this.readSettings().officePreviewServer;if(endpoint&&writeDeviceSecret(this.app,await officeAuthKey(endpoint),"")){secret.value="";new Notice(tr("Authorization cleared","认证已清除"));}}));
         })
       ]),
       group(["Appearance", "界面与手机"], [
@@ -488,7 +495,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         }),
       ]),
       group(["Note exports","笔记导出"],[
-        row(["Export and share","导出并共享"],["Exports are prepared outside the vault. Keep a result only by explicitly saving it to the workspace.","导出文件在库外生成，通过共享或下载交付；仅主动保存时进入工作台。"],setting=>{setting.addButton(b=>b.setButtonText(tr("Open export","打开导出")).onClick(async()=>{const file=this.app.workspace.getActiveFile();if(!file){new Notice(tr("Open a file first","请先打开文件"));return;}const {openResourceExport}=await import("./export-note");const {workspaceStore}=await import("./workspace-store");openResourceExport(this.app,[file],workspaceStore(this.app)?.scope||"all","editor");}));}),
+        row(["Export and share","导出并共享"],["Exports are prepared outside the vault. Keep a result only by explicitly saving it to the workspace.","导出文件在库外生成，通过共享或下载交付；仅主动保存时进入工作台。"],setting=>{setting.addButton(b=>b.setButtonText(tr("Open export","打开导出")).onClick(async()=>{const file=this.app.workspace.getActiveFile();if(!file){new Notice(tr("Open a file first","请先打开文件"));return;}const {openResourceExport}=await import("./export-note");const {workspaceStore}=await import("./workspace-store");(this.app as App&{setting?:{close():void}}).setting?.close();openResourceExport(this.app,[file],workspaceStore(this.app)?.scope||"all");}));}),
       ]),
       group(["Reset", "恢复默认"], [
         row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {

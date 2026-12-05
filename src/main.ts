@@ -156,7 +156,7 @@ export default class CompressedObsidian extends Plugin {
     }});
     this.addCommand({
       id: "export-note",
-      name: tr("Export current note", "导出当前笔记"),
+      name: tr("Export and share current note", "导出并共享当前笔记"),
       checkCallback: checking => {
         const file = this.app.workspace.getActiveFile();
         if (!file) return false;
@@ -210,7 +210,7 @@ export default class CompressedObsidian extends Plugin {
 
   private async openExport(file: TFile): Promise<void> {
     const { openResourceExport } = await import("./export-note");
-    openResourceExport(this.app,[file],this.workspaceController?.store.scope||ROOT_SCOPE,"editor");
+    openResourceExport(this.app,[file],this.workspaceController?.store.scope||ROOT_SCOPE);
   }
 
   private updateChromeFlags(){

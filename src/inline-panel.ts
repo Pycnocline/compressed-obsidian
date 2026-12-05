@@ -42,7 +42,7 @@ function isMobileDrawer(value:unknown):value is WorkspaceMobileDrawer {
 }
 function visible(el:HTMLElement){
   const r=el.getBoundingClientRect(),win=el.ownerDocument.defaultView!;
-  return r.width>80&&r.height>80&&r.right>0&&r.bottom>0&&r.left<win.innerWidth&&r.top<win.innerHeight&&getComputedStyle(el).visibility!=="hidden";
+  return r.width>80&&r.height>80&&r.right>0&&r.bottom>0&&r.left<win.innerWidth&&r.top<win.innerHeight&&win.getComputedStyle(el).visibility!=="hidden";
 }
 export class InlinePanel {
   readonly modalEl:HTMLElement;
@@ -59,12 +59,13 @@ export class InlinePanel {
   private drawerEl?:HTMLElement;
   private wasCollapsed=false;
   private restoreTab?:WorkspaceLeaf;
+  private restoreLeft?:WorkspaceMobileDrawer;
   private swipeCleanup?:()=>void;
   private closed=true;
   private mounted=false;
   private key=(e:KeyboardEvent)=>{if(e.key==="Escape"&&!e.isComposing){e.preventDefault();e.stopPropagation();this.close();}};
   constructor(readonly app:App,private surface:Surface="workspace"){
-    this.modalEl=document.createElement("section");this.modalEl.className="cw-action-page";
+    this.modalEl=activeDocument.createElement("section");this.modalEl.className="cw-action-page";
     const header=this.headerEl=this.modalEl.createDiv({cls:"cw-action-header"});
     const back=header.createEl("button",{cls:"cw-action-back",attr:{"aria-label":tr("Back","返回"),type:"button"}});setIcon(back,"chevron-left");back.onclick=()=>this.close();
     this.titleEl=header.createEl("h3");
@@ -75,7 +76,8 @@ export class InlinePanel {
     if(!this.closed)return;
     activePanels.get(this.app)?.close(false);
     this.closed=false;activePanels.set(this.app,this);
-    this.previous=document.activeElement instanceof HTMLElement?document.activeElement:undefined;
+    const active=this.modalEl.ownerDocument.activeElement;
+    this.previous=active?.instanceOf(HTMLElement)?active:undefined;
     void this.openSurface().catch(error=>{
       console.warn("Compressed Obsidian: cannot open action page",error);
       this.close(false);new Notice(tr("Could not open the action page.","无法打开操作页。"));
@@ -101,6 +103,8 @@ export class InlinePanel {
     }
     if(this.surface==="editor"&&isMobileDrawer(right)){
       this.drawer=right;this.wasCollapsed=right.collapsed;
+      const left=workspace.leftSplit;
+      if(isMobileDrawer(left)&&!left.collapsed)this.restoreLeft=left;
       workspace.iterateAllLeaves(leaf=>{
         if(leaf.parent===right&&leaf.view.containerEl.closest(".workspace-drawer-active-tab-content")&&visible(leaf.view.containerEl))this.restoreTab=leaf;
       });
@@ -117,15 +121,16 @@ export class InlinePanel {
       if(!host)throw Error("Action drawer host unavailable");
       this.mount(host);return;
     }
-    const view=workspace.activeLeaf?.view;
-    const hosts=[...document.querySelectorAll<HTMLElement>(".compressed-workspace-host")].filter(visible);
+    const view=workspace.getActiveViewOfType(ItemView);
+    const doc=this.modalEl.ownerDocument;
+    const hosts=[...doc.querySelectorAll<HTMLElement>(".compressed-workspace-host")].filter(visible);
     let host=this.surface==="workspace"?hosts[0]:undefined;
     if(!host&&this.surface==="workspace"){
       const leaf=workspace.getLeavesOfType(WORKSPACE_VIEW)[0];
       if(leaf){await workspace.revealLeaf(leaf);await leaf.loadIfDeferred();if(this.closed)return;host=leaf.view.containerEl.querySelector<HTMLElement>(".compressed-workspace-host")||undefined;}
     }
     const fallback=view?.containerEl.querySelector<HTMLElement>(".view-content");
-    host=host||(fallback&&visible(fallback)?fallback:undefined)||hosts[0]||document.querySelector<HTMLElement>(".workspace-leaf.mod-active .view-content")||undefined;
+    host=host||(fallback&&visible(fallback)?fallback:undefined)||hosts[0]||doc.querySelector<HTMLElement>(".workspace-leaf.mod-active .view-content")||undefined;
     if(!host)throw Error("No available work surface");
     this.mount(host);
   }
@@ -156,7 +161,7 @@ export class InlinePanel {
     for(const row of this.contentEl.querySelectorAll<HTMLElement>(".setting-item")){
       const info=row.querySelector<HTMLElement>(":scope > .setting-item-info"),control=row.querySelector<HTMLElement>(":scope > .setting-item-control");
       if(!control)continue;
-      const group=!info?.textContent?.trim()&&control.children.length>0&&Array.from(control.children).every(e=>e instanceof HTMLButtonElement&&!e.classList.contains("clickable-icon"));
+      const group=!info?.textContent?.trim()&&control.children.length>0&&Array.from(control.children).every(e=>e.instanceOf(HTMLButtonElement)&&!e.classList.contains("clickable-icon"));
       row.classList.toggle("cw-action-buttons",!!group);
       control.classList.toggle("modal-button-container",!!group);
       if(group)for(const button of control.querySelectorAll("button"))button.classList.toggle("mod-cancel",button.textContent?.trim()===tr("Cancel","取消"));
@@ -170,8 +175,8 @@ export class InlinePanel {
     this.host?.classList.remove("cw-has-action");
     const modal=this.desktopModal;this.desktopModal=undefined;modal?.close();
     if(this.mounted){this.mounted=false;this.onClose();}
-    const leaf=this.ownedLeaf,drawer=this.drawer;
-    this.ownedLeaf=undefined;this.drawer=undefined;
+    const leaf=this.ownedLeaf,drawer=this.drawer,left=this.restoreLeft;
+    this.ownedLeaf=undefined;this.drawer=undefined;this.restoreLeft=undefined;
     if(leaf){
       const view=leaf.view;if(view instanceof ActionDrawerView)view.release=undefined;
       // Do not collapse an unrelated tab if the user already switched away.
@@ -179,6 +184,7 @@ export class InlinePanel {
       if(drawer&&!drawer.collapsed&&ownTab&&this.wasCollapsed)drawer.collapse();
       leaf.detach();
       if(restore&&drawer&&!drawer.collapsed&&!this.wasCollapsed&&this.restoreTab?.parent===drawer)void this.app.workspace.revealLeaf(this.restoreTab);
+      else if(restore&&ownTab&&left?.collapsed)left.expand();
     }
     if(restore&&this.previous?.isConnected&&this.previous!==this.modalEl.ownerDocument.body)this.previous.focus({preventScroll:true});
   }

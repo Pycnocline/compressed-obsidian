@@ -1,3 +1,4 @@
+import {readDeviceSecret} from "./device-secrets";
 import {App,Platform,requestUrl} from "obsidian";
 import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,nativeSettings,nativeSecretId,automaticAgentNamespace,type AgentSettings,type AgentNote,type AgentNoteRef,type AgentState,type AgentSummary,type AgentProvider} from "./agent-config";
 import runnerSource from "../agent-server/server.mjs?raw";
@@ -77,8 +78,9 @@ export class AgentTransport{
   async connect(config:AgentSettings){
     if(this.disposed)throw Error("Agent transport disposed");
     this.disconnect();
-    if(config.location==="native"||config.location==="local"&&!this.local.available){
-      const native=nativeSettings(config.native),key=this.app.secretStorage?.getSecret(await nativeSecretId(native))||"";
+    if(config.location==="local"&&!this.local.available)throw Error(tr("Desktop CLI is unavailable on this platform. Choose the on-device model API or a remote runner.","当前平台不支持桌面 CLI，请选择本机模型 API 或远程运行端。"));
+    if(config.location==="native"){
+      const native=nativeSettings(config.native),key=readDeviceSecret(this.app,await nativeSecretId(native));
       if(this.disposed)throw Error("Agent transport disposed");
       if(!native.model||!key)throw Error(tr("Configure a model and API key in Agent collaboration settings.","请在智能体协作设置中配置模型和 API 密钥。"));
       const identity=JSON.stringify(native);
@@ -101,7 +103,7 @@ export class AgentTransport{
       let localIdentity=this.app.loadLocalStorage("cw-agent-vault-identity");
       if(typeof localIdentity!=="string"||!validAgentNamespace(localIdentity)){localIdentity=crypto.randomUUID();this.app.saveLocalStorage("cw-agent-vault-identity",localIdentity);}
       const namespace=validAgentNamespace(config.namespace)?config.namespace:await automaticAgentNamespace(this.syncUrl(),localIdentity);
-      const token=this.app.secretStorage?.getSecret(await agentSecretId(url))||"";
+      const token=readDeviceSecret(this.app,await agentSecretId(url));
       if(this.disposed)throw Error("Agent transport disposed");
       if(!validAgentToken(token))throw Error(tr("Save the runner access token in settings.","请在设置中保存运行端访问令牌。"));
       this.connection={url,token,namespace};

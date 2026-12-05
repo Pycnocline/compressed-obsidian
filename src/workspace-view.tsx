@@ -441,7 +441,7 @@ function PhysicalDirectory({store,open,initialPath,revision}:{store:WorkspaceSto
       addMenu(menu,tr("Open in new tab","在新标签页打开"),"external-link",()=>isMetadata(file.path)?store.app.workspace.getLeaf("tab").openFile(file):openDocumentResource(store.app,file,store.app.workspace.getLeaf("tab")));
       if(!isMetadata(file.path)){
         addMenu(menu,externalOpenLabel(),"arrow-up-right",()=>openExternalFile(store.app,file));
-        addMenu(menu,tr("Export and share","导出并共享"),"share-2",async()=>{const {openResourceExport}=await import("./export-note");openResourceExport(store.app,[file],PHYSICAL_SCOPE+file.parent?.path,"workspace");});
+        addMenu(menu,tr("Export and share","导出并共享"),"share-2",async()=>{const {openResourceExport}=await import("./export-note");openResourceExport(store.app,[file],PHYSICAL_SCOPE+(file.parent?.path||""));});
         addMenu(menu,tr("Add to folder or project","加入文件夹或项目"),"folder-plus",()=>new CollectionPicker(store,c=>store.addMembers(c.id,[store.resourceFor(file).id])).open(),locked);
         addMenu(menu,tr("Copy resource link","复制资源链接"),"link",()=>navigator.clipboard.writeText(store.link(file,store.app.workspace.getActiveFile()?.path||"",false)));
       }
@@ -683,7 +683,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const createCollection=(parent?:string)=>new CollectionEditor(store,undefined,parent,next=>navigate(COLLECTION_SCOPE+next.id)).open();
   const importFiles=async(files:File[])=>{for(const file of files)await store.importFile(file,scope);new Notice(tr("Resources imported","资源已导入"));};
   const relation=(r:Resource,folder:CollectionRecord)=>{store.addMembers(folder.id,[r.id]);};
-  const exportResources=async(ids:string[],name?:string)=>{const files=ids.map(id=>store.fileFor(id)).filter((file):file is TFile=>!!file);const {openResourceExport}=await import("./export-note");openResourceExport(store.app,files,scope,"workspace",name);};
+  const exportResources=async(ids:string[],name?:string)=>{const files=ids.map(id=>store.fileFor(id)).filter((file):file is TFile=>!!file);const {openResourceExport}=await import("./export-note");openResourceExport(store.app,files,scope,name);};
   const tagParent=(tag:string)=>tag.includes("/")?tag.slice(0,tag.lastIndexOf("/")):"";
   const folderParent=(folder:CollectionRecord)=>folder.parent||"";
   const collectionDragType="application/x-compressed-collection";

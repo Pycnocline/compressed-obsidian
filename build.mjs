@@ -14,6 +14,17 @@ export const options = {
   charset: "utf8",
   external: ["obsidian"],
   plugins: [optionalLibraries(),{
+    name: "jszip-browser-only",
+    setup(builder) {
+      // JSZip ships a browserify UMD bundle whose fallback loader probes
+      // Node's stream module. Obsidian mobile reports even a caught probe.
+      // Keep its internal browser modules, but isolate the host require.
+      builder.onLoad({filter:/[\\/]jszip[\\/]dist[\\/]jszip\.min\.js$/},async args=>({
+        contents:"(function(require){\n"+await readFile(args.path,"utf8")+"\n}).call(this,undefined);",
+        loader:"js",watchFiles:[args.path],
+      }));
+    },
+  },{
     name: "agent-runner-source",
     setup(builder) {
       builder.onResolve({filter:/\.mjs\?raw$/}, args => ({path:resolve(args.resolveDir,args.path.slice(0,-4)),namespace:"runner-source"}));
@@ -22,7 +33,9 @@ export const options = {
   },{
     name: "obsidian-codemirror",
     setup(builder) {
-      builder.onResolve({ filter: /^@codemirror\/view$/ }, args => {
+      builder.onResolve({ filter: /^@codemirror\/(?:state|view)$/ }, args => {
+        // Host extensions and transaction annotations must use host identities.
+        // Standalone embedded editors keep their bundled CodeMirror runtime.
         if (args.importer.endsWith("obsidian-editor.tsx")) {
           return { path: args.path, external: true };
         }

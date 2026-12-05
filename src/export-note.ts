@@ -1,6 +1,6 @@
 import { InlinePanel } from "./inline-panel";
 import { workspaceStore, ROOT_SCOPE } from "./workspace-store";
-import { Notice, Setting, Platform, type App, type TFile } from "obsidian";
+import { MarkdownView, Notice, Setting, Platform, type App, type TFile } from "obsidian";
 import { exportSource, safeExportName } from "./export-assets";
 import { portableText, renderExport, standaloneHtml } from "./export-render";
 import { tr } from "./settings";
@@ -35,9 +35,10 @@ export async function buildNoteExport(app: App, document: Document, file: TFile,
 type Prepared = {file:File;sourceIds:string[]};
 export async function prepareResourceExports(app:App,document:Document,files:TFile[],format:ExportFormat,includeAttachments:boolean,read:(file:TFile)=>Promise<string>,progress:(done:number,total:number)=>void,cancelled:()=>boolean){
   const store=workspaceStore(app),prepared:Prepared[]=[],missing:string[]=[];
-  for(const [index,file] of [...new Map(files.map(f=>[f.path,f])).values()].entries()){
+  const unique=[...new Map(files.map(f=>[f.path,f])).values()];
+  for(const [index,file] of unique.entries()){
     if(cancelled())throw Error(tr("Export cancelled","已取消导出"));
-    progress(index,files.length);
+    progress(index,unique.length);
     const title=store?.titleFor(file)||file.basename;
     const sourceIds=store?[store.resourceFor(file).id]:[];
     if(file.extension!=="md"){
@@ -53,7 +54,7 @@ export async function prepareResourceExports(app:App,document:Document,files:TFi
       prepared.push({file:deliveryFile(basename+".zip",await zip.generateAsync({type:"arraybuffer",compression:"DEFLATE"})),sourceIds});
     }else prepared.push({file:deliveryFile(name,result.content),sourceIds});
   }
-  progress(files.length,files.length);
+  progress(unique.length,unique.length);
   return {prepared,missing};
 }
 async function bundle(files:Prepared[],name:string):Promise<Prepared>{
@@ -75,7 +76,7 @@ export class ExportPanel extends InlinePanel {
   private delivery?:Delivery;
   private prepared:Prepared[]=[];
   private busy=false;
-  constructor(app:App,private files:TFile[],private read:(file:TFile)=>Promise<string>,private scope=ROOT_SCOPE,surface:"editor"|"workspace"="editor",private name?:string){super(app,surface);}
+  constructor(app:App,private files:TFile[],private read:(file:TFile)=>Promise<string>,private scope=ROOT_SCOPE,private name?:string){super(app,"editor");}
   onOpen(){
     this.modalEl.classList.add("cw-export-panel");
     this.setTitle(this.files.length===1?tr("Export resource","导出资源"):tr("Export resources","批量导出"));
@@ -97,16 +98,17 @@ export class ExportPanel extends InlinePanel {
   private async prepare(){
     if(this.busy)return;
     const generation=++this.generation;this.busy=true;this.contentEl.empty();
-    const status=this.contentEl.createEl("p",{cls:"cw-export-progress",text:tr("Preparing files…","正在生成文件…")});
-    const bar=this.contentEl.createEl("progress",{attr:{max:String(this.files.length),value:"0"}});
+    const status=this.contentEl.createEl("p",{cls:"cw-export-progress",attr:{role:"status","aria-live":"polite"},text:tr("Preparing files…","正在生成文件…")});
+    const bar=this.contentEl.createEl("progress",{attr:{max:String(this.files.length),value:"0","aria-label":tr("Export progress","导出进度")}});
     new Setting(this.contentEl).addButton(b=>b.setButtonText(tr("Cancel","取消")).onClick(()=>{this.generation++;this.busy=false;this.renderOptions();}));
     try{
       const {prepared,missing}=await prepareResourceExports(this.app,this.contentEl.ownerDocument,this.files,this.format,this.includeAttachments,this.read,(done,total)=>{bar.value=done;status.textContent=tr("Preparing files","正在生成文件")+" "+done+"/"+total;},()=>generation!==this.generation);
       if(generation!==this.generation)return;
-      this.prepared=this.asZip&&prepared.length>1?[await bundle(prepared,this.name||tr("Resources","资源"))]:prepared;
-      const delivery=await prepareDelivery(this.prepared.map(x=>x.file),this.contentEl.ownerDocument);
+      const result=this.asZip&&prepared.length>1?[await bundle(prepared,this.name||tr("Resources","资源"))]:prepared;
+      if(generation!==this.generation)return;
+      const delivery=await prepareDelivery(result.map(x=>x.file),this.contentEl.ownerDocument);
       if(generation!==this.generation){await delivery.dispose();return;}
-      this.delivery=delivery;this.renderReady(missing);
+      this.prepared=result;this.delivery=delivery;this.renderReady(missing);
     }catch(error){
       if(generation===this.generation){new Notice(tr("Could not prepare export: ","生成导出失败：")+(error as Error).message);this.renderOptions();}
     }finally{if(generation===this.generation)this.busy=false;}
@@ -131,10 +133,14 @@ export class ExportPanel extends InlinePanel {
   }
   onClose(){this.generation++;this.busy=false;void this.delivery?.dispose();this.delivery=undefined;this.prepared=[];super.onClose();}
 }
-export function openResourceExport(app:App,files:TFile[],scope:string,surface:"editor"|"workspace"="workspace",name?:string){
+export function openResourceExport(app:App,files:TFile[],scope:string,name?:string){
   const read=async(file:TFile)=>{
-    for(const leaf of app.workspace.getLeavesOfType("markdown")){const view=leaf.view as import("obsidian").MarkdownView;if(view.file===file&&view.getMode()==="source"){return view.editor.getValue();}}
+    const current=app.workspace.getActiveViewOfType(MarkdownView);
+    const editing=(view:unknown):view is MarkdownView=>view instanceof MarkdownView&&view.file===file&&view.getMode()==="source";
+    if(editing(current))return current.editor.getValue();
+    for(const leaf of app.workspace.getLeavesOfType("markdown"))if(editing(leaf.view))return leaf.view.editor.getValue();
     return app.vault.cachedRead(file);
   };
-  if(files.length)new ExportPanel(app,files,read,scope,surface,name).open();
+  const unique=[...new Map(files.map(f=>[f.path,f])).values()];
+  if(unique.length)new ExportPanel(app,unique,read,scope,name).open();
 }

@@ -1,3 +1,4 @@
+import {readDeviceSecret} from "./device-secrets";
 import {App,Platform,requestUrl} from "obsidian";
 import {tr,type EditorSettings} from "./settings";
 
@@ -58,7 +59,7 @@ async function serverOfficePdf(app:App,server:string,bytes:ArrayBuffer,ext:strin
   const encoder=new TextEncoder(),head=encoder.encode("--"+boundary+"\r\nContent-Disposition: form-data; name=\"files\"; filename=\"document."+ext+"\"\r\nContent-Type: application/octet-stream\r\n\r\n"),tail=encoder.encode("\r\n--"+boundary+"--\r\n");
   const body=new Uint8Array(head.length+bytes.byteLength+tail.length);body.set(head);body.set(new Uint8Array(bytes),head.length);body.set(tail,head.length+bytes.byteLength);
   const headers:Record<string,string>={Accept:"application/pdf"};
-  const auth=app.secretStorage?.getSecret(await officeAuthKey(endpoint));if(auth){if(!/^(?:Bearer|Basic) [^\r\n]+$/.test(auth))throw Error("Invalid conversion service authorization");headers.Authorization=auth;}
+  const auth=readDeviceSecret(app,await officeAuthKey(endpoint));if(auth){if(!/^(?:Bearer|Basic) [^\r\n]+$/.test(auth))throw Error("Invalid conversion service authorization");headers.Authorization=auth;}
   const response=await requestUrl({url:new URL("forms/libreoffice/convert",endpoint).href,method:"POST",contentType:"multipart/form-data; boundary="+boundary,headers,body:body.buffer,throw:false});
   if(response.status!==200)throw Error(tr("Conversion service returned HTTP ","转换服务返回 HTTP ")+response.status);
   return checkedPdf(response.arrayBuffer);
