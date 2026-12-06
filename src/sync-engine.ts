@@ -70,6 +70,13 @@ export class SyncEngine {
   get busy(){return this.running;}
   get checkpointLoaded(){return this.state!==undefined;}
   get lastSync(){return this.state?.lastSync??0;}
+  private publishedCache?:{entries:Entry[];paths:Set<string>};
+  hasPublishedPath(url:string,path:string){
+    const entries=this.state?.baselines.find(b=>b.url===url)?.entries;
+    if(!entries)return false;
+    if(this.publishedCache?.entries!==entries)this.publishedCache={entries,paths:new Set(entries.map(e=>e.path))};
+    return this.publishedCache.paths.has(path);
+  }
   get pendingChanges(){return this.dirty.size>0||this.invalidated;}
   get lastBackup(){return this.state?.lastBackup??0;}
   mark(path:string){if(validKey(path,true))this.dirty.set(path,++this.revision);}

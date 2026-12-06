@@ -22,7 +22,8 @@ export function turnIssuer(config){
 export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
   const issueTurn=turnIssuer(turn);
   const wss=new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false,maxFragments:4096});
-  const rooms=new Map(),peers=new Map(),identities=new Map();
+  const rooms=new Map(),peers=new Map(),identities=new Map(),watchers=new Map();
+  const notifyHead=(namespace,etag)=>{for(const ws of watchers.get(namespace)??[])send(ws,{type:"head-changed",etag});};
   function queue(room,fn){const p=room.queue.catch(()=>{}).then(fn);room.queue=p;return p;}
   function roomFor(namespace,id){
     const key=namespace+"/"+id;
@@ -87,6 +88,7 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
         promote(room);
         if(!room.clients.size)rooms.delete(room.key);
       });
+      if(context==="watch"){const set=watchers.get(namespace);set?.delete(ws);if(!set?.size)watchers.delete(namespace);}
       if(peerRoom){
         peerRoom.clients.delete(id);
         if(peerRoom.host===id)peerRoom.host=null;
@@ -105,6 +107,12 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
           if(msg.type!=="auth"||typeof msg.username!=="string"||msg.username.length>128||typeof msg.password!=="string"||msg.password.length>4096||!await authenticate(namespace,msg.username,msg.password))throw Error("Unauthorized");
           if(closed||ws.readyState!==1||!active(namespace))return;
           authenticated=true;identities.set(ws,{namespace,username:msg.username});clearTimeout(authTimer);
+          if(msg.mode==="watch"&&msg.version===2){
+            context="watch";let set=watchers.get(namespace);
+            if(!set){set=new Set();watchers.set(namespace,set);}
+            if(set.size>=MAX_CLIENTS)throw Error("Too many version watchers");
+            set.add(ws);send(ws,{type:"watch-ready",version:2});return;
+          }
           if(msg.mode==="probe"){send(ws,{type:"probe-ok",version:2});return;}
           if(msg.mode==="collab"&&token.test(msg.room)){
             if(msg.version!==2)throw Error("Upgrade the collaboration plugin to protocol 2");
@@ -141,6 +149,7 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
           }
           throw Error("Unknown real-time protocol");
         }
+        if(context==="watch")throw Error("Version watch is read only");
         if(context==="peer"){
           const target=peerRoom.clients.get(msg.to);
           if(msg.type!=="signal"||!target||msg.to===id||(peerRoom.hosts.has(id)===peerRoom.hosts.has(msg.to))||typeof msg.data!=="string"||msg.data.length>65536)throw Error("Invalid peer signal");
@@ -176,7 +185,7 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
   });
   const close=()=>{for(const ws of wss.clients)ws.terminate();wss.close();};
   server.on("close",close);
-  return {close,revoke:async(username,namespace,purge=false)=>{
+  return {close,notifyHead,revoke:async(username,namespace,purge=false)=>{
     for(const [ws,identity] of identities)if((!username||identity.username===username)&&(!namespace||identity.namespace===namespace)){
       if(purge)ws.terminate();else ws.close(1008,"Access revoked");
     }

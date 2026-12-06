@@ -202,7 +202,7 @@ export class SyncSettingsView {
     const syncInterval=scheduleFields.createDiv();
     number(syncInterval,tr("Sync interval (minutes)","同步间隔（分钟）"),"syncMinutes",1,1440);
     const remotePoll=scheduleFields.createDiv();
-    number(remotePoll,tr("Remote check interval (seconds)","远端检查间隔（秒）"),"pollSeconds",2,60);
+    number(remotePoll,tr("Remote check interval (seconds)","远端检查间隔（秒）"),"pollSeconds",2,60,tr("Active interval. Idle checks back off; supported self-hosted servers send change notifications. Local edits and returning to the app restore fast checks.","活跃检查间隔；空闲时降低轮询频率，支持的自建服务端主动通知版本变化。本地修改或返回应用时恢复快速检查。"));
     heading(syncSection,tr("3. Synchronization scope","3. 同步范围"));
     const syncScope=syncSection.createDiv();
     const syncAdvanced=details(syncSection,tr("Advanced sync options","高级同步选项"));

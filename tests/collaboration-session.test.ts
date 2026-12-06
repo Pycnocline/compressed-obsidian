@@ -100,8 +100,79 @@ test("a committed bootstrap with a lost acknowledgement is recognized after repl
   const data=sockets[0].sent.find(x=>x.type==="update").data;
   sockets[0].error();await wait(()=>sockets.length===2,"retry");
   sockets[1].open();sockets[1].frame({type:"hello",version:2});sockets[1].frame({type:"update",seq:1,data});sockets[1].frame({type:"ready",seq:1});
-  await wait(()=>s.editable&&sockets[1].sent.some(x=>x.type==="update"),"own committed seed replayed");
-  sockets[1].frame({type:"ack",id:sockets[1].sent.find(x=>x.type==="update").id,seq:2});
-  await wait(()=>s.confirmed,"replayed bootstrap confirmed");
+  await wait(()=>s.confirmed&&s.editable,"own committed seed replayed without redundant upload");
+  assert(!sockets[1].sent.some(x=>x.type==="update"),"already committed state is not uploaded again");
   assert.equal(s.doc.get("root",Y.XmlText).toString(),"seed");assert.equal(s.failure,"");
+});
+
+test("solo typing batches encrypted updates and flushes before leaving; peer arrival switches to low latency",async t=>{
+  const {s,sockets,start}=setup();t.after(()=>s.dispose());await start();const socket=sockets[0];await ready(socket,s);
+  const root=s.doc.get("root",Y.XmlText);
+  const count=()=>socket.sent.filter(x=>x.type==="update").length;
+  const initial=count();
+  for(let i=0;i<60;i++){root.insert(root.length,"x");await sleep(10);}
+  assert.equal(count(),initial,"no per-keystroke or 200ms solo uploads");
+  assert.equal(s.confirmed,false,"unacknowledged batch is not confirmed");
+  const drained=s.flush();await wait(()=>count()===initial+1,"one merged encrypted update");
+  const batch=socket.sent.filter(x=>x.type==="update").at(-1);
+  const cipher=await RoomCrypto.create(config);
+  const replica=new Y.Doc();t.after(()=>replica.destroy());
+  for(const frame of socket.sent.filter(x=>x.type==="update"))Y.applyUpdate(replica,await cipher.open(frame.data,"update"));
+  assert.equal(replica.get("root",Y.XmlText).toString(),"seed"+"x".repeat(60));
+  socket.frame({type:"ack",id:batch.id,seq:2});await drained;
+  assert(s.confirmed);
+  const remote=new Y.Doc();t.after(()=>remote.destroy());
+  const {Awareness,encodeAwarenessUpdate}=await import("y-protocols/awareness");
+  const presence=new Awareness(remote);t.after(()=>presence.destroy());
+  presence.setLocalState({name:"Peer",color:"#112233"});
+  socket.frame({type:"awareness",peer:"peer",client:remote.clientID,data:await cipher.seal(encodeAwarenessUpdate(presence,[remote.clientID]),"awareness")});
+  await wait(()=>s.members.some(m=>m.name==="Peer"),"peer arrival");
+  const before=count();
+  root.insert(root.length,"!");root.insert(root.length,"!");
+  await wait(()=>count()===before+1,"interactive merged update",500);
+  socket.frame({type:"ack",id:socket.sent.filter(x=>x.type==="update").at(-1).id,seq:3});
+  await wait(()=>s.confirmed,"peer update confirmed");
+  await sleep(150);
+  const cursors=()=>socket.sent.filter(x=>x.type==="awareness").length;
+  const old=cursors();
+  for(let i=0;i<40;i++)s.awareness.setLocalStateField("cursor",i);
+  await sleep(200);
+  assert(cursors()<=old+2,"coalesced cursor presence");
+});
+
+test("a cached acknowledged room does not upload its full state on reopening; pending insert and delete are recovered",async t=>{
+  const cipher=await RoomCrypto.create(config),remote=new Y.Doc();
+  t.after(()=>remote.destroy());
+  const text=remote.get("root",Y.XmlText);
+  text.insert(0,"seed");
+  remote.getMap("compressed-markdown-projections-v1").set(await sha256(textBytes("seed")),1);
+  const full=Y.encodeStateAsUpdate(remote);
+  const frame=await cipher.seal(full,"update");
+  const local=new Y.Doc();t.after(()=>local.destroy());Y.applyUpdate(local,full);
+  const localRoot=local.get("root",Y.XmlText);
+  const cases=[{name:"unchanged",snapshot:full,expected:"seed"},{name:"pending",snapshot:undefined,expected:"eed!"}];
+  localRoot.delete(0,1);localRoot.insert(3,"!");
+  cases[1].snapshot=Y.encodeStateAsUpdate(local);
+  for(const item of cases){
+    const cache=await cipher.seal(item.snapshot!,"cache"),socket=new Socket();
+    const s=new CollaborationSession(config,()=>({read:async()=>cache,write:async()=>{}}),()=>socket as unknown as WebSocket);
+    try{
+      await s.start(()=>{throw Error("must replay existing room");},()=>{},"seed",()=>s.doc.get("root",Y.XmlText).toString());
+      socket.open();socket.frame({type:"hello",version:2});socket.frame({type:"update",seq:1,data:frame});socket.frame({type:"ready",seq:1});
+      await wait(()=>s.editable,item.name+" replay");
+      if(item.name==="unchanged"){
+        assert(s.confirmed);await sleep(50);assert(!socket.sent.some(x=>x.type==="update"));
+      }else{
+        await wait(()=>socket.sent.some(x=>x.type==="update"),"pending delta");
+        const sent=socket.sent.find(x=>x.type==="update");
+        const delta=await cipher.open(sent.data,"update");
+        assert(delta.byteLength<item.snapshot!.byteLength,"pending delta is smaller than complete snapshot");
+        const replica=new Y.Doc();
+        try{Y.applyUpdate(replica,full);Y.applyUpdate(replica,delta);assert.equal(replica.get("root",Y.XmlText).toString(),item.expected);}
+        finally{replica.destroy();}
+        socket.frame({type:"ack",id:sent.id,seq:2});await wait(()=>s.confirmed,"pending acknowledged");
+      }
+      assert.equal(s.doc.get("root",Y.XmlText).toString(),item.expected);
+    }finally{s.dispose();}
+  }
 });

@@ -71,6 +71,10 @@ export class CollaborationSession {
   closing=false;
   private batch:Uint8Array[]=[];
   private batchTimer?:ReturnType<typeof scheduleTimeout>;
+  private batchBytes=0;
+  private awarenessTimer?:ReturnType<typeof scheduleTimeout>;
+  private awarenessSentAt=0;
+  private lastAwarenessState="";
   private presencePublished=false;
   private readonly projections=this.doc.getMap<number>("compressed-markdown-projections-v1");
   private initialSource="";
@@ -96,6 +100,7 @@ export class CollaborationSession {
   private provisionalSeed?:number;
   private ready=false;
   private cached?:Uint8Array;
+  private replayDoc?:Y.Doc;
   private saveTimer?:ReturnType<typeof scheduleTimeout>;
   private retryTimer?:ReturnType<typeof scheduleTimeout>;
   private retry=1000;
@@ -153,7 +158,7 @@ export class CollaborationSession {
     socket.onopen=socket.onmessage=socket.onerror=socket.onclose=null;
     try{socket.close(4000,"Reconnect");}catch{/* browser may still be opening */}
     if(this.pending.size||this.batch.length)this.dirty=true;
-    this.pending.clear();this.ready=false;this.clearBatch();
+    this.pending.clear();this.ready=false;this.clearBatch();this.clearAwareness();this.clearReplay();
     for(const client of this.remoteClients.values())removeAwarenessStates(this.awareness,[client],REMOTE);
     this.remoteClients.clear();
     this.connectionFailure=stage;
@@ -223,8 +228,9 @@ export class CollaborationSession {
   }
   private connect(){
     if(this.closed||this.status==="error")return;
-    this.ready=false;this.sequence=0;this.pending.clear();this.sinceCompact=0;this.presencePublished=false;
-    this.clearBatch();
+    this.ready=false;this.sequence=0;this.pending.clear();this.sinceCompact=0;this.presencePublished=false;this.lastAwarenessState="";this.awarenessSentAt=0;this.clearAwareness();
+    this.clearBatch();this.clearReplay();
+    if(this.cached||this.initialized||this.dirty){this.replayDoc=new Y.Doc();}
     // A synchronous constructor error is a configuration failure, not a
     // transport timeout. Do not produce an unhandled timer rejection.
     let socket:WSLike;
@@ -267,7 +273,7 @@ export class CollaborationSession {
     if(message.type==="waiting"){this.progress(socket,"waiting");this.setStatus("waiting");return;}
     if(message.type==="bootstrap"){
       // Only the server-elected initializer can seed the document.
-      this.progress(socket,"bootstrap");this.bootstrapping=true;
+      this.progress(socket,"bootstrap");this.clearReplay();this.bootstrapping=true;
       try{
         if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;await this.verifySource(socket);}
         else if(this.doc.get("root",Y.XmlText).length===0){
@@ -292,6 +298,7 @@ export class CollaborationSession {
         // Recreate only the hidden candidate, never overwrite the draft.
         this.abort("Another collaborator initialized the room during reconnect; retrying with the retained local draft.",false);return;
       }
+      if(!this.ready&&this.replayDoc)Y.applyUpdate(this.replayDoc,update);
       Y.applyUpdate(this.doc,update,REMOTE);
       this.sequence=message.seq;this.sinceCompact++;return;
     }
@@ -304,7 +311,18 @@ export class CollaborationSession {
       if(!this.current(socket))return;
       this.clearWatchdog();this.retry=this.timing.retry;this.connectionFailure=undefined;this.phase="online";
       this.ready=true;this.initialized=true;this.provisionalSeed=undefined;
-      if(this.dirty&&!this.pending.size)this.queueUpdate(Y.encodeStateAsUpdate(this.doc));
+      if(this.dirty&&!this.pending.size){
+        const state=Y.encodeStateAsUpdate(this.doc),replay=this.replayDoc;
+        if(replay){
+          // The replay is the server's acknowledged state, not a guessed
+          // sequence. A byte-identical cached state needs no upload at all.
+          // For a changed cache send missing structures and the deletion set.
+          const received=Y.encodeStateAsUpdate(replay);
+          if(state.byteLength===received.byteLength&&state.every((byte,i)=>byte===received[i]))this.dirty=false;
+          else this.queueUpdate(Y.encodeStateAsUpdate(this.doc,Y.encodeStateVector(replay)));
+        }else this.queueUpdate(state);
+      }
+      this.clearReplay();
       this.setStatus("online");this.publishAwareness();this.scheduleSave();return;
     }
     if(message.type==="ack"){
@@ -340,17 +358,16 @@ export class CollaborationSession {
     if(origin===REMOTE||origin===CACHE||this.bootstrapping)return;
     this.dirty=true;
     if(this.ready){
-      if(this.remoteClients.size)this.queueUpdate(update);
-      else {
-        // Retain character-level CRDT operations; combine their wire frames
-        // while no other editor is listening.
-        this.batch.push(update);
-        if(this.batch.length>=128)this.flushBatch();
-        else if(this.batchTimer===undefined)this.batchTimer=scheduleTimeout(()=>this.flushBatch(),200);
-      }
+      // Solo edits are still durable and confirmed, but need no per-keystroke
+      // network round trip. With peers, keep a short interactive batch.
+      if(this.batchBytes+update.byteLength>512*1024)this.flushBatch();
+      this.batch.push(update);this.batchBytes+=update.byteLength;
+      if(this.batch.length>=128||this.batchBytes>=512*1024)this.flushBatch();
+      else if(this.batchTimer===undefined)this.batchTimer=scheduleTimeout(()=>this.flushBatch(),this.remoteClients.size?45:1800);
     }
   };
-  private clearBatch(){cancelTimeout(this.batchTimer);this.batchTimer=undefined;this.batch=[];}
+  private clearReplay(){this.replayDoc?.destroy();this.replayDoc=undefined;}
+  private clearBatch(){cancelTimeout(this.batchTimer);this.batchTimer=undefined;this.batch=[];this.batchBytes=0;}
   private flushBatch(){
     const batch=this.batch;this.clearBatch();
     if(batch.length&&this.ready&&!this.closed)this.queueUpdate(Y.mergeUpdates(batch));
@@ -375,12 +392,25 @@ export class CollaborationSession {
   }
   private onAwareness=({added,updated,removed}:{added:number[];updated:number[];removed:number[]},origin:unknown)=>{
     if(origin===REMOTE||this.closed)return;
-    if([...added,...updated,...removed].includes(this.doc.clientID))this.publishAwareness();
+    if([...added,...updated,...removed].includes(this.doc.clientID))this.scheduleAwareness();
     this.emit();
   };
+  private clearAwareness(){cancelTimeout(this.awarenessTimer);this.awarenessTimer=undefined;}
+  private scheduleAwareness(){
+    if(!this.ready||this.closed||this.presencePublished&&!this.remoteClients.size)return;
+    // Yjs renews clocks even when the state has not changed. Send at most
+    // one cursor frame per 120 ms and retain the 15s presence heartbeat
+    // when peers exist (Yjs expires remote awareness after 30s).
+    if(this.awarenessTimer===undefined)this.awarenessTimer=scheduleTimeout(()=>{
+      this.awarenessTimer=undefined;this.publishAwareness();
+    },Math.max(0,120-(Date.now()-this.awarenessSentAt)));
+  }
   private publishAwareness(force=false){
     if(!this.ready||this.closed||!force&&this.presencePublished&&!this.remoteClients.size)return;
-    this.presencePublished=true;
+    this.clearAwareness();
+    const state=JSON.stringify(this.awareness.getLocalState());
+    if(!force&&this.presencePublished&&state===this.lastAwarenessState&&Date.now()-this.awarenessSentAt<12000)return;
+    this.presencePublished=true;this.lastAwarenessState=state;this.awarenessSentAt=Date.now();
     const socket=this.socket,update=encodeAwarenessUpdate(this.awareness,[this.doc.clientID]);
     this.sends=this.sends.then(async()=>{
       const data=await this.cipher!.seal(update,"awareness");
@@ -417,7 +447,7 @@ export class CollaborationSession {
   dispose(){
     if(this.closed)return;
     const confirmed=this.confirmed;
-    this.closed=true;this.closing=true;this.clearWatchdog();this.clearBatch();this.statusChanged=undefined;cancelTimeout(this.retryTimer);cancelTimeout(this.saveTimer);cancelTimeout(this.projectionTimer);
+    this.closed=true;this.closing=true;this.clearWatchdog();this.clearBatch();this.clearAwareness();this.clearReplay();this.statusChanged=undefined;cancelTimeout(this.retryTimer);cancelTimeout(this.saveTimer);cancelTimeout(this.projectionTimer);
     void this.save();this.awareness.setLocalState(null);this.socket?.close(1000,"Leaving");
     this.awareness.destroy();this.doc.destroy();this.setStatus("closed");this.listeners.clear();this.onDispose?.(confirmed);
   }

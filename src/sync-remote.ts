@@ -87,6 +87,7 @@ export class WebDavRepository {
   }
   trackAppliedVersions(){this.trackSynchronized=true;}
   acknowledgeAppliedVersion(){this.trackSynchronized=true;this.synchronizedEtag=this.cachedHead?.etag;}
+  isAppliedVersion(etag:string){return (this.trackSynchronized?this.synchronizedEtag:this.cachedHead?.etag)===etag;}
   async changed():Promise<boolean>{
     const previous=this.trackSynchronized?this.synchronizedEtag:this.cachedHead?.etag;
     if(!previous)return true;

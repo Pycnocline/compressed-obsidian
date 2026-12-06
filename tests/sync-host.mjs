@@ -327,11 +327,17 @@ try{
       await host.ev("app.setting.close()");
     }
     await wait(()=>Promise.all([a.ev("window.__full>0&&!"+controller+".busy"),b.ev("window.__full>0&&!"+controller+".busy")]).then(x=>x.every(Boolean)),"initial scheduled scans",45000);
+    await wait(()=>Promise.all([a,b].map(host=>host.ev(controller+".versionWatch?.ready&&!"+controller+".busy"))).then(x=>x.every(Boolean)),"self-host version notifications connected");
     await sleep(2500);
     const before=await b.ev("({full:window.__full,delta:window.__delta})");
-    await sleep(5000);
+    let headRequests=0;
+    const countHead=req=>{if(/\/head\.json$/.test(req.url??"")&&["HEAD","GET"].includes(req.method))headRequests++;};
+    server.prependListener("request",countHead);
+    try{await sleep(7500);}finally{server.removeListener("request",countHead);}
     const after=await b.ev("({full:window.__full,delta:window.__delta})");
     assert.deepEqual(after,before,"idle polling must not enumerate vault");
+    assert(headRequests<=1,"both connected idle hosts must avoid repeated head requests, observed "+headRequests);
+    console.log("PASS idle self-host version watch HTTP checks:",headRequests,"in 7.5 seconds across two hosts");
     await modify(a,"Start.md","automatic live change\n");
     await wait(async()=>await disk(b,"Start.md")==="automatic live change\n","automatic propagation",30000);
     assert.equal(await b.ev("window.__full"),before.full);assert(await b.ev("window.__delta")>before.delta);

@@ -180,6 +180,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
               await rename(temp,headPath);
             });
           }finally{await unlink(temp).catch(e=>{if(!missing(e))throw e;});}
+          realtime.notifyHead(namespace,'"'+digest(head)+'"');
           let deleted=0,bytes=0;
           const cutoff=Date.now()-gcGraceMs;
           for(const file of existing){
@@ -246,6 +247,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
           await rename(tmp,path);
           const next=await tag(path,name);
           end(current?204:201,{ETag:next.tag});
+          if(!meta&&name==="head.json")realtime.notifyHead(namespace,next.tag);
         }));
       }finally{await handle?.close().catch(()=>{});await unlink(tmp).catch(()=>{});}
     }catch(error){if(!res.headersSent)end(error?.message==="SIZE_LIMIT"?413:500);else res.destroy();}

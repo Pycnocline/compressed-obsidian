@@ -1,3 +1,5 @@
+import {VersionWatch} from "./sync-watch";
+import {TrafficSchedule,hasRetryableDeferred} from "./sync-traffic";
 import {observeDocuments} from "./workspace-documents";
 import {parseRecord,isList,isRecord,isString} from "./data-validation.ts";
 import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
@@ -39,12 +41,17 @@ export class SyncController extends Component{
   private nextArchive=Infinity;
   private nextSync=Infinity;
   private nextPoll=Infinity;
+  private nextProfile=Infinity;
   private nextChange=Infinity;
   private nextRetry=Infinity;
   private retryDelay=5000;
   private lastGcAttempt=0;
   private pluginFingerprint?:string;
-  private readonly debounce=1200;
+  private readonly debounce=1800;
+  private readonly traffic=new TrafficSchedule();
+  private versionWatch?:VersionWatch;
+  private notifiedVersion?:string;
+  private watchEpoch=0;
   private session=new Map<string,Credentials>();
   private peers=new Map<"sync"|"backup",{key:string;link:ActivePeer}>();
   private peerStarts=new Map<"sync"|"backup",{key:string;promise:Promise<ActivePeer>}>();
@@ -309,11 +316,11 @@ export class SyncController extends Component{
     const vault=this.app.vault;
     const mark=(f:unknown)=>{
       if(!this.ready)return;
-      if(f instanceof TFile){if(isSyncRecovery(f.path))return;this.engine.mark("vault/"+f.path);}else if(f instanceof TFolder){if(isSyncRecovery(f.path))return;this.engine.invalidate();}
+      if(f instanceof TFile){if(isSyncRecovery(f.path))return;this.engine.mark("vault/"+f.path);if(this.collaborationOwnsPublishedFile(f.path))return;}else if(f instanceof TFolder){if(isSyncRecovery(f.path))return;this.engine.invalidate();}
       this.queueChange();
     };
     this.registerEvent(vault.on("create",mark));this.registerEvent(vault.on("modify",mark));
-    this.registerEvent(vault.on("delete",f=>{mark(f);}));
+    this.registerEvent(vault.on("delete",f=>{if(!this.ready)return;if(f instanceof TFile&&!isSyncRecovery(f.path)){this.engine.mark("vault/"+f.path);this.queueChange();}else mark(f);}));
     this.registerEvent(vault.on("rename",(file,old)=>{
       if(!this.ready)return;
       if(isSyncRecovery(old)||isSyncRecovery(file.path)){
@@ -341,25 +348,26 @@ export class SyncController extends Component{
     }));
     this.registerEvent(this.app.workspace.on("editor-change",(_editor,info)=>{
       const path=info.file?.path;
-      if(this.ready&&path&&this.isCollaborating(path)){this.engine.mark("vault/"+path);this.queueChange();}
+      if(this.ready&&path&&this.isCollaborating(path)){this.engine.mark("vault/"+path);if(!this.collaborationOwnsPublishedFile(path))this.queueChange();}
     }));
-    this.registerEvent(this.app.workspace.on("layout-change",()=>{if(this.report?.deferred.length)this.queueChange();this.scheduleAutoCollaboration();}));
-    this.registerEvent(this.app.workspace.on("file-open",()=>{if(this.report?.deferred.length)this.queueChange();this.scheduleAutoCollaboration();}));
+    this.registerEvent(this.app.workspace.on("layout-change",()=>{if(hasRetryableDeferred(this.report))this.queueChange();this.scheduleAutoCollaboration();}));
+    this.registerEvent(this.app.workspace.on("file-open",()=>{if(hasRetryableDeferred(this.report))this.queueChange();this.scheduleAutoCollaboration();}));
     this.registerEvent(this.app.workspace.on("active-leaf-change",()=>this.scheduleAutoCollaboration()));
     observeDocuments(this,this.app,doc=>{
-      const focusout=()=>{if(this.report?.deferred.length)this.queueChange();};
-      const visibility=()=>{if(doc.visibilityState==="visible"&&this.liveSync){this.nextPoll=Math.max(this.graceUntil,Date.now(),this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);this.reschedule();}};
+      const focusout=()=>{if(hasRetryableDeferred(this.report))this.queueChange();};
+      const visibility=()=>{if(doc.visibilityState==="visible"&&this.liveSync){this.traffic.activity();this.nextPoll=Math.max(this.graceUntil,Date.now(),this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);this.reschedule();}};
       doc.addEventListener("focusout",focusout);doc.addEventListener("visibilitychange",visibility);
       return ()=>{doc.removeEventListener("focusout",focusout);doc.removeEventListener("visibilitychange",visibility);};
     });
     this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);void this.startPeerHosts();this.scheduleAutoCollaboration();});
   }
-  onunload(){this.disposed=true;this.cancelled=true;cancelTimeout(this.autoJoinTimer);this.collaborationGeneration++;if(this.timer!==undefined)cancelTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();}
+  onunload(){this.disposed=true;this.closeVersionWatch();this.cancelled=true;cancelTimeout(this.autoJoinTimer);this.collaborationGeneration++;if(this.timer!==undefined)cancelTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();}
   configure(config:SyncConfig){
     config=readSyncConfig(config);
     const changed=JSON.stringify(config)!==JSON.stringify(this.config);
     if(!changed)return;
     const old=this.config;this.config={...config};
+    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||!this.liveSync)this.closeVersionWatch();
     if(JSON.stringify(old.profilePlugins)!==JSON.stringify(config.profilePlugins)||old.profileData!==config.profileData)this.pluginFingerprint=undefined;
     if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region||old.s3AddressStyle!==config.s3AddressStyle||old.p2pTopology!==config.p2pTopology||old.p2pRole!==config.p2pRole||old.p2pStun!==config.p2pStun||old.p2pRelayOnly!==config.p2pRelayOnly){this.closePeer("sync");this.remotes.delete("sync");this.report=undefined;this.lastRemoteCheck=0;this.lastCompletedSync=0;this.fileSyncError="";}
     if(old.backupUrl!==config.backupUrl||old.backupUsername!==config.backupUsername||old.allowHttp!==config.allowHttp||old.backupBackend!==config.backupBackend||old.backupS3Region!==config.backupS3Region||old.backupS3AddressStyle!==config.backupS3AddressStyle||old.backupP2pTopology!==config.backupP2pTopology||old.backupP2pRole!==config.backupP2pRole||old.backupP2pStun!==config.backupP2pStun||old.backupP2pRelayOnly!==config.backupP2pRelayOnly){this.closePeer("backup");this.remotes.delete("backup");}
@@ -372,10 +380,43 @@ export class SyncController extends Component{
   }
   private get archiveAutomatically(){return this.config.autoBackup&&this.config.archiveScheduled&&!!this.config.backupUrl;}
   private get liveSync(){return this.config.autoSync&&this.config.liveSync&&!!this.config.url;}
+  private closeVersionWatch(){this.watchEpoch++;this.versionWatch?.close();this.versionWatch=undefined;this.notifiedVersion=undefined;}
+  private pollInterval(){
+    const doc=this.app.workspace.rootSplit.doc;
+    return this.traffic.pollMs(this.config.pollSeconds,doc.visibilityState!=="visible",!!this.versionWatch?.ready);
+  }
+  private async ensureVersionWatch(){
+    if(this.disposed||!this.liveSync||this.config.syncBackend!=="selfhost"||this.versionWatch)return;
+    const config=this.settings,epoch=this.watchEpoch;
+    try{
+      const credentials=await this.credentials(config,"sync");
+      if(this.disposed||epoch!==this.watchEpoch||!this.liveSync||this.versionWatch)return;
+      const changed=(etag?:string)=>{
+        if(this.disposed||epoch!==this.watchEpoch)return;
+        if(etag&&this.remotes.get("sync")?.repo.isAppliedVersion(etag))return;
+        this.notifiedVersion=etag;
+        this.traffic.activity();
+        this.nextPoll=Math.min(this.nextPoll,Math.max(this.graceUntil,Date.now(),this.retryDelay>5000?this.nextRetry:0));
+        this.reschedule();
+      };
+      this.versionWatch=new VersionWatch(realtimeUrl(config.url,config.allowHttp),config.username,credentials.password,changed,()=>{
+        if(this.disposed||epoch!==this.watchEpoch)return;
+        // On disconnect, revert immediately to conditional polling.
+        if(!this.versionWatch?.ready){this.traffic.activity();this.nextPoll=Math.min(this.nextPoll,Date.now()+this.pollInterval());this.reschedule();}
+      });
+      this.versionWatch.start();
+    }catch{/* The normal polling path owns credential and connection errors. */}
+  }
+  private collaborationOwnsPublishedFile(path:string){
+    if(!this.paused.has(path)||!this.config.url)return false;
+    const url=this.remotes.get("sync")?.repo.url;
+    if(!url)return false;
+    return this.engine.hasPublishedPath(url,"vault/"+path);
+  }
   private queueChange(){
     if(this.config.url)this.emit();
     if(!this.liveSync||!this.ready||this.disposed)return;
-    this.nextChange=Math.max(this.graceUntil,Math.min(this.nextChange,Date.now()+this.debounce),this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);
+    this.nextChange=Math.max(this.graceUntil,this.traffic.localDue(Date.now()),this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);
     this.reschedule();
   }
   private reschedule(reset=false){
@@ -387,9 +428,10 @@ export class SyncController extends Component{
       this.nextArchive=this.archiveAutomatically?this.nextBackup:Infinity;
       this.nextSync=this.config.autoSync&&this.config.url?Math.max(this.graceUntil,now+1000):Infinity;
       this.nextPoll=this.liveSync?this.nextSync:Infinity;
-      this.nextChange=Infinity;this.nextRetry=Infinity;this.retryDelay=5000;
+      this.nextProfile=this.liveSync&&this.config.profilePlugins.length?this.nextSync:Infinity;
+      this.nextChange=Infinity;this.nextRetry=Infinity;this.retryDelay=5000;this.traffic.reset();
     }
-    const next=Math.min(this.nextBackup,this.nextArchive,this.nextSync,this.nextPoll,this.nextChange,this.nextRetry);
+    const next=Math.min(this.nextBackup,this.nextArchive,this.nextSync,this.nextPoll,this.nextProfile,this.nextChange,this.nextRetry);
     if(Number.isFinite(next))this.timer=scheduleTimeout(()=>void this.tick(),Math.min(2147483647,Math.max(500,next-now)));
   }
   private async tick(){
@@ -425,18 +467,26 @@ export class SyncController extends Component{
           this.nextSync=known&&state.lastSync?Math.max(now,state.lastSync+interval):now;
           due=now>=this.nextSync;
         }
-        if(local)this.nextChange=Infinity;
+        if(local){this.nextChange=Infinity;this.traffic.consumeChange();}
         if(retry)this.nextRetry=Infinity;
         let remoteChanged=false,pluginChanged=false;
+        // Plugin settings may change without a vault event. Keep their
+        // local-only fingerprint cadence independent of network polling.
+        if(this.liveSync&&this.config.profilePlugins.length&&now>=this.nextProfile){
+          this.nextProfile=Math.max(now+this.config.pollSeconds*1000,this.retryDelay>5000&&Number.isFinite(this.nextRetry)?this.nextRetry:0);
+          const fingerprint=await this.source.profiles.fingerprint(this.config.profilePlugins,this.config.profileData);
+          pluginChanged=this.pluginFingerprint!==undefined&&this.pluginFingerprint!==fingerprint;
+          this.pluginFingerprint=fingerprint;
+          if(pluginChanged&&this.retryDelay>5000&&Number.isFinite(this.nextRetry)&&now<this.nextRetry){this.nextChange=Math.min(this.nextChange,this.nextRetry);pluginChanged=false;}
+        }
         if(this.liveSync&&now>=this.nextPoll){
-          this.nextPoll=now+this.config.pollSeconds*1000;
-          if(this.config.profilePlugins.length){
-            const fingerprint=await this.source.profiles.fingerprint(this.config.profilePlugins,this.config.profileData);
-            pluginChanged=this.pluginFingerprint!==undefined&&this.pluginFingerprint!==fingerprint;
-            this.pluginFingerprint=fingerprint;
-          }
+          const notified=this.notifiedVersion;this.notifiedVersion=undefined;
+          this.nextPoll=now+this.pollInterval();
           if(!due&&!local&&!retry&&!pluginChanged&&!this.busy){
-            remoteChanged=await (await this.remote()).changed();
+            const remote=await this.remote();
+            remoteChanged=notified!==undefined&&remote.isAppliedVersion(notified)?false:await remote.changed();
+            if(remoteChanged)this.traffic.activity();else this.traffic.unchanged();
+            this.nextPoll=this.notifiedVersion?Date.now():Date.now()+this.pollInterval();
             this.lastRemoteCheck=Date.now();this.fileSyncError="";this.emit();
           }
         }
@@ -445,16 +495,22 @@ export class SyncController extends Component{
           try{
             const report=await this.sync(undefined,false,!due);
             if(this.liveSync){
-              this.nextPoll=Date.now()+this.config.pollSeconds*1000;
-              if(report.deferred.length||report.errors.length){this.nextRetry=Date.now()+30000;}
+              if(report.pushed||report.pulled||report.merged)this.traffic.activity();
+              this.nextPoll=Date.now()+this.pollInterval();
+              // Notifications arriving during a sync cannot be overwritten by
+              // the next idle deadline. Ignore only our own acknowledged ETag.
+              if(this.notifiedVersion&&!this.remotes.get("sync")?.repo.isAppliedVersion(this.notifiedVersion))this.nextPoll=Date.now();
+              else this.notifiedVersion=undefined;
+              if(hasRetryableDeferred(report)||report.errors.length){this.nextRetry=Date.now()+30000;}
               if(report.followup)this.nextChange=Date.now()+this.debounce;
             }
             this.retryDelay=5000;
+            if(this.liveSync)void this.ensureVersionWatch();
           }catch(e){
             console.warn("Compressed sync:",String(e));
-            this.nextChange=Infinity;
+            this.nextChange=Infinity;this.traffic.consumeChange();
             if(e instanceof RemoteThrottle)this.nextSync=Math.max(this.nextSync,e.retryAt);
-            if(this.liveSync){this.nextPoll=Infinity;this.nextRetry=Date.now()+this.retryDelay;this.retryDelay=Math.min(this.retryDelay*2,120000);}
+            if(this.liveSync){this.nextPoll=Infinity;this.nextRetry=Math.max(Date.now()+this.retryDelay,e instanceof RemoteThrottle?e.retryAt:0);this.retryDelay=Math.min(this.retryDelay*2,120000);}
           }
         }
       }
@@ -474,8 +530,8 @@ export class SyncController extends Component{
       if(this.config.autoBackup)this.nextBackup=now+this.config.backupMinutes*60000;
       if(this.archiveAutomatically)this.nextArchive=now+60000;
       if(this.config.autoSync)this.nextSync=Math.max(now+this.config.syncMinutes*60000,e instanceof RemoteThrottle?e.retryAt:0);
-      this.nextChange=Infinity;this.nextPoll=Infinity;
-      if(this.liveSync){this.nextRetry=now+this.retryDelay;this.retryDelay=Math.min(this.retryDelay*2,120000);}
+      this.nextChange=Infinity;this.traffic.consumeChange();this.nextPoll=Infinity;
+      if(this.liveSync){this.nextRetry=Math.max(now+this.retryDelay,e instanceof RemoteThrottle?e.retryAt:0);this.retryDelay=Math.min(this.retryDelay*2,120000);}
     }finally{this.scheduling=false;this.reschedule();}
   }
   private endpoint(config:SyncConfig,purpose:"sync"|"backup"|"collaboration"){
@@ -511,7 +567,7 @@ export class SyncController extends Component{
     this.session.set(id,credentials);
     const saved=writeDeviceSecret(this.app,"compressed-sync-"+id+"-password",credentials.password);
     if(saved)writeDeviceSecret(this.app,"compressed-sync-"+id+"-phrase",managed?"":credentials.passphrase);
-    if(purpose!=="collaboration"){this.closePeer(purpose);this.remotes.delete(purpose);}this.reschedule(true);this.emit();void this.startPeerHosts();
+    if(purpose!=="collaboration"){this.closePeer(purpose);this.remotes.delete(purpose);if(purpose==="sync")this.closeVersionWatch();}this.reschedule(true);this.emit();void this.startPeerHosts();
     return saved;
   }
   private async credentials(config:SyncConfig,purpose:"sync"|"backup"|"collaboration",optional=false):Promise<Credentials>{
