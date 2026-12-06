@@ -41,15 +41,28 @@ export default class CompressedObsidian extends Plugin {
   private noteCount?:NoteCountBridge;
 
   async onload(): Promise<void> {
-    // The stylesheet owns the title guard; all host windows share its lifecycle.
-    for(const doc of workspaceDocuments(this.app))doc.body.classList.add("cw-title-initializing");
+    // Obsidian may load styles.css after async plugin initialization starts.
+    // A tiny constructed stylesheet prevents an initial physical title flash.
+    const guards=new Map<Document,CSSStyleSheet>();
+    const guard=(doc:Document)=>{
+      const win=doc.defaultView;
+      if(!win?.CSSStyleSheet||!doc.adoptedStyleSheets)return;
+      try{
+        const sheet=new win.CSSStyleSheet();
+        sheet.replaceSync("body.cw-title-initializing :is(.inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text),body.cw-title-initializing .markdown-source-view .metadata-container{visibility:hidden!important}");
+        doc.adoptedStyleSheets=[...doc.adoptedStyleSheets,sheet];guards.set(doc,sheet);
+      }catch{/* Older WebViews use the packaged stylesheet. */}
+    };
+    for(const doc of workspaceDocuments(this.app)){guard(doc);doc.body.classList.add("cw-title-initializing");}
+    this.register(()=>{for(const [doc,sheet] of guards)doc.adoptedStyleSheets=doc.adoptedStyleSheets.filter(s=>s!==sheet);guards.clear();});
     this.register(()=>{for(const doc of workspaceDocuments(this.app))doc.body.classList.remove("cw-title-initializing","cw-workspace-disabled","cw-editor-disabled");});
     try{this.editorSettings = this.savedSettings = loadSettings(await this.loadData());}
     catch(error){for(const doc of workspaceDocuments(this.app))doc.body.classList.remove("cw-title-initializing");throw error;}
     observeDocuments(this,this.app,doc=>{
+      if(!guards.has(doc))guard(doc);
       this.updateChromeFlags(doc);
       if(!this.editorSettings.workspaceEnabled)doc.body.classList.remove("cw-title-initializing");
-      return ()=>doc.body.classList.remove("cw-title-initializing","cw-workspace-disabled","cw-editor-disabled");
+      return ()=>{const sheet=guards.get(doc);if(sheet){doc.adoptedStyleSheets=doc.adoptedStyleSheets.filter(s=>s!==sheet);guards.delete(doc);}doc.body.classList.remove("cw-title-initializing","cw-workspace-disabled","cw-editor-disabled");};
     });
     registerInlinePanels(this);
     this.documentViews=this.addChild(new DocumentViews(this,this.app,()=>this.editorSettings));

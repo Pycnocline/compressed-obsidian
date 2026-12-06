@@ -63,11 +63,11 @@ export class InlinePanel {
   private swipeCleanup?:()=>void;
   private closed=true;
   private mounted=false;
-  private key=(e:KeyboardEvent)=>{if(e.key==="Escape"&&!e.isComposing){e.preventDefault();e.stopPropagation();this.close();}};
+  private key=(e:KeyboardEvent)=>{if(e.key==="Escape"&&!e.isComposing){e.preventDefault();e.stopPropagation();this.back();}};
   constructor(readonly app:App,private surface:Surface="workspace"){
     this.modalEl=activeDocument.createElement("section");this.modalEl.className="cw-action-page";
     const header=this.headerEl=this.modalEl.createDiv({cls:"cw-action-header"});
-    const back=header.createEl("button",{cls:"cw-action-back",attr:{"aria-label":tr("Back","返回"),type:"button"}});setIcon(back,"chevron-left");back.onclick=()=>this.close();
+    const back=header.createEl("button",{cls:"cw-action-back",attr:{"aria-label":tr("Back","返回"),type:"button"}});setIcon(back,"chevron-left");back.onclick=()=>this.back();
     this.titleEl=header.createEl("h3");
     this.contentEl=this.modalEl.createDiv({cls:"cw-action-content"});
   }
@@ -75,7 +75,7 @@ export class InlinePanel {
   open(){
     if(!this.closed)return;
     activePanels.get(this.app)?.close(false);
-    this.closed=false;activePanels.set(this.app,this);
+    this.closed=false;this.modalEl.classList.remove("cw-action-returning");activePanels.set(this.app,this);
     const active=this.modalEl.ownerDocument.activeElement;
     this.previous=active?.instanceOf(HTMLElement)?active:undefined;
     void this.openSurface().catch(error=>{
@@ -140,7 +140,7 @@ export class InlinePanel {
     if(!this.desktopModal)host.classList.add("cw-has-action");host.append(this.modalEl);
     this.modalEl.classList.toggle("cw-in-drawer",!!this.drawerEl);
     if(!this.desktopModal)this.modalEl.addEventListener("keydown",this.key);
-    if(this.drawerEl)this.swipeCleanup=installSwipeBack(this.modalEl,()=>!this.closed,()=>this.close());
+    if(this.drawerEl)this.swipeCleanup=installSwipeBack(this.modalEl,()=>!this.closed,()=>this.back());
     this.observer=new MutationObserver(()=>{
       if(!this.modalEl.isConnected||!host.isConnected||this.drawer?.collapsed||this.drawerEl?.style.display==="none")this.close(false);
     });
@@ -164,6 +164,17 @@ export class InlinePanel {
       control.classList.toggle("modal-button-container",!!group);
       if(group)for(const button of control.querySelectorAll("button"))button.classList.toggle("mod-cancel",button.textContent?.trim()===tr("Cancel","取消"));
     }
+  }
+  private back(){
+    if(this.closed||this.modalEl.classList.contains("cw-action-returning"))return;
+    const win=this.modalEl.ownerDocument.defaultView;
+    if(!this.drawerEl||this.desktopModal||win?.matchMedia("(prefers-reduced-motion: reduce)").matches){this.close();return;}
+    // Animate the actual outgoing page to the right, not the incoming
+    // previous page from the right. Keep the surface mounted until settled.
+    this.swipeCleanup?.();this.swipeCleanup=undefined;
+    const animation=this.modalEl.animate([{opacity:1,transform:"translateX(0)"},{opacity:0,transform:"translateX(64px)"}],{duration:170,easing:"ease-out"});
+    this.modalEl.classList.add("cw-action-returning");
+    void animation.finished.catch(()=>{}).then(()=>this.close());
   }
   close(restore=true){
     if(this.closed)return;this.closed=true;

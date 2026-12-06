@@ -1,3 +1,5 @@
+import {observeDocuments} from "./workspace-documents";
+import {domInstance} from "./dom-types";
 import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {Component,Setting,setIcon,Notice,type App,type WorkspaceLeaf,type Command,type EventRef} from "obsidian";
 import {InlinePanel} from "./inline-panel";
@@ -36,6 +38,22 @@ export class Dashboard extends Component{
     this.registerEvent(this.app.workspace.on("file-open",this.schedule));
     const internal=(this.app as App&{internalPlugins?:{on?:(event:string,cb:()=>void)=>EventRef}}).internalPlugins;
     if(internal?.on)this.registerEvent(internal.on("change",this.schedule));
+    observeDocuments(this,this.app,doc=>{
+      const click=(event:MouseEvent)=>{
+        if(!this.settings().dashboardEnabled||!doc.body.classList.contains("is-mobile")||!domInstance(event.target,Element)||!event.target.closest(".mobile-navbar-action-new-tab"))return;
+        const workspace=this.app.workspace,active=workspace.getMostRecentLeaf(workspace.rootSplit);
+        if(active?.getViewState().type!=="empty"||!active.view.containerEl.querySelector(".cwd-dashboard"))return;
+        const parent=active.parent as unknown as import("obsidian").WorkspaceSplit&{children?:unknown[]};
+        if(!Array.isArray(parent.children)||!parent.children.includes(active))return;
+        event.preventDefault();event.stopImmediatePropagation();
+        runWorkspace(async()=>{
+          const leaf=workspace.createLeafInParent(parent,parent.children!.length);
+          await workspace.revealLeaf(leaf);workspace.setActiveLeaf(leaf,{focus:false});this.schedule();
+        });
+      };
+      doc.addEventListener("click",click,true);
+      return ()=>doc.removeEventListener("click",click,true);
+    });
     this.unsubscribe=this.store.subscribe(this.schedule);
     this.app.workspace.onLayoutReady(this.schedule);
   }

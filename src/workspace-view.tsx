@@ -585,7 +585,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   };
   useLayoutEffect(()=>{
     const root=calendarRef.current;if(!root||!calendar)return;
-    return installSwipeBack(root,()=>true,direction=>shiftMonth(direction==="left"?1:-1));
+    return installSwipeBack(root,()=>true,direction=>shiftMonth(direction==="left"?1:-1),"both");
   },[calendar,store.calendarPosition]);
   const lastMonth=useRef(+month);
   useLayoutEffect(()=>{
@@ -640,11 +640,9 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
       if(r?.available&&!r.archived&&r.kind==="note")runWorkspace(()=>openFile(r,next));
     }
   };
-  const swipeDirection=useRef<"left"|"right"|undefined>(undefined);
-  const backToNavigation=(direction?:"left"|"right")=>{swipeDirection.current=typeof direction==="string"?direction:undefined;navigate(scope,"nav",false);};
+  const backToNavigation=()=>navigate(scope,"nav",false);
   // Keep the original navigation panel mounted, including scroll position.
-  // Both directions are accepted in the phone's resource list; neither
-  // gesture competes with the horizontal board/canvas or a form control.
+  // Return only with a rightward swipe; horizontal content remains independent.
   useEffect(()=>{
     const el=ref.current;if(!el||wide||pane!=="list")return;
     return installSwipeBack(el,()=>pane==="list",backToNavigation);
@@ -655,9 +653,9 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
     if(previous.scope===scope&&previous.pane===pane||!ref.current||window.matchMedia("(prefers-reduced-motion: reduce)").matches)return;
     const target=ref.current.querySelector<HTMLElement>(wide||pane==="list"?".cw-list-pane":".cw-nav-pane");
     if(!target)return;
-    const back=!wide&&pane==="nav",direction=swipeDirection.current;swipeDirection.current=undefined;
+    const back=!wide&&pane==="nav";
     const amplitude=mobile?Math.max(64,Math.min(132,target.clientWidth*.28)):22;
-    const distance=back?(direction==="left"?amplitude:-amplitude):amplitude;
+    const distance=back?-amplitude:amplitude;
     const animation=target.animate([{opacity:.55,transform:`translateX(${distance}px)`},{opacity:1,transform:"translateX(0)"}],{duration:mobile?290:180,easing:"cubic-bezier(.2,.75,.25,1)"});
     return()=>animation.cancel();
   },[scope,pane,wide,mobile]);

@@ -642,3 +642,5 @@ body.cw-title-initializing :is(.inline-title,.view-header-title,.workspace-tab-h
 body.cw-title-initializing .markdown-source-view .metadata-container{visibility:hidden!important}
 
 .cw-office-bold{font-weight:bold}.cw-office-medium{font-weight:600}.cw-office-italic{font-style:italic}.cw-office-underlined{text-decoration:underline}.cw-office-small{font-size:.75em}.cw-office-default-ink{color:#202124}
+
+.cw-action-returning{pointer-events:none;}

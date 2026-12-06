@@ -108,6 +108,19 @@ try{
     await send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:5});
     await openNote();
     await ev("app.workspace.leftSplit.collapse();app.workspace.rightSplit.collapse()");
+    if(width===402){
+      const tapPlus=async()=>{
+        const point=await wait(()=>ev('(()=>{const e=document.querySelector(".mobile-navbar-action-new-tab"),r=e?.getBoundingClientRect();if(!r||r.width<10)return false;const x=r.left+r.width/2,y=r.top+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:false;})()'),"visible native plus");
+        await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[point]});await sleep(60);
+        await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+      };
+      await tapPlus();await wait(()=>ev('app.workspace.getMostRecentLeaf()?.getViewState().type==="empty"&&!!document.querySelector(".workspace-leaf.mod-active .cwd-dashboard")'),"plus opens native dashboard");
+      const before=await ev('app.workspace.getLeavesOfType("empty").length');
+      await tapPlus();await wait(()=>ev('app.workspace.getLeavesOfType("empty").length==='+String(before+1)+'&&!!document.querySelector(".workspace-leaf.mod-active .cwd-dashboard")'),"plus adds another native tab even on dashboard");
+      await ev('for(const l of app.workspace.getLeavesOfType("empty"))l.detach()');
+      await openNote();await ev("app.workspace.leftSplit.collapse();app.workspace.rightSplit.collapse()");
+      console.log("PASS native mobile plus from note and empty dashboard");
+    }
     await sleep(250);
     await command();await wait(panel,"mobile command export");const expected=await geometry();console.log("mobile",width,expected);assert(expected.drawer&&!expected.left&&!expected.modal&&expected.count===1&&expected.actions===1);
     await closePanel(true);

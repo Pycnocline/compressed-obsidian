@@ -1427,13 +1427,19 @@ try {
         // Real touch, not synthetic click or touchend-only dispatch.
         const r=await ev('document.querySelector(".cw-count").getBoundingClientRect().toJSON()');
         const y=r.top+r.height/2;
-        const start={x:r.right-35,y},end={x:r.left+35,y};
+        // A leftward swipe must not act as back. Then verify rightward
+        // displacement and actual navigation via trusted touch events.
+        await swipe({x:r.right-35,y},{x:r.left+35,y});
+        assert(await ev('document.querySelector(".cw-workspace").classList.contains("cw-show-list")'),"left swipe does not navigate back");
+        if(await ev("app.workspace.leftSplit.collapsed"))await ev("app.workspace.leftSplit.expand()");
+        await delay(350);
+        const start={x:r.left+35,y},end={x:r.right-35,y};
         await send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[start]});
         await send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:(start.x+end.x)/2,y}]});
-        await waitFor(()=>ev('Math.abs(parseFloat(document.querySelector(".cw-workspace").style.getPropertyValue("--cw-swipe-x")))>35'),"visible swipe displacement");
+        await waitFor(()=>ev('parseFloat(document.querySelector(".cw-workspace").style.getPropertyValue("--cw-swipe-x"))>35'),"positive rightward swipe displacement");
         await send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[end]});
         await send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
-        await waitFor(()=>ev('document.querySelector(".cw-workspace").classList.contains("cw-show-nav")'),"left swipe returns to navigation");
+        await waitFor(()=>ev('document.querySelector(".cw-workspace").classList.contains("cw-show-nav")'),"right swipe returns to navigation");
         assert(await ev('!app.workspace.leftSplit.collapsed'),"drawer remains open after back");
       }
       await waitFor(()=>ev('!document.querySelector(".cw-nav-pane").getAnimations().some(a=>a.playState==="running")'),"navigation transition settled");
