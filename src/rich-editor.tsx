@@ -19,6 +19,7 @@ import { $createHeadingNode, $createQuoteNode } from "@lexical/rich-text";
 import { $insertNodeToNearestRoot } from "@lexical/utils";
 import { $setBlocksType } from "@lexical/selection";
 import { EditorChoice } from "./editor-choice";
+import { followNoteEnd } from "./editor-end-scroll";
 import { NativeCodeBlock } from "./editor-code-block";
 import { NativeImageToolbar, portableImagePlugin } from "./image-properties";
 import { tr, type EditorSettings } from "./settings";
@@ -121,6 +122,7 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
         options.toolbar,
       ),
     });
+    realm.pub(createRootEditorSubscription$, followNoteEnd);
   },
 });
 

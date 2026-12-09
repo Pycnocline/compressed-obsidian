@@ -176,3 +176,102 @@ test("a cached acknowledged room does not upload its full state on reopening; pe
     }finally{s.dispose();}
   }
 });
+
+
+test("an oversized checkpoint on a legacy service keeps editing and saves the encrypted cache",async t=>{
+  const cipher=await RoomCrypto.create(config),remote=new Y.Doc(),sockets:Socket[]=[];
+  let cache:string|undefined;
+  const s=new CollaborationSession(config,()=>({read:async()=>cache,write:async data=>{cache=data;}}),()=>{
+    const ws=new Socket();sockets.push(ws);return ws as unknown as WebSocket;
+  });
+  t.after(()=>{s.dispose();remote.destroy();});
+  const root=remote.get("root",Y.XmlText);
+  root.insert(0,"a".repeat(4*1024*1024));
+  remote.getMap("compressed-markdown-projections-v1").set(await sha256(textBytes("seed")),1);
+  const frames=[Y.encodeStateAsUpdate(remote)];
+  const vector=Y.encodeStateVector(remote);
+  root.insert(root.length,"b".repeat(4*1024*1024));
+  frames.push(Y.encodeStateAsUpdate(remote,vector));
+  const [first,second]=await Promise.all(frames.map(frame=>cipher.seal(frame,"update")));
+  // Replayed history has a full state above 8 MiB, but each update fits.
+  await s.start(()=>assert.fail("must replay"),()=>{},"seed",()=>"seed");
+  const socket=sockets[0];
+  socket.open();socket.frame({type:"hello",version:2});
+  socket.frame({type:"update",seq:1,data:first});
+  socket.frame({type:"update",seq:2,data:second});
+  const noop=await cipher.seal(Y.mergeUpdates([]),"update");
+  for(let seq=3;seq<=255;seq++)socket.frame({type:"update",seq,data:noop});
+  socket.frame({type:"ready",seq:255});
+  await wait(()=>s.confirmed,"legacy large history ready");
+  s.adopt();
+  const local=s.doc.get("root",Y.XmlText);
+  local.insert(local.length,"!");
+  const flushed=s.flush();
+  await wait(()=>socket.sent.some(x=>x.type==="update"),"local edit sent");
+  const edit=socket.sent.find(x=>x.type==="update");
+  socket.frame({type:"ack",id:edit.id,seq:256});
+  await flushed;
+  assert.equal(s.status,"online");
+  assert.equal(s.failure,"");
+  assert(!socket.sent.some(x=>x.type==="compact"));
+  assert(cache);
+  const restored=new Y.Doc();
+  try{
+    Y.applyUpdate(restored,await cipher.open(cache,"cache"));
+    const cached=restored.get("root",Y.XmlText);
+    assert.equal(cached.length,8*1024*1024+1);
+    assert.equal(cached.toString().slice(-2),"b!");
+  }finally{restored.destroy();}
+});
+
+
+test("a negotiated large update is persisted and replayed to an updated client",async t=>{
+  const {createServer}=await import("node:http");
+  const {mkdtemp,readFile,rm}=await import("node:fs/promises");
+  const {tmpdir}=await import("node:os");
+  const {join}=await import("node:path");
+  const {attachRealtime}=await import("../sync-server/realtime.mjs");
+  const dir=await mkdtemp(join(tmpdir(),"compressed-collaboration-"));
+  const server=createServer();
+  const relay=attachRealtime(server,{root:dir,authenticate:async()=>true});
+  const sessions:CollaborationSession[]=[];
+  t.after(async()=>{
+    for(const session of sessions)session.dispose();
+    relay.close();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await rm(dir,{recursive:true,force:true});
+  });
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const address=server.address();
+  assert(address&&typeof address!=="string");
+  const settings={...config,url:"http://127.0.0.1:"+address.port+"/vault/test/"};
+  const createSession=async()=>{
+    const session=new CollaborationSession(settings);
+    sessions.push(session);
+    await session.start(()=>session.doc.get("root",Y.XmlText).insert(0,"seed"),()=>{},"seed",()=>"seed");
+    await wait(()=>session.confirmed||session.failure,"service room ready");
+    assert.equal(session.failure,"");
+    return session;
+  };
+  const first=await createSession();
+  const root=first.doc.get("root",Y.XmlText);
+  for(const letter of ["a","b"]){
+    root.insert(root.length,letter.repeat(10*1024*1024));
+    await first.flush();
+  }
+  const cipher=await RoomCrypto.create(settings);
+  const path=join(dir,"test",".realtime",cipher.room+".jsonl");
+  const deadline=Date.now()+6000;
+  let lines:string[]=[];
+  while(Date.now()<deadline){
+    lines=(await readFile(path,"utf8")).trimEnd().split("\n");
+    if(lines.length===1&&JSON.parse(lines[0]).seq===3)break;
+    await sleep(100);
+  }
+  assert.equal(lines.length,1,"log growth triggers a single checkpoint");
+  assert.equal(JSON.parse(lines[0]).seq,3);
+  const second=await createSession();
+  const copied=second.doc.get("root",Y.XmlText);
+  assert.equal(copied.length,root.length);
+  assert.equal(copied.toString().slice(-1),"b");
+});

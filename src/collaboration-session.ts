@@ -4,10 +4,17 @@ import * as Y from "yjs";
 import {Awareness,applyAwarenessUpdate,encodeAwarenessUpdate,removeAwarenessStates} from "y-protocols/awareness";
 import type {Provider} from "@lexical/yjs";
 import {normalizeRemoteUrl,sha256,textBytes} from "./sync-model.ts";
-const MAX_UPDATE=8*1024*1024;
+const LEGACY_UPDATE_LIMIT=8*1024*1024;
+const MAX_UPDATE=32*1024*1024;
+const MAX_RESPONSE_LENGTH=Math.ceil((MAX_UPDATE+28)/3)*4+1024;
 const bytes=(a:Uint8Array)=>Uint8Array.from(a).buffer;
 function b64(a:Uint8Array){let s="";for(let i=0;i<a.length;i+=16384)s+=String.fromCharCode(...a.subarray(i,i+16384));return btoa(s);}
-function un64(s:string){if(s.length>12*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(s))throw Error("Invalid encrypted frame");return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
+function un64(value:string,limit:number){
+  if(value.length>Math.ceil((limit+28)/3)*4||!/^[A-Za-z0-9+/]+={0,2}$/.test(value))throw Error("Invalid encrypted frame");
+  const decoded=atob(value),result=new Uint8Array(decoded.length);
+  for(let i=0;i<decoded.length;i++)result[i]=decoded.charCodeAt(i);
+  return result;
+}
 export function realtimeUrl(value:string,allowHttp:boolean){
   const url=new URL(normalizeRemoteUrl(value,allowHttp));
   if(!/^\/vault\/[a-zA-Z0-9_-]{1,80}\/$/.test(url.pathname))throw Error("Real-time service must be a dedicated /vault/<name>/ URL");
@@ -28,14 +35,14 @@ export class RoomCrypto {
     new Uint8Array(material).fill(0);return new RoomCrypto(room,key);
   }
   async seal(data:Uint8Array,purpose:"update"|"awareness"|"cache"){
-    if(data.byteLength>MAX_UPDATE)throw Error("Collaboration document/update exceeds 8 MiB");
+    if(data.byteLength>MAX_UPDATE)throw Error("Collaboration state exceeds 32 MiB");
     const iv=crypto.getRandomValues(new Uint8Array(12));
     const cipher=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:textBytes(this.room+":"+purpose)},this.key,bytes(data)));
     const joined=new Uint8Array(12+cipher.length);joined.set(iv);joined.set(cipher,12);return b64(joined);
   }
-  async open(value:string,purpose:"update"|"awareness"|"cache"){
-    const encrypted=un64(value);
-    if(encrypted.length<28||encrypted.length>MAX_UPDATE+28)throw Error("Invalid collaboration frame length");
+  async open(value:string,purpose:"update"|"awareness"|"cache",limit=MAX_UPDATE){
+    const encrypted=un64(value,limit);
+    if(encrypted.length<28||encrypted.length>limit+28)throw Error("Invalid collaboration frame length");
     return new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM",iv:encrypted.subarray(0,12),additionalData:textBytes(this.room+":"+purpose)},this.key,bytes(encrypted.subarray(12))));
   }
 }
@@ -91,6 +98,8 @@ export class CollaborationSession {
   onDispose?: (confirmed:boolean)=>void;
   private sequence=0;
   private sinceCompact=0;
+  private updateLimit=LEGACY_UPDATE_LIMIT;
+  private compactAfter=0;
   private pending=new Set<string>();
   private dirty=false;
   private bootstrapping=false;
@@ -228,7 +237,7 @@ export class CollaborationSession {
   }
   private connect(){
     if(this.closed||this.status==="error")return;
-    this.ready=false;this.sequence=0;this.pending.clear();this.sinceCompact=0;this.presencePublished=false;this.lastAwarenessState="";this.awarenessSentAt=0;this.clearAwareness();
+    this.ready=false;this.sequence=0;this.pending.clear();this.sinceCompact=0;this.updateLimit=LEGACY_UPDATE_LIMIT;this.compactAfter=0;this.presencePublished=false;this.lastAwarenessState="";this.awarenessSentAt=0;this.clearAwareness();
     this.clearBatch();this.clearReplay();
     if(this.cached||this.initialized||this.dirty){this.replayDoc=new Y.Doc();}
     // A synchronous constructor error is a configuration failure, not a
@@ -241,13 +250,13 @@ export class CollaborationSession {
     socket.onopen=()=>{
       if(!this.current(socket))return;
       this.progress(socket,"authenticate");
-      try{this.send({type:"auth",mode:"collab",version:2,room:this.cipher!.room,username:this.config.username,password:this.config.password});}
+      try{this.send({type:"auth",mode:"collab",version:2,largeUpdates:true,room:this.cipher!.room,username:this.config.username,password:this.config.password});}
       catch{this.retryConnection(socket,"authenticate","WebSocket disconnected during authentication");}
     };
     socket.onmessage=event=>{
       this.receives=this.receives.then(async()=>{
         if(!this.current(socket))return;
-        if(typeof event.data!=="string"||event.data.length>12*1024*1024)throw Error("Invalid collaboration response");
+        if(typeof event.data!=="string"||event.data.length>MAX_RESPONSE_LENGTH)throw Error("Invalid collaboration response");
         await this.receive(parseRecord(event.data),socket);
       }).catch(e=>{if(this.current(socket))this.fail(e);});
     };
@@ -269,7 +278,11 @@ export class CollaborationSession {
   private async receive(message:DataRecord,socket:WSLike){
     if(!this.current(socket))return;
     if(message.type==="error")throw Error(isString(message.message)?message.message:"Real-time server rejected request");
-    if(message.type==="hello"){if(message.version!==2)throw Error("Upgrade the collaboration service to protocol 2");this.progress(socket,"replay");return;}
+    if(message.type==="hello"){
+      if(message.version!==2)throw Error("Upgrade the collaboration service to protocol 2");
+      if(message.largeUpdates===true)this.updateLimit=MAX_UPDATE;
+      this.progress(socket,"replay");return;
+    }
     if(message.type==="waiting"){this.progress(socket,"waiting");this.setStatus("waiting");return;}
     if(message.type==="bootstrap"){
       // Only the server-elected initializer can seed the document.
@@ -291,7 +304,7 @@ export class CollaborationSession {
       if(!isSafeInteger(message.seq)||message.seq<=this.sequence||(this.sequence&&message.seq!==this.sequence+1))throw Error("Collaboration sequence mismatch");
       if(!this.ready)this.progress(socket,"replay");
       if(!isString(message.data))throw Error("Invalid collaboration payload");
-      const update=await this.cipher!.open(message.data,"update");if(!this.current(socket))return;
+      const update=await this.cipher!.open(message.data,"update",this.updateLimit);if(!this.current(socket))return;
       if(!this.initialized&&this.sequence===0&&this.provisionalSeed!==undefined&&
         !Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update)).has(this.provisionalSeed)){
         // No edits have been imported from the local editor at this stage.
@@ -330,14 +343,18 @@ export class CollaborationSession {
       this.sequence=message.seq;this.sinceCompact++;
       if(!this.ready)this.progress(socket,"bootstrap");
       if(!this.pending.size&&!this.batch.length)this.dirty=false;
-      this.maybeCompact();this.emit();return;
+      this.maybeCompact(message.compactSoon===true);this.emit();return;
     }
-    if(message.type==="compacted"){this.sinceCompact=0;return;}
+    if(message.type==="compacted"){
+      this.compactAfter=0;
+      this.sinceCompact=isSafeInteger(message.seq)?Math.max(0,this.sequence-message.seq):0;
+      return;
+    }
     if(message.type==="compact-retry"){this.sinceCompact=128;return;}
     if(message.type==="awareness"){
       if(typeof message.peer!=="string"||!isInteger(message.client)||message.client===this.doc.clientID)return;
       if(!isString(message.data))throw Error("Invalid collaboration payload");
-      const update=await this.cipher!.open(message.data,"awareness");if(!this.current(socket))return;
+      const update=await this.cipher!.open(message.data,"awareness",65536);if(!this.current(socket))return;
       // A presence frame must contain only its sender's client ID.
       const decoded=decodeAwarenessIds(update);
       if(decoded.length!==1||decoded[0]!==message.client)throw Error("Invalid awareness identity");
@@ -376,19 +393,31 @@ export class CollaborationSession {
     const socket=this.socket,id=crypto.randomUUID();
     this.pending.add(id);this.dirty=true;
     this.sends=this.sends.then(async()=>{
+      if(this.closed||socket!==this.socket)return;
+      if(update.byteLength>this.updateLimit)throw Error(this.updateLimit===LEGACY_UPDATE_LIMIT
+        ?"This collaboration update exceeds 8 MiB. Update the collaboration service to sync it."
+        :"This collaboration update exceeds 32 MiB.");
       const data=await this.cipher!.seal(update,"update");
       if(this.closed||socket!==this.socket)return;
       if(socket?.readyState!==1||!bootstrap&&!this.ready){this.pending.delete(id);this.dirty=true;return;}
       try{this.send({type:"update",id,data});}catch{if(socket&&this.current(socket))this.retryConnection(socket,"interrupted","WebSocket disconnected while sending update");}
     }).catch(e=>{if(socket&&this.current(socket))this.fail(e);});
   }
-  private maybeCompact(){
-    if(this.sinceCompact<256||this.pending.size||this.batch.length||!this.ready)return;
-    this.sinceCompact=0;const seq=this.sequence,socket=this.socket,update=Y.encodeStateAsUpdate(this.doc);
+  private maybeCompact(compactSoon:boolean){
+    if(this.sequence<this.compactAfter||(!compactSoon&&this.sinceCompact<256)||
+      this.pending.size||this.batch.length||!this.ready)return;
+    const seq=this.sequence,socket=this.socket,update=Y.encodeStateAsUpdate(this.doc);
+    // A checkpoint is optional. The acknowledged updates remain in the log.
+    if(update.byteLength>this.updateLimit){this.compactAfter=seq+128;return;}
+    this.compactAfter=seq+16;
     this.sends=this.sends.then(async()=>{
+      if(socket!==this.socket||!this.ready||seq!==this.sequence)return;
       const data=await this.cipher!.seal(update,"update");
-      if(socket===this.socket&&this.ready&&seq===this.sequence&&!this.pending.size&&!this.batch.length){try{this.send({type:"compact",seq,data});}catch{if(socket&&this.current(socket))this.retryConnection(socket,"interrupted","WebSocket disconnected while compacting");}}
-    }).catch(e=>{if(socket&&this.current(socket))this.fail(e);});
+      if(socket===this.socket&&this.ready&&seq===this.sequence&&!this.pending.size&&!this.batch.length){
+        try{this.send({type:"compact",seq,data});}
+        catch{if(socket&&this.current(socket))this.retryConnection(socket,"interrupted","WebSocket disconnected while compacting");}
+      }
+    }).catch(()=>{/* A failed checkpoint can be retried at a later acknowledgment. */});
   }
   private onAwareness=({added,updated,removed}:{added:number[];updated:number[];removed:number[]},origin:unknown)=>{
     if(origin===REMOTE||this.closed)return;

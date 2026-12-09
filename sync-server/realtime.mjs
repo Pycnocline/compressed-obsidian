@@ -2,9 +2,14 @@ import {WebSocketServer} from "ws";
 import {mkdir,readFile,open,rename,stat,unlink} from "node:fs/promises";
 import {join} from "node:path";
 import {randomUUID,createHmac} from "node:crypto";
-const MAX_FRAME=12*1024*1024,MAX_LOG=96*1024*1024,MAX_CLIENTS=32;
+const MIB=1024*1024;
+const LEGACY_CIPHER_LENGTH=Math.ceil((8*MIB+28)/3)*4;
+const MAX_CIPHER_LENGTH=Math.ceil((32*MIB+28)/3)*4;
+const MAX_FRAME=MAX_CIPHER_LENGTH+1024,MAX_LOG=96*MIB,MAX_CLIENTS=32;
+const COMPACT_LOG_GROWTH=16*MIB;
+const REQUIRES_LARGE_UPDATES="Update the collaboration plugin to open this large collaboration room.";
 const token=/^[a-f0-9]{64}$/;
-const validCipher=(v,max=MAX_FRAME-1024)=>typeof v==="string"&&v.length>=40&&v.length<=max&&/^[A-Za-z0-9+/]+={0,2}$/.test(v);
+const validCipher=(v,max=MAX_CIPHER_LENGTH)=>typeof v==="string"&&v.length>=40&&v.length<=max&&/^[A-Za-z0-9+/]+={0,2}$/.test(v);
 const send=(ws,value)=>{if(ws.readyState!==1)return;if(ws.bufferedAmount>MAX_LOG){ws.close(1013,"Backpressure");return;}ws.send(JSON.stringify(value));};
 const safeId=v=>typeof v==="string"&&/^[a-f0-9-]{36}$/.test(v);
 // coturn's REST credential scheme: temporary HMAC credentials, issued only
@@ -22,7 +27,7 @@ export function turnIssuer(config){
 export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
   const issueTurn=turnIssuer(turn);
   const wss=new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false,maxFragments:4096});
-  const rooms=new Map(),peers=new Map(),identities=new Map(),watchers=new Map();
+  const rooms=new Map(),peers=new Map(),identities=new Map(),watchers=new Map(),largeUpdateClients=new WeakSet();
   const notifyHead=(namespace,etag)=>{for(const ws of watchers.get(namespace)??[])send(ws,{type:"head-changed",etag});};
   function queue(room,fn){const p=room.queue.catch(()=>{}).then(fn);room.queue=p;return p;}
   function roomFor(namespace,id){
@@ -31,7 +36,7 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
     if(!room){
       if(rooms.size>=128)throw Error("Too many active rooms");
       const dir=join(root,namespace,".realtime"),file=join(dir,id+".jsonl");
-      room={key,dir,file,clients:new Set(),owner:null,seq:0,bytes:0,queue:Promise.resolve(),loaded:false,awareness:new Map()};
+      room={key,dir,file,clients:new Set(),owner:null,seq:0,bytes:0,checkpointBytes:0,large:false,queue:Promise.resolve(),loaded:false,awareness:new Map()};
       rooms.set(key,room);
     }
     return room;
@@ -42,13 +47,15 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
     try{
       const info=await stat(room.file);if(info.size>MAX_LOG)throw Error("Room log too large");
       const raw=await readFile(room.file,"utf8");room.bytes=info.size;
-      const frames=raw.trim().split("\n").filter(Boolean).map(JSON.parse);
-      let seq=0;
-      for(const frame of frames){
+      let seq=0,checkpointBytes=0,large=false;
+      for(const line of raw.trimEnd().split("\n").filter(Boolean)){
+        const frame=JSON.parse(line);
         if(!Number.isSafeInteger(frame.seq)||frame.seq<=seq||!validCipher(frame.data))throw Error("Corrupt collaboration history");
+        if(!seq)checkpointBytes=Buffer.byteLength(line)+1;
         seq=frame.seq;
+        large||=frame.data.length>LEGACY_CIPHER_LENGTH;
       }
-      room.seq=seq;
+      room.seq=seq;room.checkpointBytes=checkpointBytes;room.large=large;
     }catch(e){if(e.code!=="ENOENT")throw e;}
     room.loaded=true;
   }
@@ -102,6 +109,7 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
       if(binary||closed||++pending>64){ws.close(1008,"Invalid frame");return;}
       chain=chain.then(async()=>{
         if(closed||!active(namespace))return;
+        if(raw.length>LEGACY_CIPHER_LENGTH+1024&&!largeUpdateClients.has(ws))throw Error("Invalid frame");
         const msg=JSON.parse(raw.toString());
         if(!authenticated){
           if(msg.type!=="auth"||typeof msg.username!=="string"||msg.username.length>128||typeof msg.password!=="string"||msg.password.length>4096||!await authenticate(namespace,msg.username,msg.password))throw Error("Unauthorized");
@@ -117,12 +125,14 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
           if(msg.mode==="collab"&&token.test(msg.room)){
             if(msg.version!==2)throw Error("Upgrade the collaboration plugin to protocol 2");
             room=roomFor(namespace,msg.room);context="collab";
+            if(msg.largeUpdates===true)largeUpdateClients.add(ws);
             await queue(room,async()=>{
               if(closed||!active(namespace))return;
               if(room.clients.size>=MAX_CLIENTS)throw Error("Room is full");
               await load(room);if(closed)return;
+              if(room.large&&!largeUpdateClients.has(ws))throw Error(REQUIRES_LARGE_UPDATES);
               room.clients.add(ws);
-              send(ws,{type:"hello",peer:id,version:2});
+              send(ws,{type:"hello",peer:id,version:2,largeUpdates:largeUpdateClients.has(ws)});
               await replay(room,ws);
               if(room.seq){send(ws,{type:"ready",seq:room.seq});for(const a of room.awareness.values())send(ws,a);}
               else if(!room.owner){room.owner=ws;send(ws,{type:"bootstrap"});}
@@ -156,28 +166,44 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
           send(target,{type:"signal",from:id,data:msg.data});return;
         }
         await queue(room,async()=>{
-          if(closed||!active(namespace))return;
+          if(closed||ws.readyState!==1||!active(namespace))return;
           if(!room.clients.has(ws))throw Error("Room not joined");
           if(msg.type==="awareness"){
             if(!room.seq||!validCipher(msg.data,65536)||!Number.isInteger(msg.client)||msg.client<0||msg.client>4294967295)throw Error("Invalid presence update");
             const frame={type:"awareness",peer:id,client:msg.client,data:msg.data};room.awareness.set(ws,frame);broadcast(room,frame,ws);return;
           }
+          const cipherLimit=largeUpdateClients.has(ws)?MAX_CIPHER_LENGTH:LEGACY_CIPHER_LENGTH;
           if(msg.type==="compact"){
             if(!room.seq||msg.seq!==room.seq){send(ws,{type:"compact-retry",seq:room.seq});return;}
-            if(!validCipher(msg.data))throw Error("Invalid compacted state");
+            if(!validCipher(msg.data,cipherLimit))throw Error("Invalid compacted state");
+            const large=msg.data.length>LEGACY_CIPHER_LENGTH;
+            if(large&&[...room.clients].some(client=>client.readyState===1&&!largeUpdateClients.has(client))){
+              send(ws,{type:"compact-retry",seq:room.seq});return;
+            }
             const line=JSON.stringify({seq:room.seq,data:msg.data})+"\n",temp=room.file+"."+randomUUID()+".tmp";
-            try{const h=await open(temp,"wx",0o600);try{await h.writeFile(line);await h.sync();}finally{await h.close();}await rename(temp,room.file);room.bytes=Buffer.byteLength(line);}finally{await unlink(temp).catch(()=>{});}
+            try{
+              const h=await open(temp,"wx",0o600);try{await h.writeFile(line);await h.sync();}finally{await h.close();}
+              await rename(temp,room.file);
+              room.bytes=room.checkpointBytes=Buffer.byteLength(line);room.large=large;
+            }finally{await unlink(temp).catch(()=>{});}
             send(ws,{type:"compacted",seq:room.seq});return;
           }
-          if(msg.type!=="update"||!validCipher(msg.data)||!safeId(msg.id))throw Error("Invalid collaboration update");
+          if(msg.type!=="update"||!validCipher(msg.data,cipherLimit)||!safeId(msg.id))throw Error("Invalid collaboration update");
           if(!room.seq&&room.owner!==ws)throw Error("Room not initialized");
           const first=!room.seq,seq=room.seq+1,line=JSON.stringify({seq,data:msg.data})+"\n",size=Buffer.byteLength(line);
           if(room.bytes+size>MAX_LOG)throw Error("Room log capacity exceeded");
           const h=await open(room.file,"a",0o600);
           try{await h.writeFile(line);await h.sync();}finally{await h.close();}
           room.seq=seq;room.bytes+=size;
+          if(first)room.checkpointBytes=size;
+          if(msg.data.length>LEGACY_CIPHER_LENGTH){
+            room.large=true;
+            for(const client of room.clients)if(!largeUpdateClients.has(client)){
+              send(client,{type:"error",message:REQUIRES_LARGE_UPDATES});client.close(1008,"Update required");
+            }
+          }
           broadcast(room,{type:"update",seq,data:msg.data},ws);
-          send(ws,{type:"ack",seq,id:msg.id});
+          send(ws,{type:"ack",seq,id:msg.id,compactSoon:room.bytes-room.checkpointBytes>=COMPACT_LOG_GROWTH});
           if(first){room.owner=null;broadcast(room,{type:"ready",seq},null);}
         });
       }).catch(e=>{send(ws,{type:"error",message:String(e.message??e).slice(0,200)});ws.close(1008,"Protocol rejected");}).finally(()=>{pending--;});

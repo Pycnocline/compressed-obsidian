@@ -65,7 +65,8 @@ try {
   await writeFile(join(vault, "Short.md"), "g\n\n");
   await writeFile(join(vault,"Link tooltip.md"),"[Long external link](https://example.org/a/very/long/link/path/for/testing/the/preview)\n\nSecond paragraph\n");
   for(let i=0;i<profiles.length;i++) await writeFile(join(vault, "Insert-"+i+".md"), "Cursor before text\n\nEnd marker\n");
-  await writeFile(join(vault, "Long.md"), Array.from({length:80}, (_,i)=>"Paragraph "+i+" with enough text to scroll.").join("\n\n")+"\n\nLast scroll marker\n");
+  const longNote=Array.from({length:80}, (_,i)=>"Paragraph "+i+" with enough text to scroll.").join("\n\n")+"\n\nLast scroll marker\n";
+  for(const profile of profiles)await writeFile(join(vault,"Long "+profile.name+".md"),longNote);
   await writeFile(join(vault, "Native.md"), "> [!NOTE]\n> Native callout\n");
   await writeFile(join(vault, "image.png"), image);
   const pdf = new jsPDF();pdf.text("Embedded PDF test",20,20);await writeFile(join(vault,"preview.pdf"),Buffer.from(pdf.output("arraybuffer")));
@@ -323,7 +324,7 @@ try {
       await ev('document.documentElement.style.removeProperty("--keyboard-height")');
       await checkShort();
     }
-    await open("Long.md");
+    await open("Long "+profile.name+".md");
     await waitFor(async()=>{const m=await scrollMetrics();return m.scrollHeight-m.height>100;}, "long note must be scrollable");
     if(profile.phone){
       const edge=await ev(`(()=>{const s=document.querySelector(".compressed-note-scroll"),p=document.querySelector(".compressed-note-page"),h=document.querySelector(".compressed-editor-host"),header=document.querySelector(".compressed-view-header"),nav=document.querySelector(".mobile-navbar");return {s:s.getBoundingClientRect().toJSON(),host:h.getBoundingClientRect().toJSON(),header:header.getBoundingClientRect().toJSON(),nav:nav?.getBoundingClientRect().toJSON(),top:parseFloat(getComputedStyle(p).paddingTop),bottom:parseFloat(getComputedStyle(p).paddingBottom)};})()`);
@@ -337,6 +338,31 @@ try {
     const long=await scrollMetrics();
     assert(long.scrollTop>100&&Math.abs(long.scrollHeight-long.height-long.scrollTop)<=2,JSON.stringify(long));
     assert(await ev(`(()=>{const s=document.querySelector(".workspace-leaf.mod-active .compressed-note-scroll"),p=[...s.querySelectorAll(".compressed-note-content p")].at(-1),r=p.getBoundingClientRect(),b=s.getBoundingClientRect();return p.textContent.includes("Last scroll marker")&&r.bottom<=b.bottom+1&&r.top>=b.top})()`),"last paragraph visible at end");
+    const bottom = async () => {
+      const m = await scrollMetrics();
+      return m.scrollHeight - m.height - m.scrollTop <= 1;
+    };
+    assert(await select("Paragraph 3", true));
+    await send("Input.insertText", {text:" middle"});
+    await waitFor(async()=> (await value()).includes("Paragraph 3 middle"), "edit above the end");
+    assert.equal(await bottom(), false, "editing earlier paragraphs should not jump to the end");
+    if(profile.mobile){
+      await updateSettings({mobileToolbarPosition:"keyboard"});
+      await ev('document.documentElement.style.setProperty("--keyboard-height","300px")');
+      await waitFor(async()=> (await scrollMetrics()).bottom<=profile.height-299,"typing viewport with keyboard");
+    }
+    assert(await select("Last scroll marker", true));
+    await ev('document.querySelector(".workspace-leaf.mod-active .compressed-note-scroll").scrollBy(0,-140)');
+    await send("Input.insertText", {text:" edited"});
+    await waitFor(async()=> (await value()).includes("Last scroll marker edited")&&await bottom(),"typing the final line reaches the scroll boundary");
+    await send("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+    await send("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+    await send("Input.insertText",{text:"Continued after end"});
+    await waitFor(async()=> (await value()).trimEnd().endsWith("Continued after end")&&await bottom(),"typing below the old end follows the new bottom");
+    if(profile.mobile){
+      await ev('document.documentElement.style.removeProperty("--keyboard-height")');
+      await updateSettings({mobileToolbarPosition:"header"});
+    }
     await open("Short.md"); await checkShort(); await open(original);
   };
   const sharePrepared = async () => {
