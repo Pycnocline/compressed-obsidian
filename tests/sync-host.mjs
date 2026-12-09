@@ -482,6 +482,9 @@ try{
     await a.send("Input.insertText",{text:" LIVE-CODE"});
     await wait(async()=> (await disk(b,file)).includes("LIVE-CODE"),"code updates broadcast without blur",12000);
     const update=(host,code)=>host.ev(expression("const editor=("+rich+").__lexicalEditor;editor.update(()=>{const nodes=editor.getEditorState()._nodeMap;const table=[...nodes.values()].find(n=>n.getType()==='table'),block=[...nodes.values()].find(n=>n.getType()==='codeblock');"+code+"},{discrete:true})"));
+    const deltaSizes=await a.ev(expression("const editor=("+rich+").__lexicalEditor,doc="+session+".doc,sizes=[],measure=data=>sizes.push(data.byteLength);doc.on('update',measure);try{for(let i=0;i<360;i++)editor.update(()=>{const table=[...editor.getEditorState()._nodeMap.values()].find(n=>n.getType()==='table');table.updateCellContents(1,1,[{type:'text',value:i%2?'last cell B':'last cell A'}]);},{discrete:true});}finally{doc.off('update',measure)}return sizes"));
+    assert(deltaSizes.length>=350&&deltaSizes.slice(-12).filter(bytes=>bytes<400).length>=11,JSON.stringify(deltaSizes.slice(-12)));
+    await wait(async()=> (await disk(b,file)).includes("last cell B"),"late cell edits reach peer after field checkpoint");
     await Promise.all([a,b].map(host=>host.ev(session+".socket.close(4000,'offline decorator edits')")));
     await Promise.all([a,b].map(host=>wait(()=>host.ev(session+"?.status==='offline'"),"decorator offline")));
     await Promise.all([

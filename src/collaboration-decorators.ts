@@ -6,6 +6,9 @@ import {DecoratorDocument,normalizeField,sameField,sameInline,type Json} from ".
 
 const BASE="__cw_decorator_base",ID="__cw_decorator_id";
 const UPDATE_MAP="compressed-decorator-updates-v2";
+const CHECKPOINT_UPDATES=32;
+const UPDATE_CHUNK_BYTES=256;
+const LEGACY_UPDATE_CHECKPOINT_BYTES=128*1024;
 const fields:Record<string,string[]>={
   table:["__mdastNode"],
   codeblock:["__code","__language","__meta"],
@@ -54,11 +57,12 @@ export function decoratorExclusions(editor:LexicalEditor):ExcludedProperties{
 export type NestedSnapshot={id:string;kind:"code"|"cell";row?:string;col?:string;snapshot:Uint8Array;visible:unknown;clientId:number};
 const active=new WeakMap<LexicalEditor,DecoratorBinding>();
 export const decoratorBindingFor=(editor:LexicalEditor)=>active.get(editor);
-type State={model:DecoratorDocument;id:string;key:string;type:string;applied:Map<string,Uint8Array>};
+type State={model:DecoratorDocument;id:string;key:string;type:string;applied:Map<string,Uint8Array>;chunkKey?:string};
 export class DecoratorBinding{
   private readonly updates:Y.Map<Uint8Array>;
   private states=new Map<string,State>();
   private readonly byId=new Map<string,Map<string,Uint8Array>>();
+  private nextUpdate=0;
   private disposed=false;
   constructor(private binding:Binding,private registerUndo?:(manager:Y.UndoManager,run:(redo:boolean)=>boolean)=>void){
     active.set(binding.editor,this);
@@ -68,9 +72,15 @@ export class DecoratorBinding{
   }
   private index(key:string,value:Uint8Array|undefined){
     const slash=key.indexOf("/");
-    if(slash<0||!value||!(value instanceof Uint8Array))return;
-    const id=key.slice(0,slash),list=this.byId.get(id)??new Map<string,Uint8Array>();
-    list.set(key,value);this.byId.set(id,list);
+    if(slash<0)return;
+    const id=key.slice(0,slash),list=this.byId.get(id);
+    if(!(value instanceof Uint8Array)){
+      list?.delete(key);this.states.get(id)?.applied.delete(key);
+      if(list&&!list.size)this.byId.delete(id);
+      return;
+    }
+    if(list)list.set(key,value);
+    else this.byId.set(id,new Map([[key,value]]));
   }
   private onUpdates=(event:Y.YMapEvent<Uint8Array>)=>{
     for(const key of event.keysChanged){if(typeof key==="string")this.index(key,this.updates.get(key));}
@@ -129,9 +139,19 @@ export class DecoratorBinding{
     }
   }
   private publish(state:State,update:Uint8Array){
-    const key=state.id+"/"+this.binding.doc.clientID;
-    const previous=this.updates.get(key),merged=previous?Y.mergeUpdates([previous,update]):update;
-    this.updates.set(key,merged);state.applied.set(key,merged);this.index(key,merged);
+    const history=this.byId.get(state.id);
+    const compact=history&&(history.size>=CHECKPOINT_UPDATES||[...history].some(([key,value])=>
+      value.byteLength>=LEGACY_UPDATE_CHECKPOINT_BYTES&&key.indexOf("/",state.id.length+1)<0));
+    // Reuse a small chunk to avoid creating a new map key for each keystroke.
+    // A checkpoint retires only records already included in this model.
+    const retired=compact?[...history].filter(([key,value])=>state.applied.get(key)===value).map(([key])=>key):[];
+    const previous=state.chunkKey?this.updates.get(state.chunkKey):undefined;
+    const append=!compact&&previous&&previous.byteLength+update.byteLength<=UPDATE_CHUNK_BYTES;
+    const key=append?state.chunkKey!:state.id+"/"+this.binding.doc.clientID+"/"+(++this.nextUpdate);
+    const data=compact?state.model.checkpoint():append?Y.mergeUpdates([previous,update]):update;
+    state.chunkKey=compact?undefined:key;
+    this.updates.set(key,data);state.applied.set(key,data);this.index(key,data);
+    for(const old of retired){this.updates.delete(old);this.index(old,undefined);}
   }
   private stateByKey(key:string){return [...this.states.values()].find(state=>state.key===key);}
   codeBase(key:string,visible:string,clientId?:number):NestedSnapshot|undefined{

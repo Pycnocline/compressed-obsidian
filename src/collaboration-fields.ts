@@ -1,5 +1,6 @@
 import {isRecord,isList,optionalRecord} from "./data-validation.ts";
 import * as Y from "yjs";
+import {encodeCollaborationSnapshot} from "./collaboration-state.ts";
 import {diffArrays,diffChars} from "diff";
 
 export type Json=undefined|null|boolean|number|string|Json[]|{[key:string]:Json};
@@ -225,6 +226,14 @@ class TableState{
     }
   }
 }
+function transactionUpdate(doc:Y.Doc,change:()=>void):Uint8Array{
+  const updates:Uint8Array[]=[];
+  const capture=(update:Uint8Array)=>updates.push(update);
+  doc.on("update",capture);
+  try{change();}
+  finally{doc.off("update",capture);}
+  return updates.length===1?updates[0]!:Y.mergeUpdates(updates);
+}
 /** A decorator's base is immutable; each field document has its own client
  * ID namespace. Generate identical initial structs with reserved client ID 0,
  * then edit using a randomly assigned ID. No concurrent map-value seeding race. */
@@ -233,6 +242,7 @@ export class DecoratorDocument{
   readonly undoManager:Y.UndoManager;
   private table?:TableState;
   private props:Y.Map<unknown>;
+  private readonly seedVector:Uint8Array;
   private snapshotCache?:Uint8Array;
   constructor(readonly type:string,base:Dict){
     const seed=new Y.Doc();seed.clientID=0;
@@ -243,6 +253,7 @@ export class DecoratorDocument{
         else if(base[k]!==undefined)props.set(k,shared(base[k],k));
       }
     });
+    this.seedVector=Y.encodeStateVector(seed);
     this.doc=new Y.Doc();Y.applyUpdate(this.doc,Y.encodeStateAsUpdate(seed));seed.destroy();
     this.props=this.doc.getMap("properties");if(type==="table")this.table=new TableState(this.doc);
     this.doc.on("update",()=>{this.snapshotCache=undefined;});
@@ -254,16 +265,19 @@ export class DecoratorDocument{
     return result;
   }
   patch(previous:Dict,next:Dict):Uint8Array{
-    const before=Y.encodeStateVector(this.doc);
-    this.doc.transact(()=>{
+    return transactionUpdate(this.doc,()=>this.doc.transact(()=>{
       for(const k of new Set([...Object.keys(previous),...Object.keys(next)])){
         if(sameField(previous[k],next[k]))continue;
         if(this.table&&k==="__mdastNode")this.table.patch(previous[k],next[k]);
         else if(next[k]===undefined)this.props.delete(k);
         else patchValue(this.props.get(k),previous[k],next[k],k,v=>this.props.set(k,v));
       }
-    },"local");
-    return Y.encodeStateAsUpdate(this.doc,before);
+    },"local"));
+  }
+  checkpoint(){
+    // Keep the live UndoManager's private history out of the published state.
+    // All recipients already recreate the same actor-0 base.
+    return encodeCollaborationSnapshot(this.doc,this.seedVector);
   }
   snapshot(){return this.snapshotCache??=Y.encodeStateAsUpdate(this.doc);}
   codeValue(){return read(this.props.get("__code"));}
@@ -289,8 +303,8 @@ export class DecoratorDocument{
   patchNested(source:Uint8Array,kind:"code"|"cell",previous:unknown,next:unknown,row?:string,col?:string,clientId?:number){
     const fork=new Y.Doc();
     try{
-      Y.applyUpdate(fork,source);if(clientId)fork.clientID=clientId;const before=Y.encodeStateVector(fork);
-      fork.transact(()=>{
+      Y.applyUpdate(fork,source);if(clientId)fork.clientID=clientId;
+      const update=transactionUpdate(fork,()=>fork.transact(()=>{
         if(kind==="code"){
           const text=fork.getMap("properties").get("__code");
           if(!(text instanceof Y.Text)||typeof previous!=="string"||typeof next!=="string")throw Error("Invalid collaborative code field");
@@ -299,16 +313,16 @@ export class DecoratorDocument{
           const text=fork.getText("cell:"+row+":"+col);
           patchInline(text,childArray(normalizeField(previous)),childArray(normalizeField(next)));
         }
-      },"local");
-      const update=Y.encodeStateAsUpdate(fork,before),snapshot=Y.encodeStateAsUpdate(fork);
+      },"local"));
+      const snapshot=Y.encodeStateAsUpdate(fork);
       Y.applyUpdate(this.doc,update,"local");return {update,snapshot};
     }finally{fork.destroy();}
   }
   apply(update:Uint8Array){Y.applyUpdate(this.doc,update,"remote");}
   undoChange(redo=false){
-    const before=Y.encodeStateVector(this.doc);
-    const item=redo?this.undoManager.redo():this.undoManager.undo();
-    return item?Y.encodeStateAsUpdate(this.doc,before):undefined;
+    let changed=false;
+    const update=transactionUpdate(this.doc,()=>{changed=!!(redo?this.undoManager.redo():this.undoManager.undo());});
+    return changed?update:undefined;
   }
   destroy(){this.undoManager.destroy();this.doc.destroy();}
 }

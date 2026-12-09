@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import * as Y from "yjs";
+import {encodeCollaborationSnapshot} from "../src/collaboration-state.ts";
 import {CollaborationSession,RoomCrypto} from "../src/collaboration-session.ts";
 import {sha256,textBytes} from "../src/sync-model.ts";
 
@@ -274,4 +275,28 @@ test("a negotiated large update is persisted and replayed to an updated client",
   const copied=second.doc.get("root",Y.XmlText);
   assert.equal(copied.length,root.length);
   assert.equal(copied.toString().slice(-1),"b");
+});
+
+test("room snapshots drop deleted payloads without clearing the editor's undo history",t=>{
+  const doc=new Y.Doc(),copy=new Y.Doc();
+  const root=doc.get("root",Y.XmlText);
+  const undo=new Y.UndoManager(root,{captureTimeout:0});
+  t.after(()=>{undo.destroy();doc.destroy();copy.destroy();});
+  const a="A".repeat(16*1024),b="B".repeat(16*1024);
+  for(let i=0;i<520;i++)doc.transact(()=>{
+    root.delete(0,root.length);
+    root.insert(0,i%2===0?a:b);
+  });
+
+  assert(Y.encodeStateAsUpdate(doc).byteLength>8*1024*1024);
+  const snapshot=encodeCollaborationSnapshot(doc);
+  assert(snapshot.byteLength<64*1024,"checkpoint includes the live paragraph and deletion metadata");
+  Y.applyUpdate(copy,snapshot);
+  assert.equal(copy.get("root",Y.XmlText).toString(),b);
+  assert.deepEqual(Y.encodeStateVector(copy),Y.encodeStateVector(doc));
+  const beforeUndo=Y.encodeStateVector(doc);
+  assert(undo.undo());
+  assert.equal(root.toString(),a);
+  Y.applyUpdate(copy,Y.encodeStateAsUpdate(doc,beforeUndo));
+  assert.equal(copy.get("root",Y.XmlText).toString(),a);
 });

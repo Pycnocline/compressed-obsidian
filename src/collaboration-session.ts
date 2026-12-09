@@ -1,6 +1,7 @@
 import {parseRecord,isSafeInteger,isInteger,isString,type DataRecord} from "./data-validation.ts";
 import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import * as Y from "yjs";
+import {encodeCollaborationSnapshot} from "./collaboration-state.ts";
 import {Awareness,applyAwarenessUpdate,encodeAwarenessUpdate,removeAwarenessStates} from "y-protocols/awareness";
 import type {Provider} from "@lexical/yjs";
 import {normalizeRemoteUrl,sha256,textBytes} from "./sync-model.ts";
@@ -296,7 +297,7 @@ export class CollaborationSession {
         }else await this.verifySource(socket);
         if(!this.current(socket))return;
         if(this.doc.get("root",Y.XmlText).length===0)throw Error("Unable to initialize collaborative document");
-        this.dirty=true;this.queueUpdate(Y.encodeStateAsUpdate(this.doc),true);
+        this.dirty=true;this.queueUpdate(encodeCollaborationSnapshot(this.doc),true);
       }finally{this.bootstrapping=false;}
       return;
     }
@@ -325,18 +326,18 @@ export class CollaborationSession {
       this.clearWatchdog();this.retry=this.timing.retry;this.connectionFailure=undefined;this.phase="online";
       this.ready=true;this.initialized=true;this.provisionalSeed=undefined;
       if(this.dirty&&!this.pending.size){
-        const state=Y.encodeStateAsUpdate(this.doc),replay=this.replayDoc;
+        const state=encodeCollaborationSnapshot(this.doc),replay=this.replayDoc;
         if(replay){
           // The replay is the server's acknowledged state, not a guessed
           // sequence. A byte-identical cached state needs no upload at all.
           // For a changed cache send missing structures and the deletion set.
           const received=Y.encodeStateAsUpdate(replay);
           if(state.byteLength===received.byteLength&&state.every((byte,i)=>byte===received[i]))this.dirty=false;
-          else this.queueUpdate(Y.encodeStateAsUpdate(this.doc,Y.encodeStateVector(replay)));
+          else this.queueUpdate(Y.diffUpdate(state,Y.encodeStateVector(replay)));
         }else this.queueUpdate(state);
       }
       this.clearReplay();
-      this.setStatus("online");this.publishAwareness();this.scheduleSave();return;
+      this.setStatus("online");this.publishAwareness();this.scheduleSave();this.maybeCompact(false);return;
     }
     if(message.type==="ack"){
       if(!isString(message.id)||!this.pending.delete(message.id)||!isSafeInteger(message.seq)||message.seq!==this.sequence+1)throw Error("Invalid update acknowledgment");
@@ -406,7 +407,7 @@ export class CollaborationSession {
   private maybeCompact(compactSoon:boolean){
     if(this.sequence<this.compactAfter||(!compactSoon&&this.sinceCompact<256)||
       this.pending.size||this.batch.length||!this.ready)return;
-    const seq=this.sequence,socket=this.socket,update=Y.encodeStateAsUpdate(this.doc);
+    const seq=this.sequence,socket=this.socket,update=encodeCollaborationSnapshot(this.doc);
     // A checkpoint is optional. The acknowledged updates remain in the log.
     if(update.byteLength>this.updateLimit){this.compactAfter=seq+128;return;}
     this.compactAfter=seq+16;
@@ -452,7 +453,7 @@ export class CollaborationSession {
   }
   private async save(){
     if(!this.cache||!this.cipher||!this.initialized||!this.acceptedSource||this.sourceMismatch||!this.doc.get("root",Y.XmlText).length)return;
-    const state=Y.encodeStateAsUpdate(this.doc);
+    const state=encodeCollaborationSnapshot(this.doc);
     this.writes=this.writes.catch(()=>{}).then(async()=>{await this.cache!.write(await this.cipher!.seal(state,"cache"));this.localError=undefined;}).catch(e=>{this.localError=e;this.emit();});
     await this.writes;
   }
