@@ -499,6 +499,57 @@ try{
     }
     assertClean(await sync(a));assertClean(await sync(b));assert.equal(await disk(a,file),await disk(b,file));
   });
+
+  await step("Rich-text concurrent list moves retain the shifted items exactly once",async()=>{
+    const file="Concurrent list moves.md",name=JSON.stringify(file);
+    const base=Array.from({length:120},(_,i)=>"- Item "+i+" with **bold** text and 中文 text.").join("\n")+"\n";
+    const rich='document.querySelector(".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content")';
+    const session=controller+".collaborationFor("+name+")";
+    for(const [host,username] of [[a,"desktop"],[b,"phone"]]){
+      await settings(host,{collaborationMode:"server",collaborationUrl:url,collaborationUsername:username,allowHttp:true,autoSync:false,liveSync:false});
+      await host.ev(controller+".setCredentials("+JSON.stringify(username+"-fixture")+","+JSON.stringify(phrase)+",'collaboration')");
+      await host.ev(expression("const file=await app.vault.create("+name+","+JSON.stringify(base)+");const leaf=app.workspace.getLeaf(false);await leaf.openFile(file,{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});document.activeElement?.blur()"));
+      await wait(()=>host.ev(session+"?.adopted&&"+session+".confirmed"),"list room adopted");
+    }
+    const move=(host,firstToLast)=>host.ev(expression(
+      "const editor=("+rich+").__lexicalEditor;editor.update(()=>{const list=editor.getEditorState()._nodeMap.get('root').getFirstChild(),first=list.getFirstChild(),last=list.getLastChild();"+
+      (firstToLast?"last.insertAfter(first)":"first.insertBefore(last)")+";},{discrete:true})"));
+    const liveItemCount=host=>host.ev(expression(
+      "const list="+session+".doc.share.get('root').toDelta().find(p=>p.insert?.getAttribute?.('__type')==='list').insert;return list.toDelta().filter(p=>p.insert?.getAttribute?.('__type')==='listitem').length"));
+    try{
+      for(let i=0;i<3;i++){
+        await Promise.all([a,b].map(host=>host.ev(session+".socket.close(4000,'offline list move fixture')")));
+        await Promise.all([a,b].map(host=>wait(()=>host.ev(session+"?.status==='offline'"),"list client offline")));
+        await Promise.all([move(a,false),move(b,true)]);
+        await Promise.all([a,b].map(host=>wait(()=>host.ev(session+"?.confirmed"),"list moves acknowledged")));
+        const vector=host=>host.ev(expression("return JSON.stringify([..."+session+".doc.store.clients].map(([id,items])=>[id,items.at(-1).id.clock+items.at(-1).length]).sort((a,b)=>a[0]-b[0]))"));
+        await wait(async()=>await vector(a)===await vector(b),"both list moves replayed");
+        for(const host of [a,b])assert.equal(await liveItemCount(host),120,"the shared list must not duplicate shifted items");
+        await wait(async()=>{
+          const x=await disk(a,file),y=await disk(b,file);
+          return x===y&&new Set([...x.matchAll(/- Item (\d+)\b/g)].map(match=>match[1])).size===120&&x.length===base.length;
+        },"both Markdown projections retain every original item exactly once");
+      }
+      await sleep(550);
+      const marker="NEW-LIST-EDIT";
+      await a.ev(expression("const editor=("+rich+").__lexicalEditor;editor.update(()=>{const n=editor.getEditorState()._nodeMap.get('root').getFirstChild().getAllTextNodes()[0];n.spliceText(n.getTextContentSize(),0,"+JSON.stringify(marker)+",false);},{discrete:true})"));
+      const hasMarker=async host=>(await disk(host,file)).includes(marker);
+      await wait(()=>hasMarker(b),"list edit reaches peer");
+      const historyButton=label=>"document.querySelector('.workspace-leaf.mod-active .compressed-toolbar button[aria-label^="+JSON.stringify(label+" ")+"]')";
+      for(const [label,visible] of [["Undo",false],["Redo",true]]){
+        const button=historyButton(label);
+        await wait(()=>a.ev(button+"&&!"+button+".disabled"),"collaboration "+label+" available");
+        await a.ev(button+".click()");
+        await wait(async()=>await hasMarker(a)===visible&&await hasMarker(b)===visible,"collaboration "+label+" reaches peer");
+      }
+    }finally{
+      for(const host of [a,b]){
+        await close(host,file);
+        await wait(()=>host.ev("!"+controller+".isCollaborating("+name+")"),"closed list room");
+        await settings(host,{collaborationMode:"off"});
+      }
+    }
+  });
   await step("Encrypted off-device backup can be downloaded and restored independently of synchronized content",async()=>{
     const archiveUrl="http://127.0.0.1:"+server.address().port+"/vault/archive/";
     for(const host of [a,b]){

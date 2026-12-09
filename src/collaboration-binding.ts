@@ -1,7 +1,7 @@
 import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {realmPlugin,addTopAreaChild$,addTableCellEditorChild$,setMarkdown$,readOnly$,rootEditor$,markdown$,useCellValue,usePublisher} from "@mdxeditor/editor";
 import {createBinding,createUndoManager,initLocalState,setLocalStateFocus,syncCursorPositions,syncLexicalUpdateToYjs,syncYjsChangesToLexical} from "@lexical/yjs";
-import {$createParagraphNode,$getRoot,FOCUS_COMMAND,BLUR_COMMAND,UNDO_COMMAND,REDO_COMMAND,CAN_UNDO_COMMAND,CAN_REDO_COMMAND,COMMAND_PRIORITY_CRITICAL,SKIP_COLLAB_TAG} from "lexical";
+import {$createParagraphNode,$getRoot,FOCUS_COMMAND,BLUR_COMMAND,UNDO_COMMAND,REDO_COMMAND,COMMAND_PRIORITY_CRITICAL,SKIP_COLLAB_TAG} from "lexical";
 import {useEffect} from "react";
 import {UndoManager,type Transaction,type YEvent,type XmlText} from "yjs";
 import {CollaborativeTableCell} from "./collaboration-nested";
@@ -28,7 +28,10 @@ function CollaborationMount(options:Options,currentMarkdown:()=>string){
       const undo=createUndoManager(binding,shared),managers=new Map<UndoManager,(redo:boolean)=>boolean>();
       let order=0;
       const stamp=Symbol("compressed-collab-undo-order");
-      const undoStatus=()=>{editor.dispatchCommand(CAN_UNDO_COMMAND,[...managers.keys()].some(m=>m.undoStack.length>0));editor.dispatchCommand(CAN_REDO_COMMAND,[...managers.keys()].some(m=>m.redoStack.length>0));};
+      const undoStatus=()=>{
+        const history=[...managers.keys()];
+        session.setHistoryAvailability(history.some(manager=>manager.undoStack.length>0),history.some(manager=>manager.redoStack.length>0));
+      };
       const registerUndo=(manager:UndoManager,run:(redo:boolean)=>boolean)=>{
         managers.set(manager,run);
         const changed=({stackItem}:{stackItem:{meta:Map<unknown,unknown>}})=>{

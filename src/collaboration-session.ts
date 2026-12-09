@@ -62,6 +62,7 @@ export class CollaborationSession {
   readonly awareness=new Awareness(this.doc);
   readonly provider:Provider;
   readonly listeners=new Set<()=>void>();
+  private history={undo:false,redo:false};
   status:Status="connecting";
   phase:ConnectionPhase="prepare";
   connectionFailure?:ConnectionFailure;
@@ -131,6 +132,13 @@ export class CollaborationSession {
   }
   subscribe(fn:()=>void){this.listeners.add(fn);return()=>this.listeners.delete(fn);}
   private emit(){for(const fn of this.listeners)fn();this.statusChanged?.();}
+  get historyAvailability(){return this.history;}
+  setHistoryAvailability(undo:boolean,redo:boolean){
+    if(this.history.undo!==undo||this.history.redo!==redo){
+      this.history={undo,redo};
+      this.emit();
+    }
+  }
   get members(){return [...this.awareness.getStates()].map(([id,state])=>({id,name:typeof state.name==="string"?state.name.slice(0,80):"",color:typeof state.color==="string"&&/^#[a-f0-9]{6}$/i.test(state.color)?state.color:"#888888",local:id===this.doc.clientID})).filter(s=>s.name);}
   adopt(){if(this.editable&&!this.adopted){this.adopted=true;this.draftConnected=false;this.emit();}}
   setDraftConnected(connected:boolean){if(this.draftConnected!==connected){this.draftConnected=connected;this.emit();}}

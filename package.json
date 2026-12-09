@@ -1,6 +1,6 @@
 {
   "name": "compressed-obsidian",
-  "version": "0.16.18",
+  "version": "0.16.19",
   "private": true,
   "type": "module",
   "scripts": {
@@ -23,11 +23,11 @@
   "dependencies": {
     "@codemirror/commands": "6.11.2",
     "@codemirror/language-data": "6.5.2",
-    "@lexical/react": "0.48.0",
-    "@lexical/rich-text": "0.48.0",
-    "@lexical/selection": "0.48.0",
-    "@lexical/utils": "0.48.0",
-    "@lexical/yjs": "0.48.0",
+    "@lexical/react": "0.53.0",
+    "@lexical/rich-text": "0.53.0",
+    "@lexical/selection": "0.53.0",
+    "@lexical/utils": "0.53.0",
+    "@lexical/yjs": "0.53.0",
     "@mdxeditor/editor": "4.5.0",
     "@radix-ui/react-toolbar": "1.2.1",
     "aws4fetch": "1.0.20",
@@ -42,7 +42,7 @@
     "html2canvas": "1.4.1",
     "jspdf": "4.2.1",
     "jszip": "3.10.2",
-    "lexical": "0.48.0",
+    "lexical": "0.53.0",
     "mdast-util-from-markdown": "2.0.0",
     "mdast-util-frontmatter": "2.0.1",
     "mdast-util-gfm": "3.1.0",
@@ -72,5 +72,21 @@
     "micromark-util-types": "^2.0.2",
     "obsidian": "1.14.4",
     "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "@mdxeditor/editor": {
+      "@lexical/clipboard": "0.53.0",
+      "@lexical/extension": "0.53.0",
+      "@lexical/history": "0.53.0",
+      "@lexical/link": "0.53.0",
+      "@lexical/list": "0.53.0",
+      "@lexical/markdown": "0.53.0",
+      "@lexical/plain-text": "0.53.0",
+      "@lexical/react": "$@lexical/react",
+      "@lexical/rich-text": "$@lexical/rich-text",
+      "@lexical/selection": "$@lexical/selection",
+      "@lexical/utils": "$@lexical/utils",
+      "lexical": "$lexical"
+    }
   }
 }

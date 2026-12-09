@@ -1,5 +1,5 @@
 import {domInstance} from "./dom-types";
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { InlinePanel, InlinePicker } from "./inline-panel";
 import {
   BoldItalicUnderlineToggles, CodeToggle,
@@ -11,10 +11,10 @@ import {
   addExportVisitor$, createRootEditorSubscription$, currentSelection$, activeEditor$, rootEditor$, realmPlugin, useCellValue, currentBlockType$, editorInTable$, editorInFocus$, readOnly$, $createTableNode, $createCodeBlockNode, type Translation,
 } from "@mdxeditor/editor";
 import { Root as ToolbarRoot, Button as ToolbarActionButton } from "@radix-ui/react-toolbar";
-import { Notice, Setting, type App, type MarkdownView, type TFile } from "obsidian";
+import { Notice, Platform, Setting, type App, type MarkdownView, type TFile } from "obsidian";
 import { Component, useContext, useMemo, type ErrorInfo, type ReactNode, type FC } from "react";
 import { createPortal } from "react-dom";
-import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, $createParagraphNode, $isLineBreakNode, HISTORY_PUSH_TAG, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
+import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, $createParagraphNode, $isLineBreakNode, HISTORY_PUSH_TAG, UNDO_COMMAND, REDO_COMMAND, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
 import { $createHeadingNode, $createQuoteNode } from "@lexical/rich-text";
 import { $insertNodeToNearestRoot } from "@lexical/utils";
 import { $setBlocksType } from "@lexical/selection";
@@ -90,7 +90,7 @@ const hardBreakPlugin=realmPlugin({
   });}
 });
 
-const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:(bridge:DraftBridge)=>void;runCommand:(id:string)=>void }>({
+const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:(bridge:DraftBridge)=>void;runCommand:(id:string)=>void; collaboration?:CollaborationSession }>({
   init(realm, options) {
     if (!options) return;
     realm.pubIn({
@@ -117,7 +117,7 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
       }),
       [addTopAreaChild$]: () => createPortal(
         <ToolbarRoot className="mdxeditor-toolbar compressed-toolbar" aria-labelledby={options.toolbarLabelId}>
-          <Toolbar getEditor={() => realm.getValue(activeEditor$) ?? realm.getValue(rootEditor$)} getSelection={() => realm.getValue(currentSelection$)} runCommand={options.runCommand} />
+          <Toolbar getEditor={() => realm.getValue(activeEditor$) ?? realm.getValue(rootEditor$)} getSelection={() => realm.getValue(currentSelection$)} runCommand={options.runCommand} collaboration={options.collaboration} />
         </ToolbarRoot>,
         options.toolbar,
       ),
@@ -289,7 +289,17 @@ function focusInsertedBlock(editor: LexicalEditor, key: string) {
 function ToolbarButton({title,onClick,disabled=false,children,className}:{title:string;onClick:()=>void;disabled?:boolean;children:ReactNode;className?:string}){
   return <ToolbarActionButton type="button" className={className} data-toolbar-item aria-label={title} disabled={disabled} onMouseDown={e=>e.preventDefault()} onClick={onClick}>{children}</ToolbarActionButton>;
 }
-function Toolbar({ getEditor, getSelection,runCommand }: { getEditor: () => LexicalEditor | null; getSelection: () => RangeSelection | null; runCommand:(id:string)=>void }) {
+function CollaborationUndoRedo({session,getEditor,readOnly}:{session:CollaborationSession;getEditor:()=>LexicalEditor|null;readOnly:boolean}){
+  const {undo,redo}=useSyncExternalStore(listener=>session.subscribe(listener),()=>session.historyAvailability);
+  const commandKey=Platform.isMacOS||Platform.isIosApp?"⌘":"Ctrl+";
+  return <>
+    <ToolbarButton title={tr("Undo","撤销")+" "+commandKey+"Z"} disabled={readOnly||!undo}
+      onClick={()=>getEditor()?.dispatchCommand(UNDO_COMMAND,undefined)}><EditorIcon name="undo-2" /></ToolbarButton>
+    <ToolbarButton title={tr("Redo","重做")+" "+commandKey+"Y"} disabled={readOnly||!redo}
+      onClick={()=>getEditor()?.dispatchCommand(REDO_COMMAND,undefined)}><EditorIcon name="redo-2" /></ToolbarButton>
+  </>;
+}
+function Toolbar({ getEditor, getSelection,runCommand,collaboration }: { getEditor: () => LexicalEditor | null; getSelection: () => RangeSelection | null; runCommand:(id:string)=>void; collaboration?:CollaborationSession }) {
   const note = useContext(NoteContext);
   const insert = usePublisher(insertMarkdown$);
   const blockType = useCellValue(currentBlockType$);
@@ -370,7 +380,7 @@ function Toolbar({ getEditor, getSelection,runCommand }: { getEditor: () => Lexi
 
   return (
     <>
-      <UndoRedo />
+      {collaboration?<CollaborationUndoRedo session={collaboration} getEditor={getEditor} readOnly={readOnly}/>:<UndoRedo />}
       {note?.editTags&&<ToolbarButton className="cw-note-tags-button" title={tr("Edit note tags","编辑笔记标签")} disabled={readOnly} onClick={note.editTags}><EditorIcon name="tags"/></ToolbarButton>}
       <Separator />
       <EditorChoice label={tr("Block type","段落样式")} value={blockType||"paragraph"} items={blockChoices} onChange={changeBlock} disabled={inCode||inTable||readOnly} />
@@ -509,7 +519,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
       portableImagePlugin(),hardBreakPlugin(),
       codeBlockPlugin({codeBlockEditorDescriptors:[{match:()=>true,priority:0,Editor:NativeCodeBlock}]}),
       markdownShortcutPlugin(),
-      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId,onReady,runCommand:onToolbarCommand }),
+      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId,onReady,runCommand:onToolbarCommand,collaboration }),
       ...(collaboration?[collaborativeRichPlugin({session:collaboration,source,overlay,onError,onProjection:markdown=>onChange(markdown,false)})]:[]),
     ];
   }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, toolbarLabelId, view,collaboration,source]);
