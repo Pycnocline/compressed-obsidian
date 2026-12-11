@@ -8,6 +8,7 @@ import {fileURLToPath} from "node:url";
 
 const MAX_FILE=256*1024,MAX_TOTAL=2*1024*1024,MAX_FILES=64,MAX_BODY=5*1024*1024,MAX_SESSIONS=8;
 const MAX_RPC=4*1024*1024,MAX_HISTORY=1024*1024,IDLE=8*60*60*1000;
+export const CLIENT_INFO={name:"compressed-obsidian",title:"Compressed Workspace",version:"0.16.19"};
 const hash=text=>createHash("sha256").update(text,"utf8").digest("hex");
 const text=(value,max=2000)=>typeof value==="string"?value.slice(0,max):"";
 const err=message=>Object.assign(new Error(message),{status:400});
@@ -244,7 +245,7 @@ class AgentSession{
       child.stdin.on("error",()=>{if(!this.closed)this.terminate("Agent input closed");});
       child.on("error",e=>this.terminate(e.code==="ENOENT"?"ACP adapter is not installed on the runner. Install it and reconnect.":"Could not start the configured ACP adapter"));
       child.on("exit",(code,signal)=>{if(!this.closed)this.terminate("ACP adapter exited ("+(code??signal??"unknown")+")");});
-      const init=await this.request("initialize",{protocolVersion:1,clientCapabilities:{fs:{readTextFile:true,writeTextFile:true},terminal:false},clientInfo:{name:"compressed-obsidian",title:"Compressed Obsidian",version:"0.16.2"}});
+      const init=await this.request("initialize",{protocolVersion:1,clientCapabilities:{fs:{readTextFile:true,writeTextFile:true},terminal:false},clientInfo:CLIENT_INFO});
       if(init?.protocolVersion!==1)throw Error("ACP protocol v1 is required");
       const result=await this.request("session/new",{cwd:this.root,mcpServers:[],...(this.profile.kind==="claude"?{_meta:{claudeCode:{options:{allowDangerouslySkipPermissions:false}}}}:{})});
       if(typeof result?.sessionId!=="string"||!result.sessionId)throw Error("Agent did not create a session");

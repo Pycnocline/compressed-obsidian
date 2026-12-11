@@ -86,6 +86,17 @@ try{
   }
   await ev('app.setting.close()');
   assert(!logs.includes("TypeError: t is not a function"),"native settings render cleanup must be callable");
+  const savedSettings=await ev(`(async()=>{const p=${plugin},prev=structuredClone(p.editorSettings);await p.updateSettings({...p.editorSettings,spellcheck:false,readableLineLength:false,agentEnabled:true,agent:{...p.editorSettings.agent,location:"remote",endpoint:"https://agent.example.org/",namespace:"keep-agent-ns"}});app.setting.open();await app.setting.openTabById("compressed-obsidian");return prev;})()`);
+  try{
+    await wait(()=>ev('!!('+row("Editor")+')'),"editor settings");
+    await ev('(()=>{const e='+row("Editor")+';(e.querySelector("button")||e).click()})()');
+    await wait(()=>ev('!!('+row("Reset editor settings")+')'),"reset editor settings row");
+    await ev('(()=>{const e='+row("Reset editor settings")+';e.querySelector("button").click()})()');
+    await wait(()=>ev(plugin+'.editorSettings.spellcheck===true&&'+plugin+'.editorSettings.readableLineLength===true'),"editor defaults restored");
+    assert.deepEqual(await ev('({enabled:'+plugin+'.editorSettings.agentEnabled,agent:'+plugin+'.editorSettings.agent})'),{enabled:true,agent:{...savedSettings.agent,location:"remote",endpoint:"https://agent.example.org/",namespace:"keep-agent-ns"}});
+  }finally{
+    await ev(`(async()=>{await ${plugin}.updateSettings(${JSON.stringify(savedSettings)});app.setting.close();})()`);
+  }
   console.log("PASS settings capability handling");
   await openNote();
   const history=await ev(`(()=>{const p=${plugin};const e=[...p.editors].find(e=>e.owner?.file?.path===${JSON.stringify(path)});if(!e)return {error:"no rich editor"};document.activeElement?.blur();const before=e.cm.state.doc.toString();const original=e.cm.dispatch;let annotation;const type=e.cm.state.update({}).constructor.addToHistory; e.cm.dispatch=(...args)=>{const tr=e.cm.state.update(...args);annotation=tr.annotation(type);return original.apply(e.cm,args);};try{const changed=e.applySyncedEdit(before,before+"\\n");return {changed,annotation};}finally{e.cm.dispatch=original;}})()`);

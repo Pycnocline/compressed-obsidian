@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {mkdtemp,rm,readdir,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
-import {createAgentServer,safeNotePath} from "../agent-server/server.mjs";
+import {createAgentServer,safeNotePath,CLIENT_INFO} from "../agent-server/server.mjs";
 import {agentEndpoint,agentSecretId,safeAgentPath,readAgentSettings} from "../src/agent-config.ts";
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const token="fixture-"+ "ab".repeat(24);
@@ -13,6 +13,8 @@ async function wait(fn,description,ms=12000){
   throw Error("Timed out: "+description+" "+JSON.stringify(last));
 }
 test("agent settings reject insecure remote endpoints and unsafe note paths",async()=>{
+  const manifest=JSON.parse(await readFile(resolve("manifest.json"),"utf8"));
+  assert.deepEqual(CLIENT_INFO,{name:manifest.id,title:manifest.name,version:manifest.version});
   assert.equal(agentEndpoint("http://127.0.0.1:31989"),"http://127.0.0.1:31989/");
   assert.equal(agentEndpoint("https://agent.example.org/base"),"https://agent.example.org/base/");
   for(const url of ["http://agent.example.org","https://user:pass@agent.example.org","https://agent.example.org/?key=x","file:///tmp/x"])assert.throws(()=>agentEndpoint(url));

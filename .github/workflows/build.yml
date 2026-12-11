@@ -8,6 +8,10 @@ on:
       - '**'
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/release/') && github.ref_type != 'tag' }}
+
 permissions:
   contents: read
 
@@ -15,18 +19,18 @@ jobs:
   plugin:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --prefer-offline --fetch-retries=4 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=30000
       - run: npm test
       - run: npm run build
       - run: npm run lint:obsidian -- --max-warnings 0
       - name: Browser administration UI
         run: CHROMIUM_TEST_EXECUTABLE="$(command -v google-chrome)" npm run test:admin-host
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: compressed-obsidian
           path: |
@@ -45,40 +49,107 @@ jobs:
       matrix:
         suite: [test:host, test:sync-host]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - uses: actions/download-artifact@v4
+      - run: npm ci --prefer-offline --fetch-retries=4 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=30000
+      - uses: actions/download-artifact@v8
         with:
           name: compressed-obsidian
           path: dist
+      - name: Cache host dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/cw-ci
+          key: cw-host-deps-ubuntu-24.04-${{ runner.arch }}-obsidian-1.15.1-${{ matrix.suite }}-v1
+          restore-keys: |
+            cw-host-deps-ubuntu-24.04-${{ runner.arch }}-obsidian-1.15.1-
       - name: Install Obsidian host test dependencies
-        timeout-minutes: 4
+        timeout-minutes: 6
+        shell: bash
         run: |
-          apt_options=(-o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
-          sudo apt-get "${apt_options[@]}" update
-          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 fonts-noto-cjk
+          set -euo pipefail
+          all_installed() {
+            local p status
+            for p in "$@"; do
+              status="$(dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null || true)"
+              [ "$status" = "ii " ] || return 1
+            done
+          }
+          pkgs=(xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 fonts-noto-cjk)
+          if ! all_installed "${pkgs[@]}"; then
+            deb_cache="$HOME/.cache/cw-ci/debs-host"
+            if compgen -G "$deb_cache/*.deb" >/dev/null; then
+              sudo dpkg --skip-same-version -i "$deb_cache"/*.deb || true
+            fi
+          fi
+          if ! all_installed "${pkgs[@]}"; then
+            arch="$(dpkg --print-architecture)"
+            mirrors=(
+              "https://mirrors.edge.kernel.org/ubuntu/"
+              "http://archive.ubuntu.com/ubuntu/"
+              "http://azure.archive.ubuntu.com/ubuntu/"
+            )
+            for mirror in "${mirrors[@]}"; do
+              echo "Attempting apt-get install via $mirror"
+              cat > /tmp/cw-ubuntu.list <<EOF
+          deb [arch=${arch} signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] ${mirror} noble main universe
+          deb [arch=${arch} signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] ${mirror} noble-updates main universe
+          deb [arch=${arch} signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] ${mirror} noble-security main universe
+          EOF
+              chmod 644 /tmp/cw-ubuntu.list
+              sudo rm -f /var/cache/apt/archives/*.deb
+              if timeout 120s sudo apt-get -o Dir::Etc::sourcelist=/tmp/cw-ubuntu.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update \
+                && timeout 120s sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=/tmp/cw-ubuntu.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --fix-broken --no-install-recommends "${pkgs[@]}"; then
+                mkdir -p "$HOME/.cache/cw-ci/debs-host"
+                shopt -s nullglob
+                debs=(/var/cache/apt/archives/*.deb)
+                if ((${#debs[@]})); then
+                  cp "${debs[@]}" "$HOME/.cache/cw-ci/debs-host/"
+                fi
+                break
+              fi
+            done
+          fi
+          all_installed "${pkgs[@]}"
       - name: Download official Obsidian test host
-        timeout-minutes: 4
+        timeout-minutes: 5
         env:
           OBSIDIAN_VERSION: "1.15.1"
         run: |
-          curl -fL --connect-timeout 15 --max-time 180 --retry 2 "https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/obsidian-${OBSIDIAN_VERSION}.tar.gz" -o "$RUNNER_TEMP/obsidian.tar.gz"
-          tar -xzf "$RUNNER_TEMP/obsidian.tar.gz" -C "$RUNNER_TEMP"
-          echo "OBSIDIAN_TEST_EXECUTABLE=$RUNNER_TEMP/obsidian-${OBSIDIAN_VERSION}/obsidian" >> "$GITHUB_ENV"
+          cache_dir="$HOME/.cache/cw-ci/obsidian-${OBSIDIAN_VERSION}"
+          if [ ! -x "$cache_dir/obsidian" ]; then
+            curl -fL --connect-timeout 15 --speed-time 20 --speed-limit 65536 --retry 4 --retry-all-errors --retry-delay 3 \
+              "https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/obsidian-${OBSIDIAN_VERSION}.tar.gz" \
+              -o "$RUNNER_TEMP/obsidian.tar.gz"
+            tar -xzf "$RUNNER_TEMP/obsidian.tar.gz" -C "$RUNNER_TEMP"
+            mkdir -p "$HOME/.cache/cw-ci"
+            rm -rf "$cache_dir"
+            mv "$RUNNER_TEMP/obsidian-${OBSIDIAN_VERSION}" "$cache_dir"
+          fi
+          echo "OBSIDIAN_TEST_EXECUTABLE=$cache_dir/obsidian" >> "$GITHUB_ENV"
       - name: Start isolated Office conversion engine
         if: matrix.suite == 'test:sync-host'
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
+          image="gotenberg/gotenberg:8@sha256:53073e798c8ef39ea2187e44cb67bab77894ea2509100b94c4fe3b461f7b2996"
+          for attempt in 1 2 3; do
+            if timeout 120s docker pull "$image"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 3
+          done
           fixture_password="$(openssl rand -hex 24)"
           export GOTENBERG_API_BASIC_AUTH_USERNAME=office-test
           export GOTENBERG_API_BASIC_AUTH_PASSWORD="$fixture_password"
           docker run -d --name cw-office-ci -p 127.0.0.1:31987:3000 \
             -e GOTENBERG_API_BASIC_AUTH_USERNAME -e GOTENBERG_API_BASIC_AUTH_PASSWORD \
-            gotenberg/gotenberg:8@sha256:53073e798c8ef39ea2187e44cb67bab77894ea2509100b94c4fe3b461f7b2996 \
+            "$image" \
             gotenberg --api-enable-basic-auth --api-timeout=120s --api-body-limit=105MB --libreoffice-auto-start \
             --chromium-disable-routes --api-disable-download-from --webhook-disable \
             --libreoffice-deny-private-ips --libreoffice-deny-public-ips
@@ -112,7 +183,50 @@ jobs:
         if: matrix.suite == 'test:sync-host'
         shell: bash
         run: |
-          sudo apt-get -o Acquire::Retries=1 install -y --no-install-recommends coturn
+          set -euo pipefail
+          all_installed() {
+            local p status
+            for p in "$@"; do
+              status="$(dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null || true)"
+              [ "$status" = "ii " ] || return 1
+            done
+          }
+          if ! all_installed coturn; then
+            turn_cache="$HOME/.cache/cw-ci/debs-turn"
+            if compgen -G "$turn_cache/*.deb" >/dev/null; then
+              sudo dpkg --skip-same-version -i "$turn_cache"/*.deb || true
+            fi
+          fi
+          if ! all_installed coturn; then
+            arch="$(dpkg --print-architecture)"
+            mirrors=(
+              "https://mirrors.edge.kernel.org/ubuntu/"
+              "http://archive.ubuntu.com/ubuntu/"
+              "http://azure.archive.ubuntu.com/ubuntu/"
+            )
+            for mirror in "${mirrors[@]}"; do
+              echo "Attempting coturn install via $mirror"
+              cat > /tmp/cw-ubuntu.list <<EOF
+          deb [arch=${arch} signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] ${mirror} noble main universe
+          deb [arch=${arch} signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] ${mirror} noble-updates main universe
+          deb [arch=${arch} signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] ${mirror} noble-security main universe
+          EOF
+              chmod 644 /tmp/cw-ubuntu.list
+              sudo rm -f /var/cache/apt/archives/*.deb
+              if timeout 120s sudo apt-get -o Dir::Etc::sourcelist=/tmp/cw-ubuntu.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update \
+                && timeout 120s sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=/tmp/cw-ubuntu.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --fix-broken --no-install-recommends coturn; then
+                mkdir -p "$HOME/.cache/cw-ci/debs-turn"
+                shopt -s nullglob
+                debs=(/var/cache/apt/archives/*.deb)
+                if ((${#debs[@]})); then
+                  cp "${debs[@]}" "$HOME/.cache/cw-ci/debs-turn/"
+                fi
+                break
+              fi
+            done
+          fi
+          all_installed coturn
+          sudo systemctl stop coturn 2>/dev/null || true
           npm run test:turn-host
 
       - name: Stop isolated Office conversion engine
@@ -126,13 +240,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: compressed-obsidian
           path: dist
@@ -141,6 +255,7 @@ jobs:
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
           import { appendFileSync, readFileSync, statSync } from 'node:fs';
+          import { CLIENT_INFO } from './agent-server/server.mjs';
           const read = path => JSON.parse(readFileSync(path, 'utf8'));
           const ref = process.env.GITHUB_REF_NAME;
           const version = process.env.GITHUB_REF_TYPE === 'branch' ? ref.slice('release/'.length) : ref;
@@ -148,6 +263,7 @@ jobs:
           for (const path of ['package.json', 'manifest.json', 'dist/manifest.json']) {
             assert.equal(read(path).version, version, path);
           }
+          assert.equal(CLIENT_INFO.version, version, 'agent-server/server.mjs');
           for (const name of ['main.js', 'manifest.json', 'styles.css']) {
             assert(statSync('dist/' + name).size > 0, name);
           }
@@ -160,10 +276,22 @@ jobs:
         run: |
           if [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
             git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH"
-            git push origin "$GITHUB_SHA:refs/tags/$RELEASE_VERSION"
+            existing_tag="$(git ls-remote --tags origin "refs/tags/$RELEASE_VERSION" | awk '{print $1}')"
+            if [[ -z "$existing_tag" ]]; then
+              git push origin "$GITHUB_SHA:refs/tags/$RELEASE_VERSION"
+            elif [[ "$existing_tag" != "$GITHUB_SHA" ]]; then
+              echo "Tag $RELEASE_VERSION already points to $existing_tag (expected $GITHUB_SHA)" >&2
+              exit 1
+            fi
           fi
           cp agent-server/server.mjs dist/agent-server.mjs
           git archive --format=zip --output=dist/sync-server.zip "$GITHUB_SHA" sync-server
-          gh release create "$RELEASE_VERSION" \
-            dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs dist/sync-server.zip \
-            --verify-tag --title "$RELEASE_VERSION" --prerelease --notes ""
+          if gh release view "$RELEASE_VERSION" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_VERSION" \
+              dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs dist/sync-server.zip \
+              --clobber
+          else
+            gh release create "$RELEASE_VERSION" \
+              dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs dist/sync-server.zip \
+              --verify-tag --title "$RELEASE_VERSION" --prerelease --notes ""
+          fi

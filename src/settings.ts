@@ -1,4 +1,3 @@
-import {hasControlCharacters} from "./data-validation.ts";
 import {writeDeviceSecret} from "./device-secrets";
 import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,readAgentSettings,defaultAgentSettings,nativeSettings,nativeDefaults,nativeSecretId,type AgentSettings} from "./agent-config";
 import {officeServerUrl,officeAuthKey,type OfficePreviewMode} from "./office-config";
@@ -37,7 +36,6 @@ export interface EditorSettings {
   readableLineLength: boolean;
   showFallbackNotice: boolean;
   format: FormatSettings;
-  exportFolder: string;
 }
 
 export const defaults: EditorSettings = {
@@ -68,12 +66,25 @@ export const defaults: EditorSettings = {
   readableLineLength: true,
   showFallbackNotice: true,
   format: formatDefaults,
-  exportFolder: "Exports",
 };
 
-export function validExportFolder(value: string): boolean {
-  const parts = value.trim().split("/");
-  return parts.every(part => Boolean(part.trim()) && !part.startsWith(".") && !(hasControlCharacters(part)||/[:*?"<>|\\]/.test(part)));
+export function resetEditorSettings(current: EditorSettings): EditorSettings {
+  return {
+    ...current,
+    enabled: defaults.enabled,
+    replaceSourceMode: defaults.replaceSourceMode,
+    spellcheck: defaults.spellcheck,
+    showFallbackNotice: defaults.showFallbackNotice,
+    documentViewsEnabled: defaults.documentViewsEnabled,
+    autoImageNameFromRemark: defaults.autoImageNameFromRemark,
+    officePreviewMode: defaults.officePreviewMode,
+    officePreviewServer: defaults.officePreviewServer,
+    toolbar: defaults.toolbar,
+    mobileToolbarPosition: defaults.mobileToolbarPosition,
+    readableLineLength: defaults.readableLineLength,
+    autoSpacing: defaults.autoSpacing,
+    format: { ...formatDefaults },
+  };
 }
 
 export function loadSettings(data: unknown): EditorSettings {
@@ -103,9 +114,6 @@ export function loadSettings(data: unknown): EditorSettings {
     if(typeof values.workspaceHideEmptyShortcuts==="boolean")settings.workspaceHideEmptyShortcuts=values.workspaceHideEmptyShortcuts;
     if(values.workspaceCalendarPosition==="top"||values.workspaceCalendarPosition==="bottom")settings.workspaceCalendarPosition=values.workspaceCalendarPosition;
     settings.format = loadFormatSettings(values.format);
-    if (typeof values.exportFolder === "string" && validExportFolder(values.exportFolder)) {
-      settings.exportFolder = values.exportFolder.trim();
-    }
   }
   return settings;
 }
@@ -502,7 +510,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         row(["Reset editor settings", "重置编辑器设置"], ["Restore the default editor settings.", "恢复编辑器的默认设置。"], setting => {
           setting.addButton(button => button.setButtonText(tr("Restore defaults", "恢复默认值"))
             .onClick(async () => {
-              await this.persist({ ...defaults, sync:this.readSettings().sync, workspaceEnabled: this.readSettings().workspaceEnabled, dashboardEnabled:this.readSettings().dashboardEnabled,dashboardCards:this.readSettings().dashboardCards,dailyNoteScope:this.readSettings().dailyNoteScope, workspaceTwoColumnWidth:this.readSettings().workspaceTwoColumnWidth, workspaceToolbar:this.readSettings().workspaceToolbar, workspaceCalendarPosition:this.readSettings().workspaceCalendarPosition, workspaceTagDragEnabled:this.readSettings().workspaceTagDragEnabled, workspaceHideEmptyUnreferenced:this.readSettings().workspaceHideEmptyUnreferenced, workspaceHideEmptyShortcuts:this.readSettings().workspaceHideEmptyShortcuts, hideLinkExtension:this.readSettings().hideLinkExtension, format: { ...formatDefaults } });
+              await this.persist(resetEditorSettings(this.readSettings()));
               this.refreshSettings();
             }));
         }),

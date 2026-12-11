@@ -1,5 +1,5 @@
 import {domInstance} from "./dom-types";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import { InlinePanel, InlinePicker } from "./inline-panel";
 import {
   BoldItalicUnderlineToggles, CodeToggle,
@@ -7,14 +7,15 @@ import {
   InsertThematicBreak, ListsToggle, MDXEditor, Separator, StrikeThroughSupSubToggles, UndoRedo,
   codeBlockPlugin, frontmatterPlugin, headingsPlugin, imagePlugin,
   linkDialogPlugin, linkPlugin, listsPlugin, markdownShortcutPlugin, quotePlugin, tablePlugin,
-  thematicBreakPlugin, usePublisher, insertMarkdown$, addTopAreaChild$,
+  thematicBreakPlugin, usePublisher, insertMarkdown$, addTopAreaChild$, addTableCellEditorChild$, addNestedEditorChild$,
   addExportVisitor$, createRootEditorSubscription$, currentSelection$, activeEditor$, rootEditor$, realmPlugin, useCellValue, currentBlockType$, editorInTable$, editorInFocus$, readOnly$, $createTableNode, $createCodeBlockNode, type Translation,
 } from "@mdxeditor/editor";
 import { Root as ToolbarRoot, Button as ToolbarActionButton } from "@radix-ui/react-toolbar";
 import { Notice, Platform, Setting, type App, type MarkdownView, type TFile } from "obsidian";
 import { Component, useContext, useMemo, type ErrorInfo, type ReactNode, type FC } from "react";
 import { createPortal } from "react-dom";
-import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, $createParagraphNode, $isLineBreakNode, HISTORY_PUSH_TAG, UNDO_COMMAND, REDO_COMMAND, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
+import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
+import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, $createParagraphNode, $isLineBreakNode, HISTORY_PUSH_TAG, UNDO_COMMAND, REDO_COMMAND, SELECTION_CHANGE_COMMAND, COMMAND_PRIORITY_BEFORE_CRITICAL, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
 import { $createHeadingNode, $createQuoteNode } from "@lexical/rich-text";
 import { $insertNodeToNearestRoot } from "@lexical/utils";
 import { $setBlocksType } from "@lexical/selection";
@@ -93,6 +94,22 @@ const hardBreakPlugin=realmPlugin({
 const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:(bridge:DraftBridge)=>void;runCommand:(id:string)=>void; collaboration?:CollaborationSession }>({
   init(realm, options) {
     if (!options) return;
+    const NestedSelectionGuard: FC = () => {
+      const [nestedEditor] = useLexicalComposerContext();
+      useLayoutEffect(() => nestedEditor.registerCommand(
+        SELECTION_CHANGE_COMMAND,
+        () => {
+          if ($getSelection() !== null) return false;
+          const root = realm.getValue(rootEditor$);
+          if (root && root !== nestedEditor && realm.getValue(activeEditor$) === nestedEditor) {
+            realm.pub(activeEditor$, root);
+          }
+          return true;
+        },
+        COMMAND_PRIORITY_BEFORE_CRITICAL,
+      ), [nestedEditor]);
+      return null;
+    };
     realm.pubIn({
       [createRootEditorSubscription$]: (editor: LexicalEditor) => editor.registerRootListener(element => {
         if(element){
@@ -115,6 +132,8 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
           queueMicrotask(()=>options.onReady(bridge));
         }
       }),
+      [addTableCellEditorChild$]: NestedSelectionGuard,
+      [addNestedEditorChild$]: NestedSelectionGuard,
       [addTopAreaChild$]: () => createPortal(
         <ToolbarRoot className="mdxeditor-toolbar compressed-toolbar" aria-labelledby={options.toolbarLabelId}>
           <Toolbar getEditor={() => realm.getValue(activeEditor$) ?? realm.getValue(rootEditor$)} getSelection={() => realm.getValue(currentSelection$)} runCommand={options.runCommand} collaboration={options.collaboration} />
@@ -122,6 +141,15 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
         options.toolbar,
       ),
     });
+    realm.pub(createRootEditorSubscription$, (root: LexicalEditor) => root.registerCommand(
+      SELECTION_CHANGE_COMMAND,
+      (_, candidate) => {
+        if (candidate === root || candidate.read("pending", () => $getSelection() !== null)) return false;
+        if (realm.getValue(activeEditor$) === candidate) realm.pub(activeEditor$, root);
+        return true;
+      },
+      COMMAND_PRIORITY_BEFORE_CRITICAL,
+    ));
     realm.pub(createRootEditorSubscription$, followNoteEnd);
   },
 });
