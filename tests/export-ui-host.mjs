@@ -84,7 +84,9 @@ try{
     await wait(()=>ev('[...document.querySelectorAll(".notice")].some(x=>x.textContent.includes("1.11.4"))'),"legacy secret storage warning");
     assert(!await ev('JSON.stringify('+plugin+'.editorSettings).includes("fixture-not-a-real-api-key")'),"never persist a plaintext secret");
   }
+  await wait(()=>ev('!app.setting.pageStack?.length||!app.setting.activeTab?.containerEl?.isConnected'),"agent subpage settled");
   await ev('app.setting.close()');
+  await wait(()=>ev('!app.setting.containerEl.isConnected&&!app.setting.activeTab'),"settings closed");
   assert(!logs.includes("TypeError: t is not a function"),"native settings render cleanup must be callable");
   const savedSettings=await ev(`(async()=>{const p=${plugin},prev=structuredClone(p.editorSettings);await p.updateSettings({...p.editorSettings,spellcheck:false,readableLineLength:false,agentEnabled:true,agent:{...p.editorSettings.agent,location:"remote",endpoint:"https://agent.example.org/",namespace:"keep-agent-ns"}});app.setting.open();await app.setting.openTabById("compressed-obsidian");return prev;})()`);
   try{

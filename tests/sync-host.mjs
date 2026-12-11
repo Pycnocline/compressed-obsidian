@@ -2236,7 +2236,9 @@ try{
       await wait(()=>h.ev("!!("+toggle+")"),"agent enable toggle");
       await h.ev("("+toggle+").click()");
       await wait(()=>h.ev(appPlugin+".editorSettings.agentEnabled"),"enable saved");
+      await wait(()=>h.ev("!app.setting.pageStack?.length||!app.setting.activeTab?.containerEl?.isConnected"),"agent subpage settled");
       await h.ev("app.setting.close()");
+      await wait(()=>h.ev("!app.setting.containerEl.isConnected&&!app.setting.activeTab"),"agent settings closed");
       await wait(()=>h.ev(rightPanel),"automatically created right sidebar "+(h===a?"desktop":"phone"));
       if(h===a)await wait(()=>h.ev(visiblePanel),"desktop sidebar automatically revealed");
       assert(await h.ev("!!app.commands.commands["+JSON.stringify(command)+"]"),"command registered without runner, note or settings");
@@ -2257,6 +2259,7 @@ try{
       await h.ev("("+category+").click()");
       const entry="[...app.setting.tabContentContainer.querySelectorAll('.setting-item')].find(e=>e.querySelector('.setting-item-name')?.textContent==='Open agent collaboration')";
       await wait(()=>h.ev("!!("+entry+")?.querySelector('button')"),"agent settings open button");
+      await wait(()=>h.ev("!app.setting.pageStack?.length||!app.setting.activeTab?.containerEl?.isConnected"),"agent open subpage settled");
       await h.ev("("+entry+").querySelector('button').click()");
       await wait(()=>h.ev(visiblePanel),"settings button reveals right sidebar");
       await h.ev("app.workspace.rightSplit.collapse()");
