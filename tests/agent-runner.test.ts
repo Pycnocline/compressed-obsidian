@@ -37,7 +37,9 @@ test("real ACP stdio runner shares sessions, streams, authorizes, stages, leases
   };
   const ok=async(...args)=>{const r=await request(...args);assert(r.status>=200&&r.status<300,JSON.stringify(r));return r.data;};
   assert.equal((await request("health","GET",undefined,"test","wrong")).status,401);
-  assert.deepEqual((await ok("health")).agents,[{id:"fixture",name:"Fixture agent"}]);
+  const health=await ok("health");
+  assert.equal(health.version,CLIENT_INFO.version);
+  assert.deepEqual(health.agents,[{id:"fixture",name:"Fixture agent"}]);
   assert.equal((await request("sessions","POST",{agent:"unknown",namespace:"test",files:[]})).status,400);
   assert.equal((await request("sessions","POST",{agent:"fixture",namespace:"other",files:[]})).status,400);
   assert.equal((await request("sessions","POST",{agent:"fixture",namespace:"test",files:[{path:"../escape.md",text:"bad"}]})).status,400);

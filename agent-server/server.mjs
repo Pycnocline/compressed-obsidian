@@ -8,7 +8,7 @@ import {fileURLToPath} from "node:url";
 
 const MAX_FILE=256*1024,MAX_TOTAL=2*1024*1024,MAX_FILES=64,MAX_BODY=5*1024*1024,MAX_SESSIONS=8;
 const MAX_RPC=4*1024*1024,MAX_HISTORY=1024*1024,IDLE=8*60*60*1000;
-export const CLIENT_INFO={name:"compressed-obsidian",title:"Compressed Workspace",version:"0.16.19"};
+export const CLIENT_INFO={name:"compressed-obsidian",title:"Compressed Workspace",version:"0.16.20"};
 const hash=text=>createHash("sha256").update(text,"utf8").digest("hex");
 const text=(value,max=2000)=>typeof value==="string"?value.slice(0,max):"";
 const err=message=>Object.assign(new Error(message),{status:400});
@@ -456,7 +456,7 @@ export function createAgentServer({token,profiles=defaultProfiles,root=os.tmpdir
       if(closing)throw err("Runner is shutting down");
       const url=new URL(req.url,"http://localhost"),route=url.pathname.replace(/\/$/,"");
       const method=req.method;
-      if(route==="/v1/health"&&method==="GET"){send(200,{protocol:1,agents:[...configured.values()].map(({id,name})=>({id,name}))});return;}
+      if(route==="/v1/health"&&method==="GET"){send(200,{protocol:1,version:CLIENT_INFO.version,agents:[...configured.values()].map(({id,name})=>({id,name}))});return;}
       if(route==="/v1/sessions"&&method==="GET"){
         const namespace=url.searchParams.get("namespace");if(!safeId(namespace))throw err("Invalid workspace namespace");
         send(200,{sessions:[...sessions.values()].filter(s=>s.namespace===namespace).map(s=>s.summary()).sort((a,b)=>b.updated-a.updated)});return;

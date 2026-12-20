@@ -105,7 +105,7 @@ export default class CompressedObsidian extends Plugin {
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false,path=>this.syncController?.collaborationFor(path),()=>{this.syncController?.scheduleAutoCollaboration();this.noteCount?.schedule();},(view,path)=>{const file=view.file;if(store.enabled&&view.getMode()==="source"&&file?.path===path&&!isMetadata(path))openTags(file);}));
     const settingsTab = new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings), (container,section) => {
-      const view = new SyncSettingsView(this.app, syncController, () => this.editorSettings, settings => this.updateSettings(settings), container,section,()=>settingsTab.openSyncSettings(this.manifest.id,"issues"));
+      const view = new SyncSettingsView(this.app, syncController, () => this.editorSettings, settings => this.updateSettings(settings), container,section,()=>settingsTab.openSyncSettings(this.manifest.id,"issues"),this.manifest.version);
       view.mount();
       return () => view.dispose();
     },()=>openAgent());

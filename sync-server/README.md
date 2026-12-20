@@ -56,6 +56,32 @@ docker compose up -d --build
 
 账号密码用于服务端身份验证及授权。加密口令用于客户端 PBKDF2-SHA256/AES-GCM，服务端不保存解密口令。同仓库的授权成员可使用不同账号，但必须使用相同加密口令。更换登录密码不应更换仓库口令；不要将两者设置成相同值。管理页面不会请求或保存加密口令。
 
+## 版本管理与更新
+
+服务端版本随插件同步发布（查看 `package.json` 或调用已认证的 `GET /v1/version`）。Web 管理页 `/admin/` 顶部会显示当前版本，点击「版本」可查看运行信息并在线检查 GitHub 最新版本（包含预发布版本）。可通过环境变量 `SYNC_UPDATE_CHECK=0` 关闭在线检查，或用 `SYNC_UPDATE_REPO=owner/repo` 指向镜像仓库。
+
+### Docker Compose 更新（推荐）
+
+镜像自动发布至 `ghcr.io/pycnocline/compressed-sync-server:latest` 与对应版本标签（支持 `linux/amd64` 与 `linux/arm64`）。数据保存在持久卷中，更新不会丢失数据或密钥：
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+如需本地从源码重新构建，执行 `docker compose up -d --build`（也可运行 `./update.sh --docker-image`）。
+
+### Node.js / 源码部署更新
+
+`update.mjs`（及 `update.sh` 封装脚本）使用 Node 22 内置模块下载 GitHub Release 的 `sync-server.zip`，校验 SHA-256，备份被替换的代码文件至 `.update-backups/`，并原子替换代码（不会触碰 `data/`、`.env`、`config/`、`accounts.json`、`.admin-registry.json` 与 `.repository-key`）：
+
+```sh
+node update.mjs --check        # 检查是否有新版本
+./update.sh --install          # 下载校验并更新（依赖变化时自动 npm ci --omit=dev）
+node update.mjs --rollback     # 回滚上一次更新
+```
+
+更新或回滚完成后重启同步服务进程即可生效。
+
 ## 首次配置
 
 打开「Obsidian 设置 → Compressed Obsidian」。同步和备份与恢复分别提供独立的设置子页。同步按连接、策略、同步范围、实时协作及启用顺序配置；备份按目标、策略、备份范围及启用顺序配置。新建或变更连接时，保存前验证连接和条件写入能力。首次使用建议先创建本地备份，再手动同步，核对两端文件后启用自动同步。

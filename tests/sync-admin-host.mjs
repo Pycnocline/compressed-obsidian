@@ -27,6 +27,8 @@ try{
  await send("Network.setExtraHTTPHeaders",{headers:{Authorization:"Basic "+Buffer.from(admin.username+":"+admin.password).toString("base64")}});
  await send("Page.navigate",{url:origin+"/admin/"});
  await wait(()=>ev("document.querySelector('#status')?.textContent.includes('已更新')"),"admin page JS loaded and authenticated");
+ const expectedVersion=JSON.parse(await readFile("sync-server/package.json","utf8")).version;
+ assert.match(await ev("document.getElementById('server-version').textContent"),new RegExp("v"+expectedVersion.replaceAll(".","\\.")));
  await send("Emulation.setDeviceMetricsOverride",{width:1280,height:900,deviceScaleFactor:1,mobile:false});
  await ev("document.getElementById('new-vault').click();var f=document.querySelectorAll('#fields input');f[0].value='notes';f[1].value='测试仓库';document.querySelector('#form [type=submit]').click()");
  await wait(()=>ev("document.getElementById('vaults').textContent.includes('测试仓库')"),"create vault through UI");
@@ -48,6 +50,13 @@ try{
    assert(await ev("document.documentElement.scrollWidth<=innerWidth+1 && document.querySelector('#main').scrollWidth<=document.querySelector('#main').clientWidth+1"),"page fits "+width);
    assert.equal(await ev("document.documentElement.dataset.density"),width<=600?"comfortable":"compact");
    assert.equal(await ev("document.getElementById('new-vault').parentElement.className"),width<=600?"ui-screen__bar":"ui-navbar__actions");
+   await ev("document.getElementById('version-btn').click()");
+   await sleep(500);
+   assert.equal(await ev("document.getElementById('form-title').textContent"),"版本与更新");
+   assert(await ev("document.getElementById('fields').textContent.includes('docker compose pull && docker compose up -d')"),"version dialog commands shown");
+   assert(await ev("(()=>{const r=document.querySelector('dialog').getBoundingClientRect();return r.x>=-1&&r.right<=innerWidth+1&&r.y>=-1&&r.bottom<=innerHeight+1})()"),"version dialog fits "+width);
+   await ev("document.querySelector('#cancel').click()");
+   await sleep(100);
    await ev("document.querySelector('#vaults [aria-label=\"更多操作\"]').click();[...document.querySelectorAll('#fields button')].find(b=>b.textContent==='删除仓库').click()");
    assert(await ev("document.querySelector('#save').disabled"),"confirm required");
    await sleep(500);
@@ -65,5 +74,5 @@ try{
  await ev("document.querySelector('#vaults [aria-label=\"更多操作\"]').click();[...document.querySelectorAll('#fields button')].find(b=>b.textContent==='删除仓库').click();const input=document.querySelector('#fields input');input.value='notes';input.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('save').click()");
  await wait(()=>ev("document.getElementById('vaults').textContent.includes('暂无仓库')"),"delete through UI");
  assert.deepEqual((await (await fetch(origin+"/v1/vaults",{headers:{Authorization:"Basic "+Buffer.from("fixture-user:"+secret).toString("base64")}})).json()).vaults,[]);
- console.log("PASS actual Chromium admin UI: create, copy exact URL, permissions, stats, deletion and 5 viewport sizes");
+ console.log("PASS actual Chromium admin UI: create, copy exact URL, permissions, stats, version modal, deletion and 5 viewport sizes");
 }finally{ws?.close();try{process.kill(-child.pid,"SIGTERM")}catch{};server.closeAllConnections();await new Promise(r=>server.close(r));await sleep(400);try{process.kill(-child.pid,"SIGKILL")}catch{};await rm(root,{recursive:true,force:true});}

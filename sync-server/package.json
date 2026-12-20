@@ -1,1 +1,15 @@
-{"name":"compressed-obsidian-sync-server","version":"1.0.0","private":true,"type":"module","dependencies":{"ws":"8.23.1"}}
+{
+  "name": "compressed-obsidian-sync-server",
+  "version": "0.16.20",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "update": "node update.mjs",
+    "update:check": "node update.mjs --check",
+    "rollback": "node update.mjs --rollback"
+  },
+  "dependencies": {
+    "ws": "8.23.1"
+  }
+}

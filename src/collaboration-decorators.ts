@@ -122,21 +122,26 @@ export class DecoratorBinding{
     }
     return state;
   }
-  capture(previous:EditorState,next:EditorState,tags:Set<string>){
-    if(this.disposed||tags.has(SKIP_COLLAB_TAG)||tags.has(COLLABORATION_TAG)||tags.has(HISTORIC_TAG))return;
+  capture(previous:EditorState,next:EditorState,tags:Set<string>):boolean{
+    if(this.disposed||tags.has(SKIP_COLLAB_TAG)||tags.has(COLLABORATION_TAG)||tags.has(HISTORIC_TAG))return false;
+    let changed=false;
     for(const [key,collab] of this.binding.collabNodeMap){
       const node=next._nodeMap.get(key);
       if(!node||!$isDecoratorNode(node))continue;
       const type=node.getType(),names=fields[type];
       const element=collab.getSharedType();
       if(!names||!(element instanceof Y.XmlElement))continue;
-      const old=previous._nodeMap.get(key),state=this.ensure(key,type,element,node);
-      if(!old)continue;
+      const old=previous._nodeMap.get(key);
+      if(!old){this.ensure(key,type,element,node);changed=true;continue;}
+      if(old===node)continue;
+      const state=this.ensure(key,type,element,node);
       const before=props(old,names),after=props(node,names);
       if(sameField(before,after))continue;
       const update=state.model.patch(before,after);
       this.publish(state,update);
+      changed=true;
     }
+    return changed;
   }
   private publish(state:State,update:Uint8Array){
     const history=this.byId.get(state.id);

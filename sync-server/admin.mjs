@@ -2,6 +2,7 @@ import {createHash,randomBytes,randomUUID,scrypt,timingSafeEqual} from "node:cry
 import {mkdir,open,readFile,readdir,rename,stat,unlink,rm} from "node:fs/promises";
 import {join} from "node:path";
 import {promisify} from "node:util";
+import {DEFAULT_UPDATE_REPO,createUpdateChecker,getServerInfo} from "./version.mjs";
 
 const derive=promisify(scrypt),validVault=id=>typeof id==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(id);
 const validUser=id=>typeof id==="string"&&id.length>0&&id.length<=128&&!/[:\x00-\x1f]/.test(id);
@@ -66,9 +67,13 @@ async function stats(root,id){
 /** Separate administration trust domain. Existing environment accounts remain
  * readable but are not silently modified; managed accounts store scrypt hashes.
  * Registry is atomic and local to the encrypted object storage volume. */
-export function createAdministration({root,staticUsers,admin,enableGc,drain=async()=>{}}){
+export function createAdministration({root,staticUsers,admin,enableGc,drain=async()=>{},startedAt=Date.now(),updateCheck}){
   const enabled=!!admin;
   const setupMode=admin?.setup===true;
+  const updateRepo=updateCheck?.repo||DEFAULT_UPDATE_REPO;
+  const updateEnabled=updateCheck?.enabled??true;
+  const checker=createUpdateChecker({repo:updateRepo,enabled:updateEnabled,fetchImpl:updateCheck?.fetchImpl,ttlMs:updateCheck?.ttlMs});
+  const serverInfo=()=>getServerInfo({startedAt,repo:updateRepo,updateCheckEnabled:updateEnabled});
   if(enabled&&!setupMode&&(!validUser(admin.username)||!validPassword(admin.password)))throw Error("Admin username and non-empty password required");
   if(enabled&&!setupMode&&staticUsers.some(u=>u.username===admin.username))throw Error("Use a separate administration account");
   const file=join(root,".admin-registry.json");
@@ -134,6 +139,13 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
     const entries=await readdir(root,{withFileTypes:true}).catch(e=>{if(e.code==="ENOENT")return [];throw e;});
     return entries.filter(e=>deleted(e.name)).map(e=>({id:e.name,name:e.name,enabled:false,deleting:true}));
   }
+  async function isAdminAuth(auth){
+    if(!enabled)return false;
+    await ready;
+    if(setupMode&&!data.admin)return false;
+    const raw=auth??"",stored=data.admin,parsed=parseBasic(raw);
+    return stored?!!parsed&&parsed.username===stored.username&&await verifyHash("admin",raw,parsed.password,stored):same(raw,basic(admin.username,admin.password));
+  }
   async function handle(req,res,route){
     if(route==="/v1/vaults"){
       if(req.method!=="GET"){json(res,405,{error:"GET required"});return true;}
@@ -141,6 +153,12 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
       if(!account){json(res,401,{error:"Authentication required"});return true;}
       const all=await repositories();
       json(res,200,{vaults:all.filter(v=>v.enabled&&(account.vaults.has("*")||account.vaults.has(v.id))).map(({id,name})=>({id,name,path:"/vault/"+id+"/"}))});return true;
+    }
+    if(route==="/v1/version"){
+      if(req.method!=="GET"){json(res,405,{error:"GET required"});return true;}
+      const account=await authenticate(req.headers.authorization);
+      if(!account&&!await isAdminAuth(req.headers.authorization)){json(res,401,{error:"Authentication required"});return true;}
+      json(res,200,serverInfo());return true;
     }
     if(route!=="/admin"&&!route.startsWith("/admin/"))return false;
     if(!enabled){json(res,404,{error:"Administration is disabled"});return true;}
@@ -165,15 +183,18 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
       if(req.method==="GET"&&["/admin","/admin/","/admin/setup.js","/admin/style.css","/admin/ui.css"].includes(route))return staticPage(res,route.endsWith(".js")?"setup.js":route.endsWith(".css")?route.split("/").pop():"setup.html");
       json(res,403,{error:"Create the administrator before using management"});return true;
     }
-    const auth=req.headers.authorization??"",stored=data.admin,parsed=parseBasic(auth);
-    const authorized=stored?!!parsed&&parsed.username===stored.username&&await verifyHash("admin",auth,parsed.password,stored):same(auth,basic(admin.username,admin.password));
+    const authorized=await isAdminAuth(req.headers.authorization);
     if(!authorized){
       res.writeHead(401,{"WWW-Authenticate":'Basic realm="Compressed Sync Administration"',"Cache-Control":"no-store"});res.end("Administration authentication required");return true;
     }
     if(req.method==="GET"&&["/admin","/admin/","/admin/app.js","/admin/style.css","/admin/ui.css"].includes(route))return staticPage(res,route.endsWith(".js")?"app.js":route.endsWith(".css")?route.split("/").pop():"index.html");
     if(route==="/admin/api/state"&&req.method==="GET"){
       const vaults=[...await repositories(),...await pendingDeletions()];
-      json(res,200,{vaults,users:[...staticUsers.map(u=>({username:u.username,vaults:[...u.vaults].filter(id=>!deleted(id)),gc:u.gc,enabled:true,managed:false})),...data.users.map(({username,vaults,gc,enabled})=>({username,vaults,gc,enabled,managed:true}))],gcEnabled:enableGc});return true;
+      json(res,200,{vaults,users:[...staticUsers.map(u=>({username:u.username,vaults:[...u.vaults].filter(id=>!deleted(id)),gc:u.gc,enabled:true,managed:false})),...data.users.map(({username,vaults,gc,enabled})=>({username,vaults,gc,enabled,managed:true}))],gcEnabled:enableGc,server:serverInfo()});return true;
+    }
+    if(route==="/admin/api/update-check"&&req.method==="GET"){
+      const force=new URL(req.url??"/","http://localhost").searchParams.get("force")==="1";
+      json(res,200,await checker.check({force}));return true;
     }
     const metric=/^\/admin\/api\/vaults\/([a-zA-Z0-9_-]{1,80})\/stats$/.exec(route);
     if(metric&&req.method==="GET"){

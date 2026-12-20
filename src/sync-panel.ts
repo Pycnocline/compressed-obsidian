@@ -17,6 +17,12 @@ function confirm(app:App,title:string,body:string,action:()=>Promise<unknown>){
   new Setting(modal.contentEl).addButton(b=>b.setButtonText(tr("Cancel","取消")).onClick(()=>modal.close())).addButton(b=>b.setButtonText(tr("Confirm","确认")).setClass("mod-warning").onClick(()=>{modal.close();void action().catch(e=>new Notice(message(e),8000));}));
   modal.open();
 }
+function compareSemver(a:string,b:string){
+  const parse=(v:string)=>{const m=/^v?(\d+)\.(\d+)\.(\d+)/.exec(v.trim());return m?[Number(m[1]),Number(m[2]),Number(m[3])]:null;};
+  const pa=parse(a),pb=parse(b);if(!pa||!pb)return 0;
+  for(let i=0;i<3;i++)if(pa[i]!==pb[i])return pa[i]!>pb[i]!?1:-1;
+  return 0;
+}
 export class SyncSettingsView {
   private unsubscribe?:()=>void;
   private statusFrame?:number;
@@ -49,6 +55,7 @@ export class SyncSettingsView {
     private readonly contentEl:HTMLElement,
     private readonly section:SyncSettingsSection="sync",
     private readonly openIssues:()=>Promise<void>=async()=>{},
+    private readonly pluginVersion="",
   ){this.draft=controller.settings;}
   private async run<T>(task:()=>Promise<T>,after?:(value:T)=>void|Promise<void>){
     try{const result=await task();if(this.live)await after?.(result);}
@@ -449,6 +456,11 @@ export class SyncSettingsView {
       if(c.settings.url&&(mode!=="manual"||c.lastCompletedSync)){
         metrics.createDiv({text:tr("Last remote check: ","上次远端检查：")+(c.lastRemoteCheck?date(c.lastRemoteCheck):tr("Not checked yet","尚未检查"))});
         metrics.createDiv({text:tr("Last completed sync: ","上次完成同步：")+(c.lastCompletedSync?date(c.lastCompletedSync):tr("Not synchronized yet","尚未同步"))});
+      }
+      if(c.settings.syncBackend==="selfhost"&&c.serverVersion){
+        const outdated=this.pluginVersion&&compareSemver(c.serverVersion,this.pluginVersion)<0;
+        const text=tr("Server version: v","服务端版本：v")+c.serverVersion+(outdated?tr(" (older than plugin v","（低于插件版本 v")+this.pluginVersion+tr(", consider updating)", "，建议更新服务端）"):"");
+        metrics.createDiv({text,cls:outdated?"mod-warning":undefined});
       }
     }else{
       metrics.createDiv({text:tr("Backup destination: ","备份目标：")+(c.settings.backupUrl?tr("Local and off-device","本地及异地"):tr("Local","本地"))});

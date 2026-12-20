@@ -1,12 +1,12 @@
 import {domInstance} from "./dom-types";
-import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { InlinePanel, InlinePicker } from "./inline-panel";
 import {
   BoldItalicUnderlineToggles, CodeToggle,
   HighlightToggle, InsertFrontmatter,
   InsertThematicBreak, ListsToggle, MDXEditor, Separator, StrikeThroughSupSubToggles, UndoRedo,
   codeBlockPlugin, frontmatterPlugin, headingsPlugin, imagePlugin,
-  linkDialogPlugin, linkPlugin, listsPlugin, markdownShortcutPlugin, quotePlugin, tablePlugin,
+  linkDialogPlugin, linkPlugin, listsPlugin, markdownProcessingError$, markdownShortcutPlugin, quotePlugin, tablePlugin,
   thematicBreakPlugin, usePublisher, insertMarkdown$, addTopAreaChild$, addTableCellEditorChild$, addNestedEditorChild$,
   addExportVisitor$, createRootEditorSubscription$, currentSelection$, activeEditor$, rootEditor$, realmPlugin, useCellValue, currentBlockType$, editorInTable$, editorInFocus$, readOnly$, $createTableNode, $createCodeBlockNode, type Translation,
 } from "@mdxeditor/editor";
@@ -91,7 +91,7 @@ const hardBreakPlugin=realmPlugin({
   });}
 });
 
-const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:(bridge:DraftBridge)=>void;runCommand:(id:string)=>void; collaboration?:CollaborationSession }>({
+const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:(bridge:DraftBridge)=>void;onError:(error:unknown)=>void;runCommand:(id:string)=>void; collaboration?:CollaborationSession }>({
   init(realm, options) {
     if (!options) return;
     const NestedSelectionGuard: FC = () => {
@@ -111,27 +111,42 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
       return null;
     };
     realm.pubIn({
-      [createRootEditorSubscription$]: (editor: LexicalEditor) => editor.registerRootListener(element => {
-        if(element){
-          element.setAttribute("aria-labelledby",options.labelId);
-          const bridge=makeDraftBridge(editor,()=>realm.getValue(markdown$),(root,markdown)=>importMarkdownToLexical({
-            root,markdown,visitors:[...realm.getValue(importVisitors$)],
-            mdastExtensions:realm.getValue(mdastExtensions$),syntaxExtensions:realm.getValue(syntaxExtensions$),
-            jsxComponentDescriptors:realm.getValue(jsxComponentDescriptors$),jsxKindMismatchPolicy:realm.getValue(jsxKindMismatchPolicy$),
-            directiveDescriptors:realm.getValue(directiveDescriptors$),codeBlockEditorDescriptors:realm.getValue(codeBlockEditorDescriptors$),
-            defaultCodeBlockLanguage:realm.getValue(defaultCodeBlockLanguage$)
-          }));
-          const exportMarkdown=(visitors=realm.getValue(exportVisitors$))=>exportMarkdownFromLexical({
-            root:$getRoot(),visitors,jsxComponentDescriptors:realm.getValue(jsxComponentDescriptors$),
-            jsxIsAvailable:realm.getValue(jsxIsAvailable$),toMarkdownExtensions:realm.getValue(toMarkdownExtensions$),
-            toMarkdownOptions:realm.getValue(toMarkdownOptions$)
-          }).trim();
-          bridge.sourceSelection=source=>realm.getValue(activeEditor$)&&realm.getValue(activeEditor$)!==editor?undefined:
-            captureToolbarSelection(editor,realm.getValue(currentSelection$),exportMarkdown,realm.getValue(exportVisitors$),source);
-          bridge.restoreSourceSelection=(source,range)=>restoreToolbarSelection(editor,exportMarkdown,realm.getValue(exportVisitors$),source,range);
-          queueMicrotask(()=>options.onReady(bridge));
-        }
-      }),
+      [createRootEditorSubscription$]: (editor: LexicalEditor) => {
+        const unsubError = realm.sub(markdownProcessingError$, err => {
+          if (err) options.onError(new Error(err.error || "Markdown processing failed"));
+        });
+        const unsubRoot = editor.registerRootListener(element => {
+          if(element){
+            element.setAttribute("aria-labelledby",options.labelId);
+            const parseError=realm.getValue(markdownProcessingError$);
+            if(parseError){
+              queueMicrotask(()=>options.onError(new Error(parseError.error||"Markdown processing failed")));
+              return;
+            }
+            const bridge=makeDraftBridge(editor,()=>realm.getValue(markdown$),(root,markdown)=>importMarkdownToLexical({
+              root,markdown,visitors:[...realm.getValue(importVisitors$)],
+              mdastExtensions:realm.getValue(mdastExtensions$),syntaxExtensions:realm.getValue(syntaxExtensions$),
+              jsxComponentDescriptors:realm.getValue(jsxComponentDescriptors$),jsxKindMismatchPolicy:realm.getValue(jsxKindMismatchPolicy$),
+              directiveDescriptors:realm.getValue(directiveDescriptors$),codeBlockEditorDescriptors:realm.getValue(codeBlockEditorDescriptors$),
+              defaultCodeBlockLanguage:realm.getValue(defaultCodeBlockLanguage$)
+            }));
+            const exportMarkdown=(visitors=realm.getValue(exportVisitors$))=>exportMarkdownFromLexical({
+              root:$getRoot(),visitors,jsxComponentDescriptors:realm.getValue(jsxComponentDescriptors$),
+              jsxIsAvailable:realm.getValue(jsxIsAvailable$),toMarkdownExtensions:realm.getValue(toMarkdownExtensions$),
+              toMarkdownOptions:realm.getValue(toMarkdownOptions$)
+            }).trim();
+            bridge.sourceSelection=source=>realm.getValue(activeEditor$)&&realm.getValue(activeEditor$)!==editor?undefined:
+              captureToolbarSelection(editor,realm.getValue(currentSelection$),exportMarkdown,realm.getValue(exportVisitors$),source);
+            bridge.restoreSourceSelection=(source,range)=>restoreToolbarSelection(editor,exportMarkdown,realm.getValue(exportVisitors$),source,range);
+            queueMicrotask(()=>{
+              const lateError=realm.getValue(markdownProcessingError$);
+              if(lateError)options.onError(new Error(lateError.error||"Markdown processing failed"));
+              else options.onReady(bridge);
+            });
+          }
+        });
+        return () => { unsubError(); unsubRoot(); };
+      },
       [addTableCellEditorChild$]: NestedSelectionGuard,
       [addNestedEditorChild$]: NestedSelectionGuard,
       [addTopAreaChild$]: () => createPortal(
@@ -470,18 +485,39 @@ interface RichEditorProps {
 }
 
 export function RichEditor({ app, view, path, source, settings, autoSpacing, overlay, toolbarHost, contentLabelId, toolbarLabelId, onEditTags, onToolbarCommand, onChange, onError, onReady, collaboration }: RichEditorProps) {
+  const editTagsRef = useRef(onEditTags);
+  editTagsRef.current = onEditTags;
+  const toolbarCommandRef = useRef(onToolbarCommand);
+  toolbarCommandRef.current = onToolbarCommand;
+  const errorRef = useRef(onError);
+  errorRef.current = onError;
+  const stableEditTags = useMemo(() => () => editTagsRef.current(), []);
+  const stableToolbarCommand = useMemo(() => (id: string) => toolbarCommandRef.current(id), []);
+  const stableError = useMemo(() => (error: unknown) => errorRef.current(error), []);
   useEffect(()=>{
     const doc=toolbarHost.ownerDocument,win=doc.defaultView;
     if(!win)return;
-    let timer:number|undefined,anchor:HTMLElement|undefined,tooltip:HTMLElement|undefined;
+    let timer:number|undefined,anchor:HTMLElement|undefined,tooltip:HTMLElement|undefined,dismissBound=false;
+    const unbindDismiss=()=>{
+      if(!dismissBound)return;dismissBound=false;
+      doc.removeEventListener("scroll",hide,true);doc.removeEventListener("keydown",hide,true);
+      win.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("scroll",hide);
+    };
+    const bindDismiss=()=>{
+      if(dismissBound)return;dismissBound=true;
+      doc.addEventListener("scroll",hide,{capture:true,passive:true});doc.addEventListener("keydown",hide,true);
+      win.addEventListener("resize",hide,{passive:true});win.visualViewport?.addEventListener("resize",hide,{passive:true});win.visualViewport?.addEventListener("scroll",hide,{passive:true});
+    };
     const hide=()=>{
       if(timer!==undefined)win.clearTimeout(timer);
       timer=undefined;anchor=undefined;tooltip?.remove();tooltip=undefined;
+      unbindDismiss();
     };
     const target=(event:Event)=>domInstance(event.target,Element)?event.target.closest<HTMLElement>(".compressed-toolbar button[aria-label]"):null;
     const show=(button:HTMLElement)=>{
       if(!button.isConnected||!toolbarHost.contains(button)||button.matches(":disabled,[data-disabled]"))return;
       const label=button.getAttribute("aria-label");if(!label)return;
+      bindDismiss();
       tooltip=doc.createElement("div");tooltip.className="tooltip compressed-toolbar-tooltip";tooltip.textContent=label;tooltip.classList.add("cw-tooltip-pending");
       tooltip.setAttribute("aria-hidden","true");
       // Append to the window body rather than the clipped editor viewport.
@@ -495,7 +531,7 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
     };
     const schedule=(button:HTMLElement)=>{
       if(anchor===button)return;
-      hide();anchor=button;timer=win.setTimeout(()=>{timer=undefined;show(button);},350);
+      hide();anchor=button;bindDismiss();timer=win.setTimeout(()=>{timer=undefined;show(button);},350);
     };
     const over=(event:PointerEvent)=>{if(event.pointerType!=="mouse")return;const button=target(event);if(button)schedule(button);};
     const out=(event:PointerEvent)=>{if(anchor&&!(domInstance(event.relatedTarget,Node)&&anchor.contains(event.relatedTarget)))hide();};
@@ -507,11 +543,9 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
     toolbarHost.addEventListener("focusin",focus);
     toolbarHost.addEventListener("focusout",hide);
     toolbarHost.addEventListener("pointerdown",hide,true);
-    doc.addEventListener("scroll",hide,true);doc.addEventListener("keydown",hide,true);
-    win.addEventListener("resize",hide);win.visualViewport?.addEventListener("resize",hide);win.visualViewport?.addEventListener("scroll",hide);
-    return()=>{hide();observer.disconnect();toolbarHost.removeEventListener("pointerover",over);toolbarHost.removeEventListener("pointerout",out);toolbarHost.removeEventListener("focusin",focus);toolbarHost.removeEventListener("focusout",hide);toolbarHost.removeEventListener("pointerdown",hide,true);doc.removeEventListener("scroll",hide,true);doc.removeEventListener("keydown",hide,true);win.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("resize",hide);win.visualViewport?.removeEventListener("scroll",hide);};
+    return()=>{hide();observer.disconnect();toolbarHost.removeEventListener("pointerover",over);toolbarHost.removeEventListener("pointerout",out);toolbarHost.removeEventListener("focusin",focus);toolbarHost.removeEventListener("focusout",hide);toolbarHost.removeEventListener("pointerdown",hide,true);};
   },[toolbarHost]);
-  const note = useMemo(() => ({ app, view, path, autoImageNameFromRemark:settings.autoImageNameFromRemark,editTags:settings.workspaceEnabled?onEditTags:undefined }), [app, path, view,settings.autoImageNameFromRemark,settings.workspaceEnabled,onEditTags]);
+  const note = useMemo(() => ({ app, view, path, autoImageNameFromRemark:settings.autoImageNameFromRemark,editTags:settings.workspaceEnabled?stableEditTags:undefined }), [app, path, view,settings.autoImageNameFromRemark,settings.workspaceEnabled,stableEditTags]);
   const plugins = useMemo(() => {
     const openLink = (url: string) => {
       if (/^(?:https?:|mailto:|tel:|obsidian:)/i.test(url)) {
@@ -547,10 +581,10 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
       portableImagePlugin(),hardBreakPlugin(),
       codeBlockPlugin({codeBlockEditorDescriptors:[{match:()=>true,priority:0,Editor:NativeCodeBlock}]}),
       markdownShortcutPlugin(),
-      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId,onReady,runCommand:onToolbarCommand,collaboration }),
-      ...(collaboration?[collaborativeRichPlugin({session:collaboration,source,overlay,onError,onProjection:markdown=>onChange(markdown,false)})]:[]),
+      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId,onReady,onError:stableError,runCommand:stableToolbarCommand,collaboration }),
+      ...(collaboration?[collaborativeRichPlugin({session:collaboration,source,overlay,onError:stableError,onProjection:markdown=>onChange(markdown,false)})]:[]),
     ];
-  }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, toolbarLabelId, view,collaboration,source]);
+  }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, toolbarLabelId, view,collaboration,source,stableError,stableToolbarCommand]);
 
   return (
     <NoteContext.Provider value={note}>

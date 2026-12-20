@@ -8,9 +8,11 @@ const rowSelector="[data-cw-reorder-id][data-cw-reorder-group]";
 type Gesture={pointer:number;handle:HTMLButtonElement;source:HTMLElement;group:string;id:string;target?:HTMLElement;after:boolean;x:number;y:number;frame:number;scroll:HTMLElement|null;horizontal:boolean;inside?:boolean};
 export function useReorderDrag(root:RefObject<HTMLDivElement|null>,drop:Drop){
   const active=useRef<Gesture|null>(null),callback=useRef(drop);callback.current=drop;
+  const detachRef=useRef<(()=>void)|null>(null);
   const clearTarget=(g:Gesture)=>{g.target?.classList.remove("cw-drop-before","cw-drop-after","cw-drop-horizontal","cw-folder-drop-inside");g.target=undefined;};
   const cleanup=()=>{
     const g=active.current;if(!g)return;active.current=null;
+    detachRef.current?.();detachRef.current=null;
     const win=g.handle.ownerDocument.defaultView;win?.cancelAnimationFrame(g.frame);
     clearTarget(g);g.source.classList.remove("cw-reorder-source");root.current?.classList.remove("cw-reordering-active");
     if(g.handle.hasPointerCapture(g.pointer))g.handle.releasePointerCapture(g.pointer);
@@ -42,31 +44,44 @@ export function useReorderDrag(root:RefObject<HTMLDivElement|null>,drop:Drop){
     }
     locate(g);g.frame=g.handle.ownerDocument.defaultView!.requestAnimationFrame(()=>frame(g));
   };
-  const start=(e:PointerEvent<HTMLButtonElement>)=>{
-    if(e.button!==0||active.current)return;
-    const handle=e.currentTarget,source=handle.closest<HTMLElement>(rowSelector);if(!source)return;
-    e.preventDefault();e.stopPropagation();
-    const id=source.dataset.cwReorderId!,group=source.dataset.cwReorderGroup!;
-    const g:Gesture={pointer:e.pointerId,handle,source,group,id,after:false,x:e.clientX,y:e.clientY,frame:0,scroll:source.closest<HTMLElement>(".cw-virtual-scroll,.cw-nav-scroll"),horizontal:source.dataset.cwReorderAxis==="x"};
-    active.current=g;source.classList.add("cw-reorder-source");root.current?.classList.add("cw-reordering-active");frame(g);
-  };
   const move=(e:globalThis.PointerEvent)=>{const g=active.current;if(!g||g.pointer!==e.pointerId)return;e.preventDefault();e.stopImmediatePropagation();g.x=e.clientX;g.y=e.clientY;locate(g);};
   const end=(e:globalThis.PointerEvent)=>{
     const g=active.current;if(!g||g.pointer!==e.pointerId)return;e.preventDefault();e.stopImmediatePropagation();
     g.x=e.clientX;g.y=e.clientY;locate(g);const target=g.target?.classList.contains("cw-organization-root")?"":g.target?.dataset.cwReorderId;cleanup();if(target!==undefined)callback.current(g.id,target,g.after,g.group,g.inside);
+  };
+  const start=(e:PointerEvent<HTMLButtonElement>)=>{
+    if(e.button!==0||active.current)return;
+    const handle=e.currentTarget,source=handle.closest<HTMLElement>(rowSelector);if(!source)return;
+    const win=handle.ownerDocument.defaultView;if(!win)return;
+    e.preventDefault();e.stopPropagation();
+    const id=source.dataset.cwReorderId!,group=source.dataset.cwReorderGroup!;
+    const g:Gesture={pointer:e.pointerId,handle,source,group,id,after:false,x:e.clientX,y:e.clientY,frame:0,scroll:source.closest<HTMLElement>(".cw-virtual-scroll,.cw-nav-scroll"),horizontal:source.dataset.cwReorderAxis==="x"};
+    const touchMove=(ev:TouchEvent)=>{if(active.current){if(ev.cancelable)ev.preventDefault();ev.stopImmediatePropagation();}};
+    const pointerCancel=(ev:globalThis.PointerEvent)=>{if(active.current?.pointer===ev.pointerId)cleanup();};
+    const keydown=(ev:KeyboardEvent)=>{if(active.current&&ev.key==="Escape"){ev.preventDefault();ev.stopImmediatePropagation();cleanup();}};
+    win.addEventListener("keydown",keydown,true);
+    win.addEventListener("pointermove",move,true);
+    win.addEventListener("pointerup",end,true);
+    win.addEventListener("pointercancel",pointerCancel,true);
+    win.addEventListener("touchmove",touchMove,{capture:true,passive:false});
+    win.addEventListener("blur",cleanup);
+    detachRef.current=()=>{
+      win.removeEventListener("keydown",keydown,true);
+      win.removeEventListener("pointermove",move,true);
+      win.removeEventListener("pointerup",end,true);
+      win.removeEventListener("pointercancel",pointerCancel,true);
+      win.removeEventListener("touchmove",touchMove,true);
+      win.removeEventListener("blur",cleanup);
+    };
+    active.current=g;source.classList.add("cw-reorder-source");root.current?.classList.add("cw-reordering-active");frame(g);
   };
   useEffect(()=>{
     const win=root.current?.ownerDocument.defaultView;if(!win)return;
     // The host's drawer swipe recognizer must not see a touch that starts on
     // a reorder handle. All other touches (including list scrolling) are native.
     const touchStart=(e:TouchEvent)=>{if(domInstance(e.target,Element)&&root.current?.contains(e.target)&&e.target.closest(".cw-reorder-handle"))e.stopImmediatePropagation();};
-    const touchMove=(e:TouchEvent)=>{if(active.current){if(e.cancelable)e.preventDefault();e.stopImmediatePropagation();}};
-    const pointerCancel=(e:globalThis.PointerEvent)=>{if(active.current?.pointer===e.pointerId)cleanup();};
-    const keydown=(e:KeyboardEvent)=>{if(active.current&&e.key==="Escape"){e.preventDefault();e.stopImmediatePropagation();cleanup();}};
-    win.addEventListener("keydown",keydown,true);
-    win.addEventListener("pointermove",move,true);win.addEventListener("pointerup",end,true);win.addEventListener("pointercancel",pointerCancel,true);
-    win.addEventListener("touchstart",touchStart,{capture:true,passive:true});win.addEventListener("touchmove",touchMove,{capture:true,passive:false});win.addEventListener("blur",cleanup);
-    return()=>{cleanup();win.removeEventListener("keydown",keydown,true);win.removeEventListener("pointermove",move,true);win.removeEventListener("pointerup",end,true);win.removeEventListener("pointercancel",pointerCancel,true);win.removeEventListener("touchstart",touchStart,true);win.removeEventListener("touchmove",touchMove,true);win.removeEventListener("blur",cleanup);};
+    win.addEventListener("touchstart",touchStart,{capture:true,passive:true});
+    return()=>{cleanup();win.removeEventListener("touchstart",touchStart,true);};
   },[root]);
   return {start};
 }

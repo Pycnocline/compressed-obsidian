@@ -18,6 +18,16 @@
   .admin-check { display: flex; align-items: center; gap: var(--s-related); }
   .admin-permissions { display: grid; gap: var(--s-related); padding: 0; margin: 0; min-width: 0; border: 0; }
   .admin-permissions legend { margin-bottom: var(--s-related); }
+  .admin-version-chip { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+  .admin-update-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--c-accent); display: inline-block; flex: none; }
+  .admin-version-grid { display: grid; gap: var(--s-tight); }
+  .admin-version-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-related); }
+  .admin-version-row > span:last-child { min-width: 0; overflow-wrap: anywhere; text-align: right; }
+  .admin-update-box { display: grid; gap: var(--s-related); padding-top: var(--s-related); border-top: 1px solid var(--c-border); }
+  .admin-update-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-related); }
+  .admin-cmd-box { display: grid; gap: var(--s-tight); }
+  .admin-cmd-row { display: flex; align-items: center; gap: var(--s-related); min-width: 0; }
+  .admin-cmd { flex: 1; min-width: 0; padding: 6px 8px; border-radius: var(--r-sm, 6px); background: var(--c-surface-2, rgba(127,127,127,0.12)); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; user-select: text; }
   .setup-panel { width: 100%; max-width: var(--w-content); margin-inline: auto; gap: var(--s-group); }
   .setup-body { align-content: center; }
   @media (max-width: 600px) {

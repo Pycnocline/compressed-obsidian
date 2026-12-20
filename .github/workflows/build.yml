@@ -268,6 +268,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      packages: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -285,18 +286,21 @@ jobs:
           import assert from 'node:assert/strict';
           import { appendFileSync, readFileSync, statSync } from 'node:fs';
           import { CLIENT_INFO } from './agent-server/server.mjs';
+          import { SERVER_VERSION } from './sync-server/version.mjs';
           const read = path => JSON.parse(readFileSync(path, 'utf8'));
           const ref = process.env.GITHUB_REF_NAME;
           const version = process.env.GITHUB_REF_TYPE === 'branch' ? ref.slice('release/'.length) : ref;
           assert.match(version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
-          for (const path of ['package.json', 'manifest.json', 'dist/manifest.json']) {
+          for (const path of ['package.json', 'manifest.json', 'dist/manifest.json', 'sync-server/package.json']) {
             assert.equal(read(path).version, version, path);
           }
+          assert.equal(SERVER_VERSION, version, 'sync-server/version.mjs');
           assert.equal(CLIENT_INFO.version, version, 'agent-server/server.mjs');
           for (const name of ['main.js', 'manifest.json', 'styles.css']) {
             assert(statSync('dist/' + name).size > 0, name);
           }
           appendFileSync(process.env.GITHUB_ENV, 'RELEASE_VERSION=' + version + '\n');
+          appendFileSync(process.env.GITHUB_ENV, 'OWNER_LC=' + (process.env.GITHUB_REPOSITORY_OWNER || '').toLowerCase() + '\n');
           JS
       - name: Publish BRAT-compatible release
         env:
@@ -315,12 +319,36 @@ jobs:
           fi
           cp agent-server/server.mjs dist/agent-server.mjs
           git archive --format=zip --output=dist/sync-server.zip "$GITHUB_SHA" sync-server
+          (cd dist && sha256sum main.js manifest.json styles.css agent-server.mjs sync-server.zip > SHA256SUMS.txt)
           if gh release view "$RELEASE_VERSION" >/dev/null 2>&1; then
             gh release upload "$RELEASE_VERSION" \
-              dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs dist/sync-server.zip \
+              dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs dist/sync-server.zip dist/SHA256SUMS.txt \
               --clobber
           else
             gh release create "$RELEASE_VERSION" \
-              dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs dist/sync-server.zip \
+              dist/main.js dist/manifest.json dist/styles.css dist/agent-server.mjs dist/sync-server.zip dist/SHA256SUMS.txt \
               --verify-tag --title "$RELEASE_VERSION" --prerelease --notes ""
           fi
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push sync-server GHCR image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./sync-server
+          file: ./sync-server/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            SERVER_VERSION=${{ env.RELEASE_VERSION }}
+          tags: |
+            ghcr.io/${{ env.OWNER_LC }}/compressed-sync-server:${{ env.RELEASE_VERSION }}
+            ghcr.io/${{ env.OWNER_LC }}/compressed-sync-server:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.RELEASE_VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}

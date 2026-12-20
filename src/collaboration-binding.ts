@@ -59,9 +59,19 @@ function CollaborationMount(options:Options,currentMarkdown:()=>string){
       const color="#"+((doc.clientID*2654435761>>>0)&0x7f7f7f|0x404040).toString(16).padStart(6,"0");
       const name=session.config.displayName.slice(0,80)||"Collaborator";
       initLocalState(provider,name,color,false,{});
-      const renderCursors=()=>syncCursorPositions(binding,provider,{getAwarenessStates:(_binding,source)=>new Map([...source.awareness.getStates()].map(([id,state])=>[id,{...state,focusing:state.focusing||state.anchorPos!==null&&state.focusPos!==null}]))});
-      const awareness=()=>{try{renderCursors();}catch(error){console.warn("Compressed collaboration cursor",error);}};
-      overlay.addEventListener("scroll",awareness,true);overlay.ownerDocument.defaultView?.addEventListener("resize",awareness);
+      const win=overlay.ownerDocument.defaultView;
+      const renderCursors=()=>{
+        if(provider.awareness.getStates().size<=1&&!cursorContainer.childElementCount)return;
+        syncCursorPositions(binding,provider,{getAwarenessStates:(_binding,source)=>new Map([...source.awareness.getStates()].map(([id,state])=>[id,{...state,focusing:state.focusing||state.anchorPos!==null&&state.focusPos!==null}]))});
+      };
+      let cursorFrame:number|undefined;
+      const awareness=()=>{
+        if(cursorFrame!==undefined)return;
+        if(provider.awareness.getStates().size<=1&&!cursorContainer.childElementCount)return;
+        const run=()=>{cursorFrame=undefined;try{renderCursors();}catch(error){console.warn("Compressed collaboration cursor",error);}};
+        if(win)cursorFrame=win.requestAnimationFrame(run);else run();
+      };
+      overlay.addEventListener("scroll",awareness,{capture:true,passive:true});win?.addEventListener("resize",awareness,{passive:true});
       provider.awareness.on("update",awareness);
       let disposed=false;
       const observer=(events:YEvent<XmlText>[],transaction:Transaction)=>{
@@ -75,11 +85,12 @@ function CollaborationMount(options:Options,currentMarkdown:()=>string){
       doc.on("afterTransaction",afterTransaction);
       const unlisten=editor.registerUpdateListener(({prevEditorState,editorState,dirtyLeaves,dirtyElements,normalizedNodes,tags})=>{
         if(tags.has(SKIP_COLLAB_TAG)||disposed)return;
+        let decoratorDirty=false;
         doc.transact(()=>{
           syncLexicalUpdateToYjs(binding,provider,prevEditorState,editorState,dirtyElements,dirtyLeaves,normalizedNodes,tags);
-          decorators.capture(prevEditorState,editorState,tags);
+          decoratorDirty=decorators.capture(prevEditorState,editorState,tags);
         },binding);
-        if(dirtyElements.size||dirtyLeaves.size)decorators.project();
+        if(decoratorDirty)decorators.project();
       });
       const focus=editor.registerCommand(FOCUS_COMMAND,()=>{setLocalStateFocus(provider,name,color,true,{});return false;},COMMAND_PRIORITY_CRITICAL);
       const blur=editor.registerCommand(BLUR_COMMAND,()=>{setLocalStateFocus(provider,name,color,false,{});return false;},COMMAND_PRIORITY_CRITICAL);
@@ -94,21 +105,25 @@ function CollaborationMount(options:Options,currentMarkdown:()=>string){
         const release=editor.registerUpdateListener(()=>{if(shared.length){cancelTimeout(timeout);release();for(const manager of managers.keys())manager.clear();resolve();}});
         setMarkdown(source);
       });
+      const flushAndExport=()=>{
+        try{editor.update(()=>{},{discrete:true});}catch{/* editor may already be closing */}
+        return currentMarkdown();
+      };
       let projectionDelivered=false,lastReadOnly=!session.editable;
       void session.start(boot,()=>{
         if(disposed)return;
         if(session.editable&&!projectionDelivered){
-          projectionDelivered=true;options.onProjection(currentMarkdown());
+          projectionDelivered=true;options.onProjection(flushAndExport());
         }
         // Presence, acknowledgements and cursor changes must never toggle
         // Lexical editability or reset the focused contenteditable on iOS.
         const readOnly=!session.editable;
         if(lastReadOnly!==readOnly){lastReadOnly=readOnly;setReadOnly(readOnly);}
         if(session.status==="error")console.warn("Compressed collaboration: "+session.error);
-      },source,currentMarkdown).catch(onError);
+      },source,flushAndExport).catch(onError);
       return ()=>{
-        disposed=true;doc.off("afterTransaction",afterTransaction);decorators.dispose();shared.unobserveDeep(observer);unlisten();focus();blur();undoCommand();redoCommand();undo.destroy();
-        provider.awareness.off("update",awareness);overlay.removeEventListener("scroll",awareness,true);overlay.ownerDocument.defaultView?.removeEventListener("resize",awareness);cursorContainer.remove();session.detach();
+        disposed=true;if(cursorFrame!==undefined)win?.cancelAnimationFrame(cursorFrame);doc.off("afterTransaction",afterTransaction);decorators.dispose();shared.unobserveDeep(observer);unlisten();focus();blur();undoCommand();redoCommand();undo.destroy();
+        provider.awareness.off("update",awareness);overlay.removeEventListener("scroll",awareness,true);win?.removeEventListener("resize",awareness);cursorContainer.remove();session.detach();
       };
   },[editor,options.session]);
   return null;

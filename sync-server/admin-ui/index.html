@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-neutral="gray" data-accent="blue" data-density="compact">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Compressed Sync · 同步服务管理</title><link rel="stylesheet" href="/admin/ui.css"><link rel="stylesheet" href="/admin/style.css"><script src="/admin/app.js" defer></script></head>
 <body><div class="ui-screen" data-width="wide" data-chrome="window">
-<header class="ui-navbar"><div class="ui-navbar__heading"><h1 class="ui-navbar__title">同步服务管理</h1><span class="ui-navbar__subtitle">Compressed Sync</span></div><div class="ui-navbar__actions"><button class="ui-button" data-variant="secondary" id="refresh" type="button">刷新</button></div></header>
+<header class="ui-navbar"><div class="ui-navbar__heading"><h1 class="ui-navbar__title">同步服务管理</h1><span class="ui-navbar__subtitle">Compressed Sync <span id="server-version" class="admin-version-chip ui-num" hidden></span></span></div><div class="ui-navbar__actions"><button class="ui-button" data-variant="secondary" id="version-btn" type="button">版本</button><button class="ui-button" data-variant="secondary" id="refresh" type="button">刷新</button></div></header>
 <main class="ui-screen__body" id="main">
 <div class="ui-tabs"><div class="ui-tabs__list" role="tablist" aria-label="管理"><button class="ui-tabs__trigger" id="vault-tab" role="tab" aria-controls="vault-panel" aria-selected="true" data-selected type="button">仓库</button><button class="ui-tabs__trigger" id="account-tab" role="tab" aria-controls="account-panel" aria-selected="false" tabindex="-1" type="button">账户与权限</button></div></div>
 <p id="status" role="status" aria-live="polite" class="ui-footnote ui-secondary" hidden></p>

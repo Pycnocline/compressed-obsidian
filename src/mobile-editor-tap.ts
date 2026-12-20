@@ -13,17 +13,26 @@ export function installMobileEditorTap(host:HTMLElement,mount:HTMLElement,isMobi
     // A table/code cell may live in a non-editable Lexical decorator; let
     // its own editor handle the gesture rather than focusing the root.
   };
+  let touchendBound=false;
+  const unbindEnd=()=>{
+    if(!touchendBound)return;touchendBound=false;
+    doc.removeEventListener("touchend",end,true);
+    host.removeEventListener("touchcancel",reset,true);
+  };
+  const reset=()=>{touch=undefined;unbindEnd();};
   const start=(e:TouchEvent)=>{
-    touch=undefined;if(!isMobile()||e.touches.length!==1)return;
+    reset();if(!isMobile()||e.touches.length!==1)return;
     const editable=editableAt(e.target),t=e.changedTouches[0];if(!editable||!t)return;
-    touch={id:t.identifier,x:t.clientX,y:t.clientY,since:performance.now(),editable};onTap();
+    touch={id:t.identifier,x:t.clientX,y:t.clientY,since:performance.now(),editable};
+    touchendBound=true;
+    doc.addEventListener("touchend",end,{capture:true,passive:false});
+    host.addEventListener("touchcancel",reset,true);
   };
   const move=(e:TouchEvent)=>{
     if(!touch)return;
     const t=Array.from(e.touches).find(t=>t.identifier===touch?.id);
-    if(e.touches.length!==1||!t||Math.hypot(t.clientX-touch.x,t.clientY-touch.y)>12)touch=undefined;
+    if(e.touches.length!==1||!t||Math.hypot(t.clientX-touch.x,t.clientY-touch.y)>12)reset();
   };
-  const reset=()=>{touch=undefined;};
   const focus=(edit:HTMLElement,x:number,y:number)=>{
     if(!edit.isConnected||!edit.isContentEditable)return false;
     onTap();
@@ -71,8 +80,6 @@ export function installMobileEditorTap(host:HTMLElement,mount:HTMLElement,isMobi
   };
   host.addEventListener("touchstart",start,{capture:true,passive:true});
   host.addEventListener("touchmove",move,{capture:true,passive:true});
-  doc.addEventListener("touchend",end,{capture:true,passive:false});
-  host.addEventListener("touchcancel",reset,true);
   host.addEventListener("click",click,true);
-  return()=>{reset();host.removeEventListener("touchstart",start,true);host.removeEventListener("touchmove",move,true);doc.removeEventListener("touchend",end,true);host.removeEventListener("touchcancel",reset,true);host.removeEventListener("click",click,true);};
+  return()=>{reset();host.removeEventListener("touchstart",start,true);host.removeEventListener("touchmove",move,true);host.removeEventListener("click",click,true);};
 }

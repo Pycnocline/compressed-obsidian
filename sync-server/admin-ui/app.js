@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id),node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
-let state={vaults:[],users:[],gcEnabled:false},operation=null,busy=false,view="vault",saving=false;
+let state={vaults:[],users:[],gcEnabled:false,server:null},updateInfo=null,operation=null,busy=false,view="vault",saving=false;
 const status=(msg,error=false)=>{const el=$("status");el.textContent=msg;el.hidden=!msg;el.className=error?"ui-field__error":"ui-footnote ui-secondary";};
 const errors={
  "Invalid repository ID or display name":"仓库标识或名称无效",
@@ -27,19 +27,32 @@ function iconButton(label,path,fn){
  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("fill","none");svg.setAttribute("stroke","currentColor");svg.setAttribute("stroke-width","2");svg.setAttribute("stroke-linecap","round");svg.setAttribute("stroke-linejoin","round");
  for(const d of path){const p=document.createElementNS(svg.namespaceURI,"path");p.setAttribute("d",d);svg.append(p);}b.append(svg);b.onclick=fn;return b;
 }
-async function copy(value){
- try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(value);status("已复制仓库链接");return;}}catch{}
- const input=node("textarea",undefined,"ui-textarea");input.setAttribute("aria-label","仓库链接");input.value=value;input.readOnly=true;
- show("复制仓库链接",null);$("fields").append(input);input.focus();input.select();
- try{if(document.execCommand("copy")){$("editor").close();status("已复制仓库链接");}}catch{}
+async function copy(value,label="仓库链接"){
+ try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(value);status("已复制"+label);return;}}catch{}
+ const input=node("textarea",undefined,"ui-textarea");input.setAttribute("aria-label",label);input.value=value;input.readOnly=true;
+ show("复制"+label,null);$("fields").append(input);input.focus();input.select();
+ try{if(document.execCommand("copy")){$("editor").close();status("已复制"+label);}}catch{}
 }
 function row(parent,title,meta){
  const item=node("div",undefined,"ui-row"),content=node("div",undefined,"ui-row__content"),main=node("div",undefined,"ui-row__body admin-row-content"),actions=node("div",undefined,"ui-row__trailing admin-row-actions");
  item.dataset.wrap="";const heading=node("div",undefined,"admin-row-title");heading.append(node("span",title,"ui-headline"),meta);main.append(heading);content.append(main,actions);item.append(content);parent.append(item);return {main,actions};
 }
 function empty(parent,text){const el=node("div",undefined,"ui-empty");el.append(node("p",text,"ui-empty__title"));parent.append(el);}
+function formatUptime(sec){
+ const s=Math.max(0,Math.floor(sec||0)),d=Math.floor(s/86400),h=Math.floor((s%86400)/3600),m=Math.floor((s%3600)/60);
+ if(d>0)return d+" 天 "+h+" 小时";if(h>0)return h+" 小时 "+m+" 分钟";return m+" 分钟";
+}
+function renderVersionChip(){
+ const el=$("server-version");if(!el)return;
+ const ver=state.server?.version;
+ el.hidden=!ver;
+ if(!ver)return;
+ el.replaceChildren(document.createTextNode("· v"+ver));
+ if(updateInfo?.updateAvailable){const dot=node("span",undefined,"admin-update-dot");dot.title="发现新版本 v"+updateInfo.latest?.version;el.append(dot);}
+}
 function render(){
  $("vaults").replaceChildren();$("accounts").replaceChildren();
+ renderVersionChip();
  $("vault-count").textContent=state.vaults.length+" 个";$("account-count").textContent=state.users.length+" 个";
  for(const v of state.vaults){
    const r=row($("vaults"),v.name,chip(v.deleting?"清理未完成":v.enabled?"启用":"停用",v.deleting?"warning":v.enabled?"success":"neutral"));
@@ -103,9 +116,63 @@ function selectView(next,focus=false){
  for(const id of ["vault","account"]){const selected=id===view,t=$(id+"-tab");t.toggleAttribute("data-selected",selected);t.setAttribute("aria-selected",String(selected));t.tabIndex=selected?0:-1;$(id+"-panel").hidden=!selected;$("new-"+id).hidden=!selected;}
  if(focus)$(view+"-tab").focus();
 }
+function infoRow(parent,label,value){
+ const r=node("div",undefined,"admin-version-row");r.append(node("span",label,"ui-footnote ui-secondary"),node("span",value,"ui-footnote ui-num"));parent.append(r);
+}
+function cmdRow(parent,label,command){
+ const box=node("div",undefined,"admin-cmd-box");box.append(node("span",label,"ui-footnote ui-secondary"));
+ const line=node("div",undefined,"admin-cmd-row");line.append(node("code",command,"admin-cmd"),btn("复制",()=>copy(command,"命令")));box.append(line);parent.append(box);
+}
+function updateStatusChip(info){
+ if(!info)return chip("未检查","neutral");
+ if(info.status==="update-available")return chip("发现新版本 v"+info.latest?.version,"warning");
+ if(info.status==="up-to-date")return chip("已是最新","success");
+ if(info.status==="ahead")return chip("高于已发布版本","neutral");
+ if(info.status==="disabled")return chip("检查已禁用","neutral");
+ if(info.status==="no-releases")return chip("暂无发布","neutral");
+ return chip("检查失败","warning");
+}
+function openVersionModal(){
+ show("版本与更新",null);
+ const info=state.server;
+ const grid=node("div",undefined,"admin-version-grid");
+ infoRow(grid,"当前版本",info?.version?"v"+info.version:"未知");
+ infoRow(grid,"协议版本",info?.protocol?"v"+info.protocol:"未知");
+ infoRow(grid,"运行时",(info?.node||"-")+" ("+(info?.platform||"-")+"/"+(info?.arch||"-")+")");
+ infoRow(grid,"运行时长",formatUptime(info?.uptimeSec));
+ if(info?.image)infoRow(grid,"镜像地址",info.image+":latest");
+ $("fields").append(grid);
+
+ const updateBox=node("div",undefined,"admin-update-box");
+ const badgeSlot=node("div",undefined,"admin-update-actions");
+ const detail=node("p","","ui-footnote ui-secondary");
+ const checkBtn=btn("检查更新",async()=>{
+  checkBtn.disabled=true;checkBtn.textContent="检查中…";
+  try{updateInfo=await api("update-check?force=1");renderVersionChip();paintUpdate();}
+  catch(e){detail.textContent=e.message;detail.hidden=false;}
+  finally{checkBtn.disabled=false;checkBtn.textContent="检查更新";}
+ },"primary");
+ const paintUpdate=()=>{
+  badgeSlot.replaceChildren(updateStatusChip(updateInfo),checkBtn);
+  if(updateInfo?.latest?.url){
+   const link=node("a","查看发布页","ui-button");link.href=updateInfo.latest.url;link.target="_blank";link.rel="noopener noreferrer";link.dataset.variant="secondary";badgeSlot.append(link);
+  }
+  if(updateInfo?.status==="error"){detail.textContent="检查更新失败："+(updateInfo.error||"未知错误");detail.hidden=false;}
+  else if(updateInfo?.status==="disabled"){detail.textContent="服务端已通过 SYNC_UPDATE_CHECK=0 禁用在线检查。";detail.hidden=false;}
+  else if(updateInfo?.status==="update-available"&&updateInfo.latest){detail.textContent="最新版本 v"+updateInfo.latest.version+(updateInfo.latest.prerelease?"（预发布）":"")+"，按下方命令更新。";detail.hidden=false;}
+  else if(updateInfo?.checkedAt){detail.textContent="上次检查："+new Date(updateInfo.checkedAt).toLocaleString();detail.hidden=false;}
+  else{detail.hidden=true;}
+ };
+ paintUpdate();
+ updateBox.append(badgeSlot,detail);
+ cmdRow(updateBox,"Docker Compose 更新（推荐）","docker compose pull && docker compose up -d");
+ cmdRow(updateBox,"源码 / Node.js 更新","./update.sh");
+ cmdRow(updateBox,"回滚上一次更新","node update.mjs --rollback");
+ $("fields").append(updateBox);
+}
 for(const id of ["vault","account"]){const tab=$(id+"-tab");tab.onclick=()=>selectView(id);tab.onkeydown=e=>{if(["ArrowRight","ArrowLeft","Home","End"].includes(e.key)){e.preventDefault();selectView(e.key==="Home"?"vault":e.key==="End"?"account":id==="vault"?"account":"vault",true);}};}
 const density=matchMedia("(max-width: 600px)");function fit(){document.documentElement.dataset.density=density.matches?"comfortable":"compact";const bar=document.querySelector(".ui-screen__bar"),actions=document.querySelector(".ui-navbar__actions");for(const id of ["new-vault","new-account"])(density.matches?bar:actions).append($(id));bar.hidden=!density.matches;}density.addEventListener("change",fit);fit();
-$("refresh").onclick=refresh;$("new-vault").onclick=()=>editVault();$("new-account").onclick=()=>editAccount();$("cancel").onclick=()=>{if(!saving)$("editor").close();};
+$("refresh").onclick=refresh;$("version-btn").onclick=openVersionModal;$("new-vault").onclick=()=>editVault();$("new-account").onclick=()=>editAccount();$("cancel").onclick=()=>{if(!saving)$("editor").close();};
 $("editor").addEventListener("cancel",e=>{if(saving)e.preventDefault();});$("editor").addEventListener("close",()=>{$("save").disabled=false;operation=null;});
 $("form").onsubmit=async e=>{e.preventDefault();if(!operation||saving)return;const b=$("save");b.disabled=true;saving=true;$("cancel").disabled=true;
  try{const op=operation();await api(op.route,op.data);$("editor").close();await refresh();status(op.route==="vault-delete"?"仓库已删除":op.route==="account-delete"?"账户已删除":"已保存");}

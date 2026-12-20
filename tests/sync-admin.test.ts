@@ -163,3 +163,69 @@ test("repository deletion drains writes, revokes access and persists across rest
   await assert.rejects(stat(join(root,"delete-me")),{code:"ENOENT"});
   assert.equal((await get("/vault/keep-me/head.json")).status,200);
 });
+
+test("version endpoint and admin update check handle auth, prereleases, caching, disabled mode and errors",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"cw-version-test-"));
+  let server:any,origin="",calls=0,mode:"update"|"current"|"error"="update";
+  const mockFetch=async()=>{
+    calls++;
+    if(mode==="error")throw Error("network down");
+    const tag=mode==="update"?"99.0.0":"0.16.20";
+    return new Response(JSON.stringify([{
+      tag_name:tag,
+      draft:false,
+      prerelease:true,
+      html_url:"https://example/releases/"+tag,
+      published_at:"2026-12-20T00:00:00Z",
+      assets:[{name:"sync-server.zip",browser_download_url:"https://example/"+tag+".zip",size:100}],
+    }]),{status:200,headers:{"content-type":"application/json"}});
+  };
+  const start=async(updateCheck:any)=>{
+    server=createSyncServer({root,admin,accounts:[{...old,vaults:["*"],gc:false}],updateCheck});
+    await new Promise(r=>server.listen(0,"127.0.0.1",r));
+    origin="http://127.0.0.1:"+server.address().port;
+  };
+  const stop=async()=>{if(!server)return;server.closeAllConnections();await new Promise(r=>server.close(r));server=undefined;};
+  t.after(async()=>{await stop();await rm(root,{recursive:true,force:true});});
+
+  await start({enabled:true,fetchImpl:mockFetch,ttlMs:60000});
+  assert.equal((await fetch(origin+"/v1/version")).status,401);
+  const syncVer=await (await fetch(origin+"/v1/version",{headers:{Authorization:basic(old)}})).json();
+  assert.equal(syncVer.protocol,1);
+  assert.equal(typeof syncVer.version,"string");
+  assert.equal(syncVer.version,JSON.parse(await readFile("sync-server/package.json","utf8")).version);
+  const adminVer=await (await fetch(origin+"/v1/version",{headers:{Authorization:basic(admin)}})).json();
+  assert.equal(adminVer.version,syncVer.version);
+
+  const state=await (await fetch(origin+"/admin/api/state",{headers:{Authorization:basic(admin)}})).json();
+  assert.equal(state.server.version,syncVer.version);
+  assert.equal(state.server.protocol,1);
+  assert.match(state.server.image,/^ghcr\.io\/pycnocline\/compressed-sync-server$/);
+
+  assert.equal((await fetch(origin+"/admin/api/update-check",{headers:{Authorization:basic(old)}})).status,401);
+  const first=await (await fetch(origin+"/admin/api/update-check",{headers:{Authorization:basic(admin)}})).json();
+  assert.equal(first.status,"update-available");
+  assert.equal(first.updateAvailable,true);
+  assert.equal(first.latest.version,"99.0.0");
+  assert.equal(calls,1);
+  const cached=await (await fetch(origin+"/admin/api/update-check",{headers:{Authorization:basic(admin)}})).json();
+  assert.equal(cached.latest.version,"99.0.0");
+  assert.equal(calls,1,"should serve cached update check within TTL");
+  mode="current";
+  const forced=await (await fetch(origin+"/admin/api/update-check?force=1",{headers:{Authorization:basic(admin)}})).json();
+  assert.equal(forced.status,"up-to-date");
+  assert.equal(forced.updateAvailable,false);
+  assert.equal(calls,2);
+  mode="error";
+  const failed=await (await fetch(origin+"/admin/api/update-check?force=1",{headers:{Authorization:basic(admin)}})).json();
+  assert.equal(failed.status,"error");
+  assert.equal(failed.updateAvailable,false);
+  assert.match(failed.error,/network down/);
+
+  await stop();
+  await start({enabled:false,fetchImpl:mockFetch});
+  const disabled=await (await fetch(origin+"/admin/api/update-check",{headers:{Authorization:basic(admin)}})).json();
+  assert.equal(disabled.status,"disabled");
+  assert.equal(disabled.enabled,false);
+});
+

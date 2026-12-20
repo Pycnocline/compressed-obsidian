@@ -49,7 +49,7 @@ export function useImageGestures(ref:RefObject<HTMLElement|null>,editor:LexicalE
     const removeGhost=()=>{ghost?.remove();indicator?.remove();ghost=indicator=null;};
     const clearTimer=()=>{if(timer!==undefined)win.clearTimeout(timer);timer=undefined;};
     const layout=()=>{
-      if(!img||!overlay||!parent)return;
+      if(!img||!overlay||!parent||!selected||overlay.hidden)return;
       const r=img.getBoundingClientRect(),p=parent.getBoundingClientRect();
       Object.assign(overlay.style,{left:(r.left-p.left-parent.clientLeft+parent.scrollLeft)+"px",top:(r.top-p.top-parent.clientTop+parent.scrollTop)+"px",width:r.width+"px",height:r.height+"px"});
     };
@@ -73,16 +73,53 @@ export function useImageGestures(ref:RefObject<HTMLElement|null>,editor:LexicalE
       const r=valid?range.getBoundingClientRect():null;
       if(indicator){indicator.hidden=!r;if(r)Object.assign(indicator.style,{left:r.left+"px",top:r.top+"px",height:Math.max(18,r.height)+"px"});}
     };
+    let touchActive=false,mouseActive=false,resizeActive=false;
+    const detachTouch=()=>{
+      if(!touchActive)return;touchActive=false;
+      win.removeEventListener("touchmove",touchMove,true);
+      win.removeEventListener("touchend",touchEnd,true);
+      win.removeEventListener("touchcancel",cancel,true);
+    };
+    const attachTouch=()=>{
+      if(touchActive)return;touchActive=true;
+      win.addEventListener("touchmove",touchMove,{capture:true,passive:false});
+      win.addEventListener("touchend",touchEnd,{capture:true,passive:false});
+      win.addEventListener("touchcancel",cancel,true);
+    };
+    const detachMouse=()=>{
+      if(!mouseActive)return;mouseActive=false;
+      doc.removeEventListener("pointermove",mouseMove,true);
+      doc.removeEventListener("pointerup",mouseUp,true);
+      doc.removeEventListener("pointercancel",pointerCancel,true);
+    };
+    const attachMouse=()=>{
+      if(mouseActive)return;mouseActive=true;
+      doc.addEventListener("pointermove",mouseMove,true);
+      doc.addEventListener("pointerup",mouseUp,true);
+      doc.addEventListener("pointercancel",pointerCancel,true);
+    };
+    const detachResize=()=>{
+      if(!resizeActive)return;resizeActive=false;
+      doc.removeEventListener("pointermove",resizeMove,true);
+      doc.removeEventListener("pointerup",resizeEnd,true);
+      doc.removeEventListener("pointercancel",pointerCancel,true);
+    };
+    const attachResize=()=>{
+      if(resizeActive)return;resizeActive=true;
+      doc.addEventListener("pointermove",resizeMove,true);
+      doc.addEventListener("pointerup",resizeEnd,true);
+      doc.addEventListener("pointercancel",pointerCancel,true);
+    };
     const start=(kind:"mouse"|"touch",id:number,x:number,y:number)=>{
       if(!editor.isEditable()||resizing)return;
       clearTimer();gesture={kind,id,x,y,armed:kind==="mouse",moved:false};
-      if(kind==="mouse")select(true);
-      else timer=win.setTimeout(()=>{if(gesture?.kind==="touch"){gesture.armed=true;select(true);suppress=performance.now()+700;}},420);
+      if(kind==="mouse"){select(true);attachMouse();}
+      else{attachTouch();timer=win.setTimeout(()=>{if(gesture?.kind==="touch"){gesture.armed=true;select(true);suppress=performance.now()+700;}},420);}
     };
     const motion=(kind:"mouse"|"touch",id:number,x:number,y:number,e:Event)=>{
       const g=gesture;if(!g||g.kind!==kind||g.id!==id)return;
       const distance=Math.hypot(x-g.x,y-g.y);
-      if(!g.armed){if(distance>10){clearTimer();gesture=null;}return;}
+      if(!g.armed){if(distance>10){clearTimer();gesture=null;if(kind==="touch")detachTouch();}return;}
       if(distance>6)g.moved=true;
       if(g.moved){stop(e);mark(x,y);}
       else if(kind==="touch")stop(e);
@@ -90,6 +127,7 @@ export function useImageGestures(ref:RefObject<HTMLElement|null>,editor:LexicalE
     const end=(kind:"mouse"|"touch",id:number,x:number,y:number,e:Event)=>{
       const g=gesture;if(!g||g.kind!==kind||g.id!==id)return;
       gesture=null;clearTimer();removeGhost();
+      if(kind==="mouse")detachMouse();else detachTouch();
       if(g.moved||kind==="touch"&&g.armed){stop(e);suppress=performance.now()+600;if(g.moved){select(false);moveImage(editor,key,x,y);}else select(true);}
     };
     const hover=(e:PointerEvent)=>{if(e.pointerType==="mouse"&&editor.isEditable()&&!gesture&&!resizing)select(true);};
@@ -100,7 +138,7 @@ export function useImageGestures(ref:RefObject<HTMLElement|null>,editor:LexicalE
       if(!(domInstance(e.target,Node))||!img)return;
       const handle=overlay?.contains(e.target);
       if(e.target!==img&&!handle)return;
-      if(e.touches.length!==1){clearTimer();gesture=null;return;}
+      if(e.touches.length!==1){clearTimer();gesture=null;detachTouch();return;}
       // Keep Obsidian's horizontal drawer gesture from claiming touches
       // that begin on an image or resize control. Native vertical panning
       // is still permitted until the long press completes.
@@ -108,9 +146,9 @@ export function useImageGestures(ref:RefObject<HTMLElement|null>,editor:LexicalE
       if(handle)return;
       const t=e.touches[0]!;start("touch",t.identifier,t.clientX,t.clientY);
     };
-    const touchMove=(e:TouchEvent)=>{if(resizing){stop(e);return;}if(e.touches.length!==1){clearTimer();gesture=null;removeGhost();return;}const t=e.touches[0]!;motion("touch",t.identifier,t.clientX,t.clientY,e);};
-    const touchEnd=(e:TouchEvent)=>{for(const t of Array.from(e.changedTouches))end("touch",t.identifier,t.clientX,t.clientY,e);};
-    const cancel=()=>{gesture=null;clearTimer();removeGhost();if(resizing&&img){img.style.width=resizing.oldWidth;img.style.height=resizing.oldHeight;img.style.aspectRatio=resizing.oldRatio;img.style.objectFit=resizing.oldFit;resizing=null;layout();}};
+    const touchMove=(e:TouchEvent)=>{if(resizing){stop(e);return;}if(e.touches.length!==1){clearTimer();gesture=null;removeGhost();detachTouch();return;}const t=e.touches[0]!;motion("touch",t.identifier,t.clientX,t.clientY,e);};
+    const touchEnd=(e:TouchEvent)=>{for(const t of Array.from(e.changedTouches))end("touch",t.identifier,t.clientX,t.clientY,e);if(!gesture&&!resizing)detachTouch();};
+    const cancel=()=>{gesture=null;clearTimer();removeGhost();detachTouch();detachMouse();if(resizing&&img){img.style.width=resizing.oldWidth;img.style.height=resizing.oldHeight;img.style.aspectRatio=resizing.oldRatio;img.style.objectFit=resizing.oldFit;resizing=null;detachResize();layout();}else{resizing=null;detachResize();}};
     const pointerCancel=(e:PointerEvent)=>{if(resizing?.id===e.pointerId||gesture?.kind==="mouse"&&gesture.id===e.pointerId)cancel();};
     const click=(e:MouseEvent)=>{if(performance.now()<suppress)stop(e);};
     const context=(e:MouseEvent)=>{if(gesture?.kind==="touch"||performance.now()<suppress)stop(e);};
@@ -118,10 +156,11 @@ export function useImageGestures(ref:RefObject<HTMLElement|null>,editor:LexicalE
     const outside=(e:PointerEvent)=>{if(domInstance(e.target,Node)&&!host.contains(e.target)&&!gesture&&!resizing)select(false);};
     const resizeStart=(corner:Corner,e:PointerEvent)=>{
       if(!img||!editor.isEditable()||e.button!==0)return;
-      stop(e);gesture=null;clearTimer();const r=img.getBoundingClientRect(),root=editor.getRootElement();
+      stop(e);gesture=null;clearTimer();detachTouch();detachMouse();const r=img.getBoundingClientRect(),root=editor.getRootElement();
       if(!r.width||!r.height)return;
       const max=Math.max(24,root?.clientWidth||r.width);
       resizing={id:e.pointerId,corner,x:e.clientX,y:e.clientY,w:r.width,h:r.height,ratio:r.width/r.height,max,oldWidth:img.style.width,oldHeight:img.style.height,oldRatio:img.style.aspectRatio,oldFit:img.style.objectFit};
+      attachResize();attachTouch();
       (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
     };
     const resizeMove=(e:PointerEvent)=>{
@@ -140,15 +179,16 @@ export function useImageGestures(ref:RefObject<HTMLElement|null>,editor:LexicalE
     };
     const resizeEnd=(e:PointerEvent)=>{
       const r=resizing;if(!r||r.id!==e.pointerId)return;
-      stop(e);resizing=null;suppress=performance.now()+500;
+      stop(e);resizing=null;detachResize();detachTouch();suppress=performance.now()+500;
       if(r.next)latest.current.resize(r.next);
       else if(img){img.style.width=r.oldWidth;img.style.height=r.oldHeight;img.style.aspectRatio=r.oldRatio;img.style.objectFit=r.oldFit;img.classList.remove("cw-image-stretched");}
       layout();
     };
-    const ro=new ResizeObserver(layout);
+    const ro=new ResizeObserver(()=>{if(selected&&overlay&&!overlay.hidden)layout();});
     const detachImage=()=>{
       if(img){ro.unobserve(img);img.removeEventListener("pointerenter",hover);img.removeEventListener("pointerdown",mouseDown,true);img.removeEventListener("click",click,true);img.removeEventListener("contextmenu",context,true);img.classList.remove("compressed-gesture-image");}
-      overlay?.remove();overlay=null;if(parent){ro.unobserve(parent);parent.style.position=oldPosition;parent.classList.remove("cw-position-relative");}parent=null;img=null;
+      if(overlay){overlay.remove();overlay=null;}
+      if(parent){ro.unobserve(parent);parent.style.position=oldPosition;parent.classList.remove("cw-position-relative");}parent=null;img=null;
     };
     const attachImage=()=>{
       const next=host.querySelector<HTMLImageElement>("img");
@@ -165,16 +205,13 @@ export function useImageGestures(ref:RefObject<HTMLElement|null>,editor:LexicalE
       const lock=doc.createElement("button");lock.type="button";lock.className="clickable-icon compressed-image-ratio-toggle";
       const label=()=>{lock.setAttribute("aria-pressed",String(locked));lock.setAttribute("aria-label",locked?tr("Keep aspect ratio","保持宽高比"):tr("Free aspect ratio","自由宽高比"));lock.title=lock.getAttribute("aria-label")!;setIcon(lock,locked?"lock":"lock-open");};label();
       lock.addEventListener("pointerdown",e=>{e.preventDefault();e.stopPropagation();});lock.addEventListener("click",e=>{stop(e);locked=!locked;label();});overlay.append(lock);
-      parent.append(overlay);ro.observe(img);ro.observe(parent);layout();
+      parent.append(overlay);ro.observe(img);ro.observe(parent);if(selected)layout();
     };
     attachImage();const observer=new MutationObserver(attachImage);observer.observe(host,{childList:true,subtree:true});
     host.addEventListener("dragstart",drag,true);
     doc.addEventListener("compressed-image-selected",otherSelected);
     doc.addEventListener("pointerdown",outside,true);
-    doc.addEventListener("pointermove",mouseMove,true);doc.addEventListener("pointerup",mouseUp,true);
-    doc.addEventListener("pointermove",resizeMove,true);doc.addEventListener("pointerup",resizeEnd,true);
-    doc.addEventListener("pointercancel",pointerCancel,true);
-    win.addEventListener("touchstart",touchStart,{capture:true,passive:true});win.addEventListener("touchmove",touchMove,{capture:true,passive:false});win.addEventListener("touchend",touchEnd,{capture:true,passive:false});win.addEventListener("touchcancel",cancel,true);
-    return()=>{cancel();observer.disconnect();ro.disconnect();detachImage();host.removeEventListener("dragstart",drag,true);doc.removeEventListener("compressed-image-selected",otherSelected);doc.removeEventListener("pointerdown",outside,true);doc.removeEventListener("pointermove",mouseMove,true);doc.removeEventListener("pointerup",mouseUp,true);doc.removeEventListener("pointermove",resizeMove,true);doc.removeEventListener("pointerup",resizeEnd,true);doc.removeEventListener("pointercancel",pointerCancel,true);win.removeEventListener("touchstart",touchStart,true);win.removeEventListener("touchmove",touchMove,true);win.removeEventListener("touchend",touchEnd,true);win.removeEventListener("touchcancel",cancel,true);};
+    win.addEventListener("touchstart",touchStart,{capture:true,passive:true});
+    return()=>{cancel();observer.disconnect();ro.disconnect();detachImage();host.removeEventListener("dragstart",drag,true);doc.removeEventListener("compressed-image-selected",otherSelected);doc.removeEventListener("pointerdown",outside,true);win.removeEventListener("touchstart",touchStart,true);};
   },[ref,editor,key]);
 }

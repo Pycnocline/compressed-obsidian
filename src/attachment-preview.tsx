@@ -78,7 +78,7 @@ export function AttachmentPreview({markdown,target,remark="",image=false}: {mark
     host.className="compressed-embed-surface markdown-rendered";
     outer.append(host);
     const child=new Component();child.load();
-    let alive=true;
+    let alive=true,pending=false;
     const normalize=()=>{
       // MarkdownRenderer may use Obsidian's single-page snapshot mode. Its
       // canvas is moved out of the interactive PDF viewer by the host itself.
@@ -86,6 +86,7 @@ export function AttachmentPreview({markdown,target,remark="",image=false}: {mark
         pdf.classList.toggle("compressed-pdf-static", !!pdf.querySelector(":scope > .canvasWrapper > canvas"));
       }
       for (const img of host.querySelectorAll("img")) {
+        img.decoding = "async";
         const w = Number(img.getAttribute("width")), h = Number(img.getAttribute("height"));
         if (w > 0) img.style.width = w + "px";
         if (w > 0 && h > 0) { img.style.aspectRatio = w + " / " + h; img.classList.add("cw-image-stretched"); }
@@ -96,7 +97,12 @@ export function AttachmentPreview({markdown,target,remark="",image=false}: {mark
         media.preload="metadata";
       }
     };
-    const observer=new MutationObserver(normalize);observer.observe(host,{childList:true,subtree:true});
+    const scheduleNormalize=()=>{
+      if(!alive||pending)return;
+      pending=true;
+      queueMicrotask(()=>{pending=false;if(alive)normalize();});
+    };
+    const observer=new MutationObserver(scheduleNormalize);observer.observe(host,{childList:true,subtree:true});
     void MarkdownRenderer.render(note.app,markdown,host,note.path,child).then(()=>{
       if(alive)normalize();
     }).catch(error=>{

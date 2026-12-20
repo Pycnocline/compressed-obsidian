@@ -1,12 +1,14 @@
 import http from "node:http";
 import {attachRealtime} from "./realtime.mjs";
 import {createAdministration} from "./admin.mjs";
+import {SERVER_VERSION,SERVER_PROTOCOL} from "./version.mjs";
 import {createHash,randomUUID,randomBytes} from "node:crypto";
 import {createReadStream} from "node:fs";
 import {mkdir,open,readFile,readdir,rename,stat,unlink} from "node:fs/promises";
 import {resolve,join} from "node:path";
 import {pipeline} from "node:stream/promises";
 import {pathToFileURL} from "node:url";
+export {SERVER_VERSION,SERVER_PROTOCOL};
 const MAX_LIMIT_MIB=512;
 const MAX_GC_BYTES=128*1024*1024,MAX_GC_OBJECTS=200000;
 const collectible=/^[bh]-[a-f0-9]{64}$/;
@@ -27,7 +29,7 @@ async function tag(path,name){
 /** Small single-process, self-hosted HTTP/WebDAV-compatible object endpoint.
  * Every namespace/object write is serialized; no directory listings or
  * filesystem access outside the dedicated server storage. Run behind TLS. */
-export function createSyncServer({root,username,password,accounts,maxFileMiB=128,enableGc=false,gcGraceMs=86400000,turn,admin}){
+export function createSyncServer({root,username,password,accounts,maxFileMiB=128,enableGc=false,gcGraceMs=86400000,turn,admin,updateCheck}){
   if(!Number.isInteger(maxFileMiB)||maxFileMiB<1||maxFileMiB>MAX_LIMIT_MIB)throw Error("Invalid server file limit (1–512 MiB)");
   // Manifest envelopes can exceed a deliberately small file limit.
   const MAX=Math.max(maxFileMiB*1024*1024+28,64*1024*1024);
@@ -47,7 +49,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
     let done;const job=new Promise(r=>{done=r;});jobs.add(job);
     return ()=>{jobs.delete(job);if(!jobs.size)inFlight.delete(id);done();};
   };
-  const management=createAdministration({root,staticUsers:credentials,admin,enableGc,drain:async id=>{await Promise.all([...inFlight.get(id)??[]]);}});
+  const management=createAdministration({root,staticUsers:credentials,admin,enableGc,startedAt:Date.now(),updateCheck,drain:async id=>{await Promise.all([...inFlight.get(id)??[]]);}});
   const serialized=async(key,fn)=>{
     const previous=queues.get(key)??Promise.resolve();
     const task=previous.catch(()=>{}).then(fn);
@@ -263,6 +265,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   const port=Number(process.env.SYNC_PORT??8787),host=process.env.SYNC_HOST??"127.0.0.1";
   const accounts=process.env.SYNC_ACCOUNTS_FILE?JSON.parse(await readFile(process.env.SYNC_ACCOUNTS_FILE,"utf8")):undefined;
   const admin=process.env.SYNC_ADMIN_USERNAME||process.env.SYNC_ADMIN_PASSWORD?{username:process.env.SYNC_ADMIN_USERNAME,password:process.env.SYNC_ADMIN_PASSWORD}:process.env.SYNC_ADMIN_SETUP==="1"?{setup:true}:undefined;
-  const server=createSyncServer({admin,root:process.env.SYNC_ROOT,username:process.env.SYNC_USERNAME,password:process.env.SYNC_PASSWORD,accounts,maxFileMiB:Number(process.env.SYNC_MAX_FILE_MIB??128),enableGc:process.env.SYNC_ENABLE_GC==="1",turn:process.env.SYNC_TURN_URLS?{urls:process.env.SYNC_TURN_URLS.split(",").map(x=>x.trim()),secret:process.env.SYNC_TURN_SECRET,ttl:Number(process.env.SYNC_TURN_TTL??86400)}:undefined});
-  server.listen(port,host,()=>console.log("Compressed Sync listening on "+host+":"+port));
+  const updateCheck={enabled:process.env.SYNC_UPDATE_CHECK!=="0",repo:process.env.SYNC_UPDATE_REPO||undefined};
+  const server=createSyncServer({admin,updateCheck,root:process.env.SYNC_ROOT,username:process.env.SYNC_USERNAME,password:process.env.SYNC_PASSWORD,accounts,maxFileMiB:Number(process.env.SYNC_MAX_FILE_MIB??128),enableGc:process.env.SYNC_ENABLE_GC==="1",turn:process.env.SYNC_TURN_URLS?{urls:process.env.SYNC_TURN_URLS.split(",").map(x=>x.trim()),secret:process.env.SYNC_TURN_SECRET,ttl:Number(process.env.SYNC_TURN_TTL??86400)}:undefined});
+  server.listen(port,host,()=>console.log("Compressed Sync v"+SERVER_VERSION+" listening on "+host+":"+port));
 }

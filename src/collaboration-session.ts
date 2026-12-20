@@ -23,6 +23,9 @@ export function realtimeUrl(value:string,allowHttp:boolean){
 }
 export type RealtimeConfig={url:string;allowHttp:boolean;username:string;password:string;passphrase:string;document:string;displayName:string};
 export interface CollabCache{read():Promise<string|undefined>;write(data:string):Promise<void>;}
+const ROOM_CRYPTO_CACHE_LIMIT=64;
+const roomCryptoCache=new Map<string,RoomCrypto>();
+export function clearRoomCryptoCache(){roomCryptoCache.clear();}
 export class RoomCrypto {
   private constructor(readonly room:string,private key:CryptoKey){}
   static async create(config:RealtimeConfig){
@@ -30,10 +33,26 @@ export class RoomCrypto {
     // Scope room identity to the logical namespace, not a device-specific host URL.
     const namespace=new URL(realtimeUrl(config.url,config.allowHttp)).pathname;
     const salt=textBytes("compressed-realtime-v1:"+namespace+":"+config.document);
+    // Cache derived room keys by SHA-256 of salt + passphrase so reopening or
+    // retrying notes never re-runs 600k-iteration PBKDF2 unnecessarily.
+    const cacheKey=await sha256(textBytes("compressed-realtime-v1:"+namespace+"\0"+config.document+"\0"+config.passphrase));
+    const cached=roomCryptoCache.get(cacheKey);
+    if(cached){
+      roomCryptoCache.delete(cacheKey);
+      roomCryptoCache.set(cacheKey,cached);
+      return cached;
+    }
     const root=await crypto.subtle.importKey("raw",textBytes(config.passphrase),"PBKDF2",false,["deriveBits"]);
     const material=await crypto.subtle.deriveBits({name:"PBKDF2",salt,iterations:600000,hash:"SHA-256"},root,512);
     const room=await sha256(material.slice(0,32)),key=await crypto.subtle.importKey("raw",material.slice(32),{name:"AES-GCM"},false,["encrypt","decrypt"]);
-    new Uint8Array(material).fill(0);return new RoomCrypto(room,key);
+    new Uint8Array(material).fill(0);
+    const cryptoInstance=new RoomCrypto(room,key);
+    if(roomCryptoCache.size>=ROOM_CRYPTO_CACHE_LIMIT){
+      const oldest=roomCryptoCache.keys().next().value;
+      if(oldest!==undefined)roomCryptoCache.delete(oldest);
+    }
+    roomCryptoCache.set(cacheKey,cryptoInstance);
+    return cryptoInstance;
   }
   async seal(data:Uint8Array,purpose:"update"|"awareness"|"cache"){
     if(data.byteLength>MAX_UPDATE)throw Error("Collaboration state exceeds 32 MiB");
@@ -54,7 +73,7 @@ type Status="connecting"|"waiting"|"online"|"offline"|"error"|"closed";
 export type ConnectionPhase="prepare"|"connect"|"authenticate"|"replay"|"waiting"|"bootstrap"|"online";
 export type ConnectionFailure="connect"|"authenticate"|"replay"|"waiting"|"bootstrap"|"interrupted";
 type ConnectionTiming={connect:number;authenticate:number;progress:number;retry:number;maxRetry:number};
-const connectionTiming:ConnectionTiming={connect:20000,authenticate:20000,progress:45000,retry:1000,maxRetry:15000};
+const connectionTiming:ConnectionTiming={connect:20000,authenticate:20000,progress:45000,retry:1000,maxRetry:30000};
 type WSLike=Pick<WebSocket,"readyState"|"send"|"close"|"onopen"|"onmessage"|"onerror"|"onclose">;
 type SocketFactory=(url:string)=>WSLike;
 export class CollaborationSession {
@@ -112,6 +131,7 @@ export class CollaborationSession {
   private ready=false;
   private cached?:Uint8Array;
   private replayDoc?:Y.Doc;
+  private wantReplay=false;
   private saveTimer?:ReturnType<typeof scheduleTimeout>;
   private retryTimer?:ReturnType<typeof scheduleTimeout>;
   private retry=1000;
@@ -154,7 +174,7 @@ export class CollaborationSession {
   }
   get confirmed(){return this.initialized&&!this.dirty&&!this.pending.size&&this.ready&&!this.localError;}
   get editable(){return this.initialized&&this.acceptedSource&&this.status!=="error"&&this.status!=="closed";}
-  private setStatus(status:Status,error=""){this.status=status;this.error=error;this.emit();}
+  private setStatus(status:Status,error=""){if(this.status===status&&this.error===error)return;this.status=status;this.error=error;this.emit();}
   private current(socket:WSLike){return this.socket===socket&&!this.closed&&this.status!=="error";}
   private clearWatchdog(){cancelTimeout(this.watchdog);this.watchdog=undefined;}
   // A timeout belongs to a transport stage, not to a mounted editor. Each
@@ -248,7 +268,7 @@ export class CollaborationSession {
     if(this.closed||this.status==="error")return;
     this.ready=false;this.sequence=0;this.pending.clear();this.sinceCompact=0;this.updateLimit=LEGACY_UPDATE_LIMIT;this.compactAfter=0;this.presencePublished=false;this.lastAwarenessState="";this.awarenessSentAt=0;this.clearAwareness();
     this.clearBatch();this.clearReplay();
-    if(this.cached||this.initialized||this.dirty){this.replayDoc=new Y.Doc();}
+    this.wantReplay=!!(this.cached||this.initialized||this.dirty);
     // A synchronous constructor error is a configuration failure, not a
     // transport timeout. Do not produce an unhandled timer rejection.
     let socket:WSLike;
@@ -320,7 +340,7 @@ export class CollaborationSession {
         // Recreate only the hidden candidate, never overwrite the draft.
         this.abort("Another collaborator initialized the room during reconnect; retrying with the retained local draft.",false);return;
       }
-      if(!this.ready&&this.replayDoc)Y.applyUpdate(this.replayDoc,update);
+      if(!this.ready&&this.wantReplay){this.replayDoc??=new Y.Doc();Y.applyUpdate(this.replayDoc,update);}
       Y.applyUpdate(this.doc,update,REMOTE);
       this.sequence=message.seq;this.sinceCompact++;return;
     }
@@ -392,7 +412,7 @@ export class CollaborationSession {
       else if(this.batchTimer===undefined)this.batchTimer=scheduleTimeout(()=>this.flushBatch(),this.remoteClients.size?45:1800);
     }
   };
-  private clearReplay(){this.replayDoc?.destroy();this.replayDoc=undefined;}
+  private clearReplay(){this.wantReplay=false;this.replayDoc?.destroy();this.replayDoc=undefined;}
   private clearBatch(){cancelTimeout(this.batchTimer);this.batchTimer=undefined;this.batch=[];this.batchBytes=0;}
   private flushBatch(){
     const batch=this.batch;this.clearBatch();

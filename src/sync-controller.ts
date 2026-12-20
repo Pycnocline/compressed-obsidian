@@ -20,9 +20,20 @@ import {INDEX_KEY,archiveUrl,normalizeRemoteUrl,selfHostBase,limitBytes,sha256,t
 import {isSyncRecovery} from "./workspace-model";
 import type {WorkspaceStore} from "./workspace-store";
 import {tr} from "./settings";
-import {CollaborationSession,realtimeUrl,type ConnectionPhase,type ConnectionFailure} from "./collaboration-session";
+import {CollaborationSession,clearRoomCryptoCache,realtimeUrl,type ConnectionPhase,type ConnectionFailure} from "./collaboration-session";
 import type {NoteEditor} from "./obsidian-editor";
 const STARTUP_GRACE=20000;
+const METADATA_TIMEOUT_MS=15000;
+const TRANSFER_TIMEOUT_MS=60000;
+export async function raceWithTimeout<T>(task:Promise<T>,ms:number,label="Remote network request timed out"):Promise<T>{
+  let timer:ReturnType<typeof scheduleTimeout>|undefined;
+  try{
+    return await Promise.race([
+      task,
+      new Promise<never>((_,reject)=>{timer=scheduleTimeout(()=>reject(Error(label)),ms);}),
+    ]);
+  }finally{cancelTimeout(timer);}
+}
 type ActivePeer={close():void;transport:Transport;start():void};
 export class SyncController extends Component{
   readonly engine:SyncEngine;
@@ -95,6 +106,7 @@ export class SyncController extends Component{
   error="";
   lastRemoteCheck=0;
   lastCompletedSync=0;
+  serverVersion:string|null=null;
   constructor(private app:App,initial:SyncConfig,private workspaceStore:()=>WorkspaceStore|undefined,private editor:(view:MarkdownView)=>NoteEditor|undefined,private collaborationChanged:()=>void=()=>{}){
     super();this.config=readSyncConfig(initial);
     const check=()=>{if(this.disposed||this.cancelled)throw Error("Job cancelled");};
@@ -187,7 +199,7 @@ export class SyncController extends Component{
     if(!path||!view||view.getMode()!=="source"||!this.editor(view)?.richActive||this.suspended.has(path)||this.collaboration.has(path)||!this.canCollaborate(path)||this.editingViews(path).length!==1)return;
     const failure=this.autoJoinFailures.get(path);
     if(failure&&Date.now()<failure.until){this.scheduleAutoCollaboration(failure.until-Date.now());return;}
-    if(this.busy||this.scheduling){this.scheduleAutoCollaboration(500);return;}
+    if(this.busy||this.scheduling){this.scheduleAutoCollaboration(2000);return;}
     try{const joined=await this.joinCollaboration(path,true);if(!joined)this.scheduleAutoCollaboration(500);}
     catch(error){
       if(this.disposed||!this.canCollaborate(path))return;
@@ -361,7 +373,7 @@ export class SyncController extends Component{
     });
     this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);void this.startPeerHosts();this.scheduleAutoCollaboration();});
   }
-  onunload(){this.disposed=true;this.closeVersionWatch();this.cancelled=true;cancelTimeout(this.autoJoinTimer);this.collaborationGeneration++;if(this.timer!==undefined)cancelTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();}
+  onunload(){this.disposed=true;this.closeVersionWatch();this.cancelled=true;cancelTimeout(this.autoJoinTimer);this.collaborationGeneration++;if(this.timer!==undefined)cancelTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();clearRoomCryptoCache();}
   configure(config:SyncConfig){
     config=readSyncConfig(config);
     const changed=JSON.stringify(config)!==JSON.stringify(this.config);
@@ -369,10 +381,10 @@ export class SyncController extends Component{
     const old=this.config;this.config={...config};
     if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||!this.liveSync)this.closeVersionWatch();
     if(JSON.stringify(old.profilePlugins)!==JSON.stringify(config.profilePlugins)||old.profileData!==config.profileData)this.pluginFingerprint=undefined;
-    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region||old.s3AddressStyle!==config.s3AddressStyle||old.p2pTopology!==config.p2pTopology||old.p2pRole!==config.p2pRole||old.p2pStun!==config.p2pStun||old.p2pRelayOnly!==config.p2pRelayOnly){this.closePeer("sync");this.remotes.delete("sync");this.report=undefined;this.lastRemoteCheck=0;this.lastCompletedSync=0;this.fileSyncError="";}
+    if(old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp||old.syncBackend!==config.syncBackend||old.s3Region!==config.s3Region||old.s3AddressStyle!==config.s3AddressStyle||old.p2pTopology!==config.p2pTopology||old.p2pRole!==config.p2pRole||old.p2pStun!==config.p2pStun||old.p2pRelayOnly!==config.p2pRelayOnly){this.closePeer("sync");this.remotes.delete("sync");this.report=undefined;this.lastRemoteCheck=0;this.lastCompletedSync=0;this.fileSyncError="";this.serverVersion=null;clearRoomCryptoCache();}
     if(old.backupUrl!==config.backupUrl||old.backupUsername!==config.backupUsername||old.allowHttp!==config.allowHttp||old.backupBackend!==config.backupBackend||old.backupS3Region!==config.backupS3Region||old.backupS3AddressStyle!==config.backupS3AddressStyle||old.backupP2pTopology!==config.backupP2pTopology||old.backupP2pRole!==config.backupP2pRole||old.backupP2pStun!==config.backupP2pStun||old.backupP2pRelayOnly!==config.backupP2pRelayOnly){this.closePeer("backup");this.remotes.delete("backup");}
     if(old.syncBackend!==config.syncBackend||old.collaborationMode!==config.collaborationMode||old.collaborationUrl!==config.collaborationUrl||old.collaborationUsername!==config.collaborationUsername||old.collaborationName!==config.collaborationName||old.url!==config.url||old.username!==config.username||old.allowHttp!==config.allowHttp){
-      this.collaborationGeneration++;this.suspended.clear();this.autoJoinFailures.clear();
+      this.collaborationGeneration++;this.suspended.clear();this.autoJoinFailures.clear();clearRoomCryptoCache();
       for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.collaborationChanged();
     }
     if(old.url!==config.url||old.remoteHistoryKeep!==config.remoteHistoryKeep||old.syncBackend!==config.syncBackend)this.lastGcAttempt=0;
@@ -532,7 +544,7 @@ export class SyncController extends Component{
       if(this.config.autoSync)this.nextSync=Math.max(now+this.config.syncMinutes*60000,e instanceof RemoteThrottle?e.retryAt:0);
       this.nextChange=Infinity;this.traffic.consumeChange();this.nextPoll=Infinity;
       if(this.liveSync){this.nextRetry=Math.max(now+this.retryDelay,e instanceof RemoteThrottle?e.retryAt:0);this.retryDelay=Math.min(this.retryDelay*2,120000);}
-    }finally{this.scheduling=false;this.reschedule();}
+    }finally{this.scheduling=false;this.reschedule();this.scheduleAutoCollaboration();}
   }
   private endpoint(config:SyncConfig,purpose:"sync"|"backup"|"collaboration"){
     if(purpose==="collaboration")return {url:normalizeRemoteUrl(config.collaborationUrl,config.allowHttp),username:config.collaborationUsername,backend:"selfhost" as const,region:""};
@@ -567,7 +579,7 @@ export class SyncController extends Component{
     this.session.set(id,credentials);
     const saved=writeDeviceSecret(this.app,"compressed-sync-"+id+"-password",credentials.password);
     if(saved)writeDeviceSecret(this.app,"compressed-sync-"+id+"-phrase",managed?"":credentials.passphrase);
-    if(purpose!=="collaboration"){this.closePeer(purpose);this.remotes.delete(purpose);if(purpose==="sync")this.closeVersionWatch();}this.reschedule(true);this.emit();void this.startPeerHosts();
+    if(purpose!=="collaboration"){this.closePeer(purpose);this.remotes.delete(purpose);if(purpose==="sync")this.closeVersionWatch();}clearRoomCryptoCache();this.reschedule(true);this.emit();void this.startPeerHosts();
     return saved;
   }
   private async credentials(config:SyncConfig,purpose:"sync"|"backup"|"collaboration",optional=false):Promise<Credentials>{
@@ -644,10 +656,34 @@ export class SyncController extends Component{
     }
   }
   private readonly rawTransport:import("./sync-remote").Transport=async req=>{
-    try{const result=await requestUrl({url:req.url,method:req.method,headers:req.headers,body:req.body,throw:false});
+    const method=(req.method||"GET").toUpperCase();
+    const isTransfer=(method==="PUT"||method==="GET"||method==="POST")&&!req.url.endsWith("/repository-key")&&!req.url.endsWith("/head.json")&&!req.url.endsWith("/v1/version");
+    const timeoutMs=isTransfer?TRANSFER_TIMEOUT_MS:METADATA_TIMEOUT_MS;
+    try{
+      const result=await raceWithTimeout(
+        requestUrl({url:req.url,method:req.method,headers:req.headers,body:req.body,throw:false}),
+        timeoutMs,
+      );
       return {status:result.status,headers:result.headers,arrayBuffer:result.arrayBuffer};
-    }catch{throw Error("Remote network request failed");}
+    }catch(error){
+      if(error instanceof Error&&error.message.includes("timed out"))throw error;
+      throw Error("Remote network request failed");
+    }
   };
+  private async fetchServerVersion(base:string,authHeader:string){
+    try{
+      const response=await raceWithTimeout(
+        requestUrl({url:new URL("v1/version",base).href,method:"GET",headers:{Authorization:authHeader},throw:false}),
+        8000,
+      );
+      if(response.status!==200)return;
+      const raw=response.json as {version?:unknown};
+      if(typeof raw?.version==="string"&&raw.version.trim()){
+        const next=raw.version.trim();
+        if(this.serverVersion!==next){this.serverVersion=next;this.emit();}
+      }
+    }catch{/* Best-effort for compatibility with older servers */}
+  }
   async initializeCloudRepository(kind:CloudKind,url:string,secret:string,purpose:"sync"|"backup",existingOnly=false){
     return this.job(tr("Preparing cloud repository","准备云端仓库"),async()=>{
       const config=this.settings;
@@ -711,8 +747,9 @@ export class SyncController extends Component{
     }
     if(!username||!secret)throw Error(tr("Enter the server username and password.","请填写服务器账号和密码。"));
     const token=btoa(String.fromCharCode(...new Uint8Array(textBytes(username+":"+secret))));
-    const response=await requestUrl({url:new URL("v1/vaults",base).href,method:"GET",headers:{Authorization:"Basic "+token},throw:false});
+    const response=await raceWithTimeout(requestUrl({url:new URL("v1/vaults",base).href,method:"GET",headers:{Authorization:"Basic "+token},throw:false}),METADATA_TIMEOUT_MS);
     if(response.status!==200)throw Error(tr("Repository list unavailable. Check credentials and update the sync server. HTTP ","无法获取仓库列表，请检查账号并更新同步服务端。HTTP ")+response.status);
+    if(purpose==="sync")void this.fetchServerVersion(base,"Basic "+token);
     const raw=response.json as {vaults?:unknown};
     if(!isList(raw.vaults)||raw.vaults.length>1024)throw Error("Invalid repository listing");
     return raw.vaults.filter((v):v is {id:string;name:string}=>isRecord(v)&&typeof v.id==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(v.id)&&typeof v.name==="string").map(v=>({id:v.id,name:v.name.slice(0,160),url:new URL("vault/"+v.id+"/",base).href}));
@@ -724,6 +761,11 @@ export class SyncController extends Component{
       if(this.managedKey(config,purpose))credentials.passphrase=await this.serverKey(config,purpose,credentials.password,purpose==="backup"||config.initialSyncMode!=="join");
       if(credentials.passphrase.length<12)throw Error(tr("Encryption passphrase needs at least 12 characters.","加密口令至少需要 12 个字符。"));
       const remote=await this.makeRemote(config,purpose,credentials,undefined,false);await remote.check();const head=await remote.head();
+      if(purpose==="sync"&&config.syncBackend==="selfhost"){
+        const base=selfHostBase(config.url,config.allowHttp);
+        const token="Basic "+btoa(String.fromCharCode(...new Uint8Array(textBytes(config.username+":"+credentials.password))));
+        void this.fetchServerVersion(base,token);
+      }
       let initialPending=false;
       if(purpose==="sync"){
         await this.engine.inspect();

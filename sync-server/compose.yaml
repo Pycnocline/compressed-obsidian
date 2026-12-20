@@ -1,5 +1,7 @@
 services:
   sync:
+    image: "${SYNC_IMAGE:-ghcr.io/pycnocline/compressed-sync-server:latest}"
+    pull_policy: "${SYNC_PULL_POLICY:-missing}"
     build: .
     restart: unless-stopped
     init: true
@@ -17,6 +19,8 @@ services:
       SYNC_TURN_SECRET: "${SYNC_TURN_SECRET:-}"
       SYNC_TURN_TTL: "${SYNC_TURN_TTL:-86400}"
       SYNC_ACCOUNTS_FILE: "${SYNC_ACCOUNTS_FILE:-}"
+      SYNC_UPDATE_CHECK: "${SYNC_UPDATE_CHECK:-1}"
+      SYNC_UPDATE_REPO: "${SYNC_UPDATE_REPO:-Pycnocline/compressed-obsidian}"
     volumes:
       - sync-data:/data
       - "${SYNC_CONFIG_DIR:-./config}:/config:ro"

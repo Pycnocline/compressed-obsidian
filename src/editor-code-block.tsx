@@ -23,7 +23,7 @@ const codeTheme = EditorView.theme({
   ".cm-content, .cm-gutters": {fontFamily: "var(--font-monospace)", lineHeight: "1.55"},
   ".cm-content": {padding: "8px 0"},
   ".cm-line": {padding: "0 10px"},
-  ".cm-scroller": {fontFamily: "var(--font-monospace)", overflow: "auto"},
+  ".cm-scroller": {fontFamily: "var(--font-monospace)", overflowX: "auto", overflowY: "hidden"},
   ".cm-gutters": {backgroundColor: "transparent", color: "var(--text-faint)", borderRight: "1px solid var(--background-modifier-border)"},
   ".cm-activeLine, .cm-activeLineGutter": {backgroundColor: "var(--background-modifier-hover)"},
   ".cm-cursor, .cm-dropCursor": {borderLeftColor: "var(--text-accent)"},

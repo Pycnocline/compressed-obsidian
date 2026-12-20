@@ -47,15 +47,17 @@ export class WorkspaceController extends Component {
     this.unsubscribe=this.store.subscribe(this.schedule);
     observeDocuments(this,this.app,doc=>{
       doc.body.classList.toggle("cw-title-initializing",this.enabled&&!this.store.initialized);
+      const editorIgnore=".compressed-note-content,.cm-content,.cm-contentContainer,.compressed-editor-staging";
+      const selector=".inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text,.metadata-container,.workspace-leaf-content,.view-header,.compressed-title-slot";
       const observer=new MutationObserver(changes=>{
       if(!this.enabled||this.disposed||!this.store.initialized&&!this.store.storageBlocked)return;
-      const selector=".inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text,.metadata-container,.workspace-leaf-content,.view-header,.compressed-title-slot";
       if(changes.some(change=>{
         const target=change.target.instanceOf(HTMLElement)?change.target:change.target.parentElement;
-        return !!target?.closest(".inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text")||[...change.addedNodes].some(node=>node.instanceOf(HTMLElement)&&(node.matches(selector)||!!node.querySelector(selector)));
-      }))this.syncTitles();
+        if(target?.closest(editorIgnore))return false;
+        return !!target?.closest(".inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text")||[...change.addedNodes].some(node=>node.instanceOf(HTMLElement)&&!node.matches(".cm-line")&&(node.matches(selector)||!!node.querySelector(selector)));
+      }))this.schedule();
     });
-      observer.observe(doc.body,{subtree:true,childList:true,characterData:true});
+      observer.observe(doc.body,{subtree:true,childList:true});
       this.schedule();
       return ()=>{observer.disconnect();doc.body.classList.remove("cw-title-initializing");};
     });

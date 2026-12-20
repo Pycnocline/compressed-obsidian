@@ -49,14 +49,17 @@ export class NotebookNavigatorAppearance {
       typeof MutationObserver !== "undefined" ? MutationObserver : null
     );
     if (Observer) {
+      const editorIgnore = ".compressed-note-content,.cm-content,.cm-contentContainer,.compressed-editor-staging";
       const observer = new Observer((mutations) => {
         if (mutations.some((mutation) => {
           if (mutation.type !== "childList") return false;
           const target = mutation.target as Element;
+          if (target.closest?.(editorIgnore)) return false;
           if (target.closest?.(".notebook-navigator")) return true;
           return Array.from(mutation.addedNodes).some((node) => {
             if (node.nodeType !== 1) return false;
             const added = node as Element;
+            if (added.classList?.contains("cm-line")) return false;
             return added.matches(".notebook-navigator") ||
               added.querySelector(".notebook-navigator") !== null;
           });

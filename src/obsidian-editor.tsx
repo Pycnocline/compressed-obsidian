@@ -41,6 +41,9 @@ interface RenderSurface {
   root: Root;
   settings?: EditorSettings;
   ready: boolean;
+  failed?: boolean;
+  blankChecked?: boolean;
+  contentEl?: HTMLElement;
   projection?: string;
   baseline?:string;
   bridge?:DraftBridge;
@@ -52,6 +55,7 @@ let labelCount = 0;
 
 export class NoteEditor {
   private readonly host: HTMLElement;
+  private readonly scroller: HTMLElement;
   private readonly notice: HTMLElement;
   private readonly mount: HTMLElement;
   private readonly titleSlot: HTMLElement;
@@ -60,6 +64,12 @@ export class NoteEditor {
   private keyboardWasVisible = false;
   private lastKeyboardTap=0;
   private tapTimer?:ReturnType<typeof scheduleTimeout>;
+  private scrollRestoreFrame?: number;
+  private savedScrollTop = 0;
+  private savedScrollPath: string | undefined;
+  private chromeDirty = true;
+  private lastChromeView: MarkdownView | undefined;
+  private lastChromeSettings: EditorSettings | undefined;
   private disposeMobileTap:()=>void;
   private toolbarInteracting = false;
   private toolbarReleaseTimer: ReturnType<typeof scheduleTimeout> | undefined;
@@ -101,6 +111,8 @@ export class NoteEditor {
     this.mount.className = "compressed-editor-mount";
     const scroll = document.createElement("div");
     scroll.className = "compressed-note-scroll";
+    this.scroller = scroll;
+    scroll.addEventListener("scroll", this.recordScroll, { passive: true });
     const page = document.createElement("div");
     page.className = "compressed-note-page";
     this.titleSlot = document.createElement("div");
@@ -141,7 +153,7 @@ export class NoteEditor {
     this.host.addEventListener("focusin", this.activate);
     this.disposeMobileTap=installMobileEditorTap(this.host,this.mount,
       ()=>Platform.isMobile||document.body.classList.contains("is-mobile"),
-      ()=>this.keyboardWasVisible,()=>Platform.isMobileApp,()=>{this.lastKeyboardTap=performance.now();this.activate();this.syncKeyboardFocus();cancelTimeout(this.tapTimer);this.tapTimer=scheduleTimeout(()=>{if(this.stagedSurface)this.schedule();},550);});
+      ()=>this.keyboardWasVisible,()=>Platform.isMobileApp,()=>{this.lastKeyboardTap=performance.now();this.activate();this.syncKeyboardFocus();cancelTimeout(this.tapTimer);this.tapTimer=scheduleTimeout(()=>{if(this.stagedSurface?.snapshot.collaboration?.editable)this.schedule();},550);});
 
     for (const surface of [this.host, this.toolbarSlot]) {
       surface.addEventListener("focusin", this.syncKeyboardFocus);
@@ -160,12 +172,43 @@ export class NoteEditor {
       const mode = chromeMode();
       if (mode === previousChrome) return;
       previousChrome = mode;
+      this.chromeDirty = true;
       this.schedule();
     });
     this.chromeObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
     instances.add(this);
     this.keyboardChanged();
     this.schedule();
+  }
+
+  private readonly recordScroll = (): void => {
+    const path = this.snapshot?.path;
+    if (path && this.richActive) {
+      this.savedScrollPath = path;
+      this.savedScrollTop = this.scroller.scrollTop;
+    }
+  };
+  private restoreScroll(top: number): void {
+    if (top <= 0) return;
+    this.scroller.scrollTop = top;
+    const win = this.host.ownerDocument.defaultView;
+    if (!win) return;
+    if (this.scrollRestoreFrame !== undefined) win.cancelAnimationFrame(this.scrollRestoreFrame);
+    this.scrollRestoreFrame = win.requestAnimationFrame(() => {
+      this.scrollRestoreFrame = undefined;
+      if (!this.destroyed && this.richActive && Math.abs(this.scroller.scrollTop - top) > 1) {
+        this.scroller.scrollTop = top;
+      }
+    });
+  }
+  private surfaceContent(surface: RenderSurface): HTMLElement | undefined {
+    if (surface.contentEl?.isConnected) return surface.contentEl;
+    surface.contentEl = surface.element.querySelector<HTMLElement>(".compressed-note-content") ?? undefined;
+    return surface.contentEl;
+  }
+  private hasVisibleContent(el: HTMLElement): boolean {
+    if (el.textContent?.trim()) return true;
+    return Boolean(el.querySelector("img,video,audio,iframe,canvas,table,hr,pre,code,[data-lexical-decorator],.compressed-attachment-preview"));
   }
 
   get richActive(){return this.host.classList.contains("compressed-editor-active");}
@@ -353,12 +396,16 @@ export class NoteEditor {
 
     if (this.host.nextElementSibling !== this.cm.dom) this.cm.dom.before(this.host);
     const doc = this.cm.state.doc;
-    const markdown = doc.toString();
+    let markdown: string | undefined;
     // A native view refresh can replace the immutable Text instance
     // without changing its contents. Do not tear down a focused editor
     // or its CRDT session just because the backing object was recreated.
     if(this.snapshot?.path===path&&this.syncedDoc&&this.syncedDoc!==doc&&this.syncedDoc.eq(doc))this.syncedDoc=doc;
-    if(this.checkedDoc!==doc){this.checkedDoc=doc;this.checkedReason=nativeReason(markdown);}
+    if(this.checkedDoc!==doc){
+      markdown=doc.toString();
+      this.checkedDoc=doc;
+      this.checkedReason=nativeReason(markdown);
+    }
     const reason=this.checkedReason;
     if (reason || this.failedDoc === doc) {
       this.deactivate();
@@ -390,19 +437,38 @@ export class NoteEditor {
       collaboration=this.collaborationFor(path);
     }
     if(!this.activeSurface||this.snapshot?.path!==path||this.syncedDoc!==doc||this.snapshot.collaboration&&this.snapshot.collaboration!==collaboration){
+      const samePath=this.snapshot?.path===path;
+      const prevTop=samePath&&this.richActive?this.scroller.scrollTop:samePath&&this.savedScrollPath===path?this.savedScrollTop:0;
       this.dropActive();
-      this.snapshot={path,original:markdown,revision:++this.revision};
+      this.savedScrollPath=path;
+      this.savedScrollTop=prevTop;
+      this.snapshot={path,original:markdown??doc.toString(),revision:++this.revision};
       this.syncedDoc=doc;
+      this.chromeDirty=true;
       this.activeSurface=this.createSurface(this.snapshot,false);
     }
     const active=this.activeSurface;
-    if(active.ready&&!active.element.querySelector(".compressed-note-content")){
+    const activeContent=active.ready?this.surfaceContent(active):undefined;
+    if(active.failed||(active.ready&&!activeContent)){
       if(active.snapshot.collaboration)active.snapshot.collaboration.abort("Rich editor root was removed.",true);
       this.failedDoc=doc;this.schedule();return;
     }
+    if(active.ready&&activeContent&&active.snapshot.original.trim().length>0&&!active.snapshot.collaboration&&active.baseline!==undefined&&!active.blankChecked){
+      active.blankChecked=true;
+      if(!this.hasVisibleContent(activeContent)){
+        active.failed=true;
+        this.failedDoc=doc;
+        console.warn("Compressed Obsidian: Rich editor produced empty content for non-empty note; falling back to native editor.");
+        this.schedule();return;
+      }
+    }
     this.renderSurface(active,view,settings);
     if(active.ready){
+      const becameRich=!this.richActive;
       this.showSurface(view,settings);
+      if(becameRich&&this.savedScrollPath===path&&this.savedScrollTop>0){
+        this.restoreScroll(this.savedScrollTop);
+      }
       // Connecting or replaying may be slow, fail, or contain old revisions.
       // Keep the local editor and its toolbar usable until the candidate is
       // fully verified. A hidden candidate never writes the backing buffer.
@@ -413,7 +479,9 @@ export class NoteEditor {
           const snapshot={path,original:active.snapshot.original,revision:++this.revision,collaboration};
           const staged=this.stagedSurface=this.createSurface(snapshot,true);
           staged.draftBase=canonicalDraft(active.baseline??active.snapshot.original);
-          staged.observer=new MutationObserver(()=>this.schedule());
+          staged.observer=new MutationObserver(()=>{
+            if(staged.snapshot.collaboration?.editable)this.schedule();
+          });
           staged.observer.observe(staged.element,{childList:true,subtree:true,attributes:true,attributeFilter:["contenteditable"]});
         }
         const staged=this.stagedSurface;
@@ -479,7 +547,7 @@ export class NoteEditor {
     const surface:RenderSurface={snapshot,element,toolbar,root:createRoot(element),ready:false};
     if(!staging){
       surface.observer=new MutationObserver(()=>{
-        if(this.activeSurface===surface&&surface.ready&&!element.querySelector(".compressed-note-content"))this.schedule();
+        if(this.activeSurface===surface&&surface.ready&&!this.surfaceContent(surface))this.schedule();
       });
       surface.observer.observe(element,{childList:true,subtree:true});
     }
@@ -514,16 +582,20 @@ export class NoteEditor {
             return;
           }
           surface.projection=value;
-          if(initial&&!snapshot.collaboration)surface.baseline=canonicalDraft(value);
+          if(initial&&!snapshot.collaboration){
+            surface.baseline=canonicalDraft(value);
+            if(snapshot.original.trim().length>0&&!value.trim())this.schedule();
+          }
           this.accept(snapshot,value,initial);
-          if(this.stagedSurface)this.schedule();
+          if(this.stagedSurface?.snapshot.collaboration?.editable)this.schedule();
         }}
         onError={error=>{
           if(!current())return;
+          surface.failed=true;
           console.warn("Compressed Obsidian: Markdown is unavailable in the rich editor",error);
           if(snapshot.collaboration){
             snapshot.collaboration.abort(String(error),true);
-          }else if(this.snapshot===snapshot&&this.syncedDoc===this.cm.state.doc){
+          }else if(this.snapshot===snapshot&&(this.syncedDoc===this.cm.state.doc||this.syncedDoc?.eq(this.cm.state.doc))){
             this.failedDoc=this.cm.state.doc;this.schedule();
           }
         }}
@@ -533,7 +605,12 @@ export class NoteEditor {
   private showSurface(view:MarkdownView,settings:EditorSettings){
     const becameRich=!this.richActive;
     this.host.classList.add("compressed-editor-active");
-    this.syncChrome(view,settings);
+    if(becameRich||this.chromeDirty||this.lastChromeView!==view||this.lastChromeSettings!==settings){
+      this.chromeDirty=false;
+      this.lastChromeView=view;
+      this.lastChromeSettings=settings;
+      this.syncChrome(view,settings);
+    }
     if(becameRich)this.richReady();
   }
   private destroySurface(surface:RenderSurface){
@@ -606,13 +683,18 @@ export class NoteEditor {
   }
   private adoptStage(staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
     const previous=this.activeSurface;
+    const savedTop=this.scroller.scrollTop;
     this.stagedSurface=undefined;staged.observer?.disconnect();cancelTimeout(staged.mirrorTimer);
-    staged.observer=new MutationObserver(()=>{if(this.activeSurface===staged&&!staged.element.querySelector(".compressed-note-content"))this.schedule();});
+    staged.observer=new MutationObserver(()=>{if(this.activeSurface===staged&&!this.surfaceContent(staged))this.schedule();});
     staged.observer.observe(staged.element,{childList:true,subtree:true});
-    if(previous)this.destroySurface(previous);
+    // Reveal the staged surface BEFORE removing the previous one so the
+    // scroll container never collapses to 0px and snaps scrollTop back to 0.
     this.activeSurface=staged;this.snapshot=staged.snapshot;
     staged.element.inert=false;staged.element.removeAttribute("aria-hidden");staged.element.classList.remove("compressed-editor-staging");staged.toolbar.hidden=false;
+    if(previous)this.destroySurface(previous);
+    this.chromeDirty=true;
     this.showSurface(view,settings);
+    this.restoreScroll(savedTop);
     staged.snapshot.collaboration!.adopt();
     this.accept(staged.snapshot,staged.projection!,false);
   }
@@ -774,6 +856,8 @@ export class NoteEditor {
     this.checkedDoc=undefined;
     this.disposeMobileTap();
     cancelTimeout(this.tapTimer);
+    if(this.scrollRestoreFrame!==undefined){this.host.ownerDocument.defaultView?.cancelAnimationFrame(this.scrollRestoreFrame);this.scrollRestoreFrame=undefined;}
+    this.scroller.removeEventListener("scroll",this.recordScroll);
     this.chromeObserver.disconnect();
     this.keyboardObserver.disconnect();
     this.host.ownerDocument.defaultView?.visualViewport?.removeEventListener("resize", this.keyboardChanged);
