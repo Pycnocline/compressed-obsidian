@@ -820,3 +820,82 @@ test("invalid UTF-8 index does not trap an independent rename conflict",async t=
     const result=await B.sync(rb,scope,choice(c,keep));assert.deepEqual(result.errors,[],JSON.stringify(result));assert.equal(b.text(INDEX_KEY),index);
   });
 });
+
+test("clean index pull sets followup false while merged index pull sets followup true",async t=>{
+  const create=await conflictFixture(t);
+  const {a,b,A,B,ra,rb}=create();
+  const baseIdx=JSON.stringify(emptyIndex());
+  const makeIdx=(collections:{id:string;title:string}[])=>JSON.stringify({
+    version:1,resources:[],scopes:[],
+    collections:collections.map(c=>({id:c.id,title:c.title,kind:"folder",members:[],membership:{},query:{text:"",kind:"all",tag:"",property:"",value:""},view:defaultView(),related:[],archived:false,updated:1})),
+  });
+  a.set(INDEX_KEY,baseIdx);
+  await A.sync(ra,scope);await B.sync(rb,scope);
+  // 1. Clean pull of INDEX_KEY -> followup must be false.
+  const remoteOnly=makeIdx([{id:"c-remote",title:"Remote"}]);
+  a.set(INDEX_KEY,remoteOnly);A.mark(INDEX_KEY);
+  await A.sync(ra,scope);
+  const cleanPull=await B.sync(rb,scope);
+  assert.deepEqual(cleanPull.errors,[]);
+  assert.equal(cleanPull.pulled,1);
+  assert.equal(cleanPull.followup,false);
+  // 2. Concurrent conflicting merge of INDEX_KEY -> followup must be true.
+  const bApply=b.apply.bind(b);
+  b.apply=async(m:Mutation)=>{
+    if(m.path===INDEX_KEY&&m.mergeIndex&&m.indexBase&&m.data){
+      const cur=b.files.get(INDEX_KEY);if(!cur)return false;
+      const merged=mergeWorkspaceIndex(decodeText(m.indexBase),decodeText(cur.bytes),decodeText(m.data));
+      if(merged.text===undefined)return false;
+      const bytes=textBytes(merged.text);
+      b.files.set(INDEX_KEY,{bytes,mtime:++b.clock,size:bytes.byteLength});
+      return true;
+    }
+    return bApply(m);
+  };
+  a.set(INDEX_KEY,makeIdx([{id:"c-remote",title:"Remote"},{id:"c-a",title:"From A"}]));A.mark(INDEX_KEY);
+  b.set(INDEX_KEY,makeIdx([{id:"c-remote",title:"Remote"},{id:"c-b",title:"From B"}]));B.mark(INDEX_KEY);
+  await A.sync(ra,scope);
+  const mergedPull=await B.sync(rb,scope);
+  assert.deepEqual(mergedPull.errors,[]);
+  assert.equal(mergedPull.pulled,1);
+  assert.equal(mergedPull.followup,true);
+});
+
+test("protectNote uses flushFile and runs concurrently with non-exclusive sync, while save rejects corrupt read-back",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"cw-protect-race-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const server=createSyncServer({root:join(dir,"remote"),username:"sync",password:"test-secret"});
+  await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));t.after(()=>new Promise<void>(r=>server.close(()=>r())));
+  const port=(server.address() as {port:number}).port,url="http://127.0.0.1:"+port+"/vault/demo/";
+  const creds={password:"test-secret",passphrase:"test encryption phrase 12345"};
+  const src=new MemorySource();let fullFlushes=0,fileFlushes=0;
+  src.flush=async()=>{fullFlushes++;};
+  src.flushFile=async(path:string)=>{fileFlushes++;assert.equal(path,"vault/live.md");};
+  src.set("vault/live.md","hello");
+  const adapter=new FileAdapter(dir);
+  const repo=new SnapshotRepository(adapter,"store");
+  const engine=new SyncEngine(src,repo);
+  let releaseSync!:()=>void,syncStarted!:()=>void;
+  const started=new Promise<void>(r=>{syncStarted=r;});
+  const gate=new Promise<void>(r=>{releaseSync=r;});
+  const gatedTransport:Transport=async r=>{
+    if(r.url.includes("probe-")){syncStarted();await gate;}
+    return transport(r);
+  };
+  const remote=new WebDavRepository(url,true,"sync",creds,gatedTransport);
+  const syncTask=engine.sync(remote,scope);
+  await started;
+  const flushesBefore=fullFlushes;
+  await engine.protectNote("vault/live.md");
+  assert.equal(fileFlushes,1);
+  assert.equal(fullFlushes,flushesBefore);
+  releaseSync();
+  assert.equal((await syncTask).pushed,1);
+  // Concurrent identical blob put must succeed cleanly.
+  const payload=textBytes("concurrent-blob"),hash=await sha256(payload);
+  await Promise.all([repo.put(hash,payload),repo.put(hash,payload)]);
+  // Save must reject corrupted read-back.
+  const corruptAdapter=new FileAdapter(dir);
+  corruptAdapter.read=async()=>"{\"corrupt\":true}";
+  const corruptRepo=new SnapshotRepository(corruptAdapter,"corrupt-store");
+  await assert.rejects(corruptRepo.save({version:1,generation:0,cache:[],baselines:[],lastBackup:0,lastSync:0}),/Checkpoint write verification failed/);
+});

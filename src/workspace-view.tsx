@@ -265,29 +265,27 @@ function tagDropHandlers(store:WorkspaceStore,id:string|undefined){
   };
 }
 const tagLabel=(tag:string)=>tag.replace(/^#+/,"");
-const ResourceTile = memo(function ResourceTile({store,r,mode,view,onOpen,depth=0,expanded,onExpand,edit,closeEdit,sourceCollection}:{
-  store:WorkspaceStore;r:Resource;mode:ViewMode;view:ViewConfig;onOpen:()=>void;
-  depth?:number;expanded?:boolean;onExpand?:()=>void;edit?:InlineEdit;closeEdit:()=>void;sourceCollection?:string;
+const ResourceTile = memo(function ResourceTile({store,r,mode,view,selected,title,tagDragEnabled,attachmentKey,onOpen,depth=0,expanded,onExpand,edit,closeEdit,sourceCollection}:{
+  store:WorkspaceStore;r:Resource;mode:ViewMode;view:ViewConfig;selected:boolean;title:string;tagDragEnabled:boolean;attachmentKey:string;onOpen:(r:Resource)=>void;
+  depth?:number;expanded?:boolean;onExpand?:(id:string)=>void;edit?:InlineEdit;closeEdit:()=>void;sourceCollection?:string;
 }){
-  const selected=view.selected===r.id;
   const detail=mode==="summary"||mode==="cards";
-  const attachments=r.kind==="note"?store.children(r.id).filter(x=>!x.archived):[];
+  const attachments=r.kind==="note"&&attachmentKey?store.children(r.id).filter(x=>!x.archived):[];
   const image=mode==="gallery"||mode==="cards"||(mode==="summary"&&view.showImages&&(r.kind==="image"||attachments.some(x=>x.kind==="image")));
   const children=attachments.length;
   const hasMeta=view.showDate||!!r.tasks?.total||view.showTags&&r.tags.length>0;
   const attachmentMarker=mode==="list"&&children>0;
-  const title=store.displayTitle(r);
   const attachmentLabel=attachmentMarker?[children+" "+tr(children===1?"attachment":"attachments","个附件"),...attachments.map(a=>store.displayTitle(a))].join("\n"):"";
   // The marker uses only Obsidian's tooltip; the note title is a separate
   // sibling so neither the native title nor another tooltip is inherited.
   const attachmentTip=useCallback((el:HTMLSpanElement|null)=>{if(el)setTooltip(el,attachmentLabel,{placement:"top",classes:["cw-attachment-tooltip"]});},[attachmentLabel]);
-  const dropProps=store.tagDragEnabled&&r.kind==="note"?tagDropHandlers(store,r.id):{};
+  const dropProps=tagDragEnabled&&r.kind==="note"?tagDropHandlers(store,r.id):{};
   return <div className={"cw-resource cw-resource-"+mode+(selected?" is-active":"")} data-resource-id={r.id} data-resource-kind={r.kind} {...dropProps}
     style={{"--cw-depth":depth,"--cw-custom-color":r.color,"--cw-custom-background":r.backgroundColor,"--cw-title-lines":view.titleLines,"--cw-preview-lines":view.previewLines} as CSSProperties} draggable={!Platform.isMobile}
     onDragStart={event=>{event.dataTransfer.setData(dragType,r.id);if(sourceCollection)event.dataTransfer.setData(memberDragType,sourceCollection);event.dataTransfer.effectAllowed="all";}}>
-    {mode==="tree"&&depth===0&&(onExpand&&children>0?<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} expanded={!!expanded} onClick={onExpand}/>:<span className="cw-resource-tree-spacer"/>)}
-    {mode==="summary"&&onExpand&&children>0&&<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} onClick={onExpand}/>}
-    {edit?<div className="cw-resource-open cw-resource-editing"><span className="cw-custom-icon"><EditorIcon name={resourceIcon(r)}/></span><InlineField edit={edit} close={closeEdit} compact/></div>:<button className="cw-resource-open" title={attachmentMarker?undefined:title} onClick={onOpen}>
+    {mode==="tree"&&depth===0&&(onExpand&&children>0?<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} expanded={!!expanded} onClick={()=>onExpand(r.id)}/>:<span className="cw-resource-tree-spacer"/>)}
+    {mode==="summary"&&onExpand&&children>0&&<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} onClick={()=>onExpand(r.id)}/>}
+    {edit?<div className="cw-resource-open cw-resource-editing"><span className="cw-custom-icon"><EditorIcon name={resourceIcon(r)}/></span><InlineField edit={edit} close={closeEdit} compact/></div>:<button className="cw-resource-open" title={attachmentMarker?undefined:title} onClick={()=>onOpen(r)}>
       {image?<ResourceThumbnail store={store} r={r}/>:r.extension==="link"?<ResourceThumbnail store={store} r={r} compact/>:<span className="cw-custom-icon"><EditorIcon name={resourceIcon(r)}/></span>}
       <span className="cw-resource-text"><span className="cw-resource-title" title={attachmentMarker?title:undefined}>{title}</span>
         {detail&&view.previewLines>0&&<ResourceSummary store={store} r={r}/>}
@@ -611,7 +609,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const [selecting,setSelecting]=useState(false);
   const [navReorder,setNavReorder]=useState(false);
   const [editing,setEditing]=useState<InlineEdit|null>(null);
-  const closeEdit=()=>setEditing(null);
+  const closeEdit=useCallback(()=>setEditing(null),[]);
   const editField=(label:string,initial:string,apply:InlineEdit["apply"],allowEmpty=false)=>setEditing({where:"pane",label,initial,apply,allowEmpty});
   const renameResource=(r:Resource)=>setEditing({where:"resource",id:r.id,label:tr("Resource name","资源名称"),initial:store.displayTitle(r),apply:name=>{if(name!==(store.displayTitle(r)))return store.renameResource(r.id,name);}});
   const renameCollection=(folder:CollectionRecord)=>{
@@ -683,7 +681,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const navigate=(next:string,nextPane:"nav"|"list"="list",record=true,openHome=false)=>{
     if(record&&next!==scope){history.current=history.current.slice(0,historyIndex.current+1);if(historyIndex.current<0)history.current.push(scope);history.current.push(next);historyIndex.current=history.current.length-1;}
     setSelection(new Set());setSelecting(false);setEditing(null);
-    rememberScroll();if(next!==scope)runWorkspace(()=>store.captureSession(scope));setScope(next);setPane(nextPane);setExpanded(new Set());store.setScope(next);onNavigate(next,nextPane);
+    rememberScroll();if(next!==scope&&store.collection(scope)?.kind==="project")runWorkspace(()=>store.captureSession(scope));setScope(next);setPane(nextPane);setExpanded(new Set());store.setScope(next);onNavigate(next,nextPane);
     if(openHome&&nextPane==="list"){
       const home=store.collection(next)?.home,r=home?store.resources.get(home):undefined;
       if(r?.available&&!r.archived&&r.kind==="note")runWorkspace(()=>openFile(r,next));
@@ -711,8 +709,7 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const openFile=async(r:Resource,targetScope=scope,created=false)=>{
     const file=store.fileFor(r.id);if(!file)return;
     store.setScope(targetScope);
-    const current=store.view(targetScope);
-    if(!store.storageBlocked)store.setView(targetScope,{selected:r.id,session:[r.id,...current.session.filter(x=>x!==r.id)].slice(0,40)});
+    if(!store.storageBlocked)store.recordOpen(targetScope,r.id);
     const target=store.app.workspace.getLeaf(false);if(created)await openCreatedNote(store.app,file,target);else{await openDocumentResource(store.app,file,target);store.app.workspace.setActiveLeaf(target,{focus:false});}
   };
   const recoverScope=(value:string)=>{
@@ -904,14 +901,20 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   };
   const collectionMenu=(folder:CollectionRecord,element:HTMLElement)=>showMenu(element,menu=>buildCollectionMenu(folder,menu));
   const toggleSelection=(id:string)=>setSelection(old=>{const next=new Set(old);if(next.has(id))next.delete(id);else next.add(id);return next;});
+  const openRef=useRef<(r:Resource)=>void>(()=>{});
+  openRef.current=(r:Resource)=>{if(selecting)toggleSelection(r.id);else runWorkspace(()=>openFile(r));};
+  const onOpenTile=useCallback((r:Resource)=>openRef.current(r),[]);
+  const onToggleExpand=useCallback((id:string)=>setExpanded(old=>{const next=new Set(old);if(next.has(id))next.delete(id);else next.add(id);return next;}),[]);
   const renderTile=(r:Resource,depth=0,override:ViewMode=mode)=>{
     const enabled=view.sort==="manual"&&mode!=="canvas"&&depth===0&&!store.storageBlocked&&!selecting&&!editing;
     const group=resourceGroup(r);
+    const title=store.displayTitle(r);
+    const attachmentKey=r.kind==="note"?store.children(r.id).filter(x=>!x.archived).map(a=>a.id+":"+a.kind+":"+store.displayTitle(a)).join("\n"):"";
     return <div className={"cw-tile-wrap"+(selecting?" cw-selecting":"")} {...dragAttrs(r.id,group,enabled,mode==="cards"||mode==="gallery")} onContextMenu={e=>{e.preventDefault();resourceMenu(r,e.currentTarget);}}>
-    {selecting&&<input type="checkbox" checked={selection.has(r.id)} aria-label={store.displayTitle(r)} onChange={()=>toggleSelection(r.id)}/>}
-    <ResourceTile store={store} r={r} mode={override} depth={depth} sourceCollection={c?.members.includes(r.id)?c.id:undefined} view={view} edit={editing?.where==="resource"&&editing.id===r.id?editing:undefined} closeEdit={closeEdit} onOpen={()=>selecting?toggleSelection(r.id):runWorkspace(()=>openFile(r))}
-    expanded={expanded.has(r.id)} onExpand={["tree","summary"].includes(override)?()=>setExpanded(old=>{const next=new Set(old);if(next.has(r.id))next.delete(r.id);else next.add(r.id);return next;}):undefined}/>
-    {enabled&&handle(r.id,group,store.displayTitle(r))}</div>;
+    {selecting&&<input type="checkbox" checked={selection.has(r.id)} aria-label={title} onChange={()=>toggleSelection(r.id)}/>}
+    <ResourceTile store={store} r={r} mode={override} depth={depth} sourceCollection={c?.members.includes(r.id)?c.id:undefined} view={view} selected={view.selected===r.id} title={title} tagDragEnabled={store.tagDragEnabled} attachmentKey={attachmentKey} edit={editing?.where==="resource"&&editing.id===r.id?editing:undefined} closeEdit={closeEdit} onOpen={onOpenTile}
+    expanded={expanded.has(r.id)} onExpand={["tree","summary"].includes(override)?onToggleExpand:undefined}/>
+    {enabled&&handle(r.id,group,title)}</div>;
   };
   const navigationRow=(id:string,label:string,icon:string,depth=0,shortcut=false)=> {
     const organization=store.collection(id),appearance=organization||store.view(id),tag=id.startsWith(TAG_SCOPE)?id.slice(TAG_SCOPE.length):undefined;

@@ -32,6 +32,9 @@ test("only collaboration-only deferred work is excluded from timed retries",()=>
   assert.equal(hasRetryableDeferred({...base,deferredDetails:[{path:"vault/a.md",reason:"collaboration",direction:"upload",structural:false},{path:"vault/b.md",reason:"related-collaboration",direction:"conflict",structural:true}]}),false);
   assert.equal(hasRetryableDeferred({...base,deferredDetails:[{path:"vault/a.md",reason:"collaboration",direction:"upload",structural:false}]}),true);
   assert.equal(hasRetryableDeferred(base),true);
+  assert.equal(hasRetryableDeferred({...base,deferred:["vault/a.md","vault/Compressed Workspace/index.json"],deferredDetails:[{path:"vault/a.md",reason:"collaboration",direction:"upload",structural:true},{path:"vault/Compressed Workspace/index.json",reason:"index",direction:"conflict",related:"vault/a.md",structural:false}]}),false);
+  assert.equal(hasRetryableDeferred({...base,deferred:["vault/a.md","vault/b.md"],deferredDetails:[{path:"vault/a.md",reason:"related-collaboration",direction:"conflict",structural:true},{path:"vault/b.md",reason:"rename",direction:"upload",related:"vault/a.md",structural:false}]}),false);
+  assert.equal(hasRetryableDeferred({...base,deferred:["vault/a.md","vault/Compressed Workspace/index.json"],deferredDetails:[{path:"vault/a.md",reason:"open-or-changed",direction:"download",structural:true},{path:"vault/Compressed Workspace/index.json",reason:"index",direction:"download",related:"vault/a.md",structural:false}]}),true);
 });
 test("real server version watch notifies only authorized namespace and successful CAS commits",async t=>{
   const root=await mkdtemp(join(tmpdir(),"cw-watch-"));

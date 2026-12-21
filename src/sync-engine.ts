@@ -20,6 +20,7 @@ export interface Source {
   canApplyGroup?(paths:readonly string[]):boolean;
   apply(mutation:Mutation):Promise<boolean>; // false: defer (open or changed)
   flush():Promise<void>;
+  flushFile?(path:string):Promise<void>;
 }
 export type Progress=(message:string,done?:number,total?:number)=>void;
 export type DeferredReason="collaboration"|"related-collaboration"|"rename"|"index"|"profile"|"open-or-changed";
@@ -57,6 +58,7 @@ export class SyncEngine {
   private loading?:Promise<Checkpoint>;
   private checkpointDirty=false;
   private running=false;
+  private exclusiveStorage=false;
   private dirty=new Map<string,number>();
   private revision=0;
   private invalidated=false;
@@ -99,7 +101,7 @@ export class SyncEngine {
     finally{this.running=false;}
   }
   private async save(){this.checkpointDirty=true;this.state=await this.storage.save(this.state??emptyCheckpoint());this.checkpointDirty=false;}
-  private async capture(scope:Scope,force=false,incremental=false):Promise<Entry[]>{
+  private async capture(scope:Scope,force=false,incremental=false,deferSave=false):Promise<Entry[]>{
     await this.source.flush();this.check();
     this.progress("Scanning file metadata",0,0);
     const state=this.state!,cache=new Map(state.cache),next=new Map(cache);
@@ -148,7 +150,7 @@ export class SyncEngine {
       const id=original?.id??old?.id??file.id??(isVaultNote(file.path)?
         await legacyIdentity(original?origin!:file.path,original?.hash??stamp.hash):undefined);
       stamp={...stamp,id};next.set(file.path,stamp);entries.push({path:file.path,hash:stamp.hash,size:stamp.size,...(id?{id}:{})});
-      if(i%64===0){this.progress("Scanning files ("+hashed+" hashed)",i,listed.length);await pause();}
+      if(i%32===0){this.progress("Scanning files ("+hashed+" hashed)",i,listed.length);await pause();}
     }
     let validated:Entry[];
     try{validated=validateEntries(entries,scope.plugins);}catch(e){throw Error("Local namespace is not portable. Rename/move colliding files or repair duplicate resource identities before retrying: "+String(e));}
@@ -160,7 +162,8 @@ export class SyncEngine {
     for(const [to,from] of movesBefore)if(this.renames.get(to)===from&&this.dirty.get(to)===undefined)this.renames.delete(to);
     if(this.revision===startRevision)this.invalidated=false;
     if(next.size!==cache.size||[...next].some(([key,stamp])=>!sameStamp(cache.get(key),stamp))){
-      this.state={...state,cache:[...next]};try{await this.save();}catch(error){this.invalidated=true;throw error;}
+      this.state={...state,cache:[...next]};this.checkpointDirty=true;
+      if(!deferSave||hashed>=16){try{await this.save();}catch(error){this.invalidated=true;throw error;}}
     }
     this.progress("Scan complete ("+hashed+" files hashed)",listed.length,listed.length);
     return validated;
@@ -177,7 +180,7 @@ export class SyncEngine {
     const fresh=!snapshot;
     snapshot??=await this.storage.snapshot(entries,reason);
     this.state={...this.state!,lastBackup:Date.now(),...(reason==="scheduled"?{scheduledId:snapshot.id}:{})};await this.save();
-    if(reason==="scheduled"&&fresh&&keep>0){this.check();await this.storage.prune(keep,this.state,"scheduled");}
+    if(reason==="scheduled"&&fresh&&keep>0){this.check();this.exclusiveStorage=true;try{await this.storage.prune(keep,this.state,"scheduled");}finally{this.exclusiveStorage=false;}}
     return snapshot;
   });}
   async list(){return this.run(()=>this.storage.summaries(),false);}
@@ -214,8 +217,10 @@ export class SyncEngine {
     return this.storage.snapshot(snapshot.entries,"imported");
   },false);}
   async verify(id:string){return this.run(async()=>{const s=await this.storage.read(id);this.assertSizes(s.entries);await this.storage.verify(s,(done,total)=>{this.check();this.progress("Verifying backup",done,total);});return s;},false);}
-  async prune(keep:number){return this.run(()=>this.storage.prune(keep,this.state!));}
+  async prune(keep:number){return this.run(async()=>{this.exclusiveStorage=true;try{return await this.storage.prune(keep,this.state!);}finally{this.exclusiveStorage=false;}});}
   async restore(id:string,path?:string){return this.run(async()=>{
+    this.exclusiveStorage=true;
+    try{
     const snapshot=await this.storage.read(id),targets=path?snapshot.entries.filter(e=>e.path===path):snapshot.entries;
     if(!targets.length)throw Error("No matching file in backup");this.assertSizes(targets);
     const scope={config:targets.some(e=>e.path.startsWith("config/")),plugins:targets.some(e=>e.path.startsWith("config/")&&!allowedConfig(e.path.slice(7))),profiles:[...new Set(targets.flatMap(e=>{const p=pluginKey(e.path);return p?[p.id]:[]}))],profileData:targets.some(e=>pluginKey(e.path)?.kind==="settings")};
@@ -268,13 +273,17 @@ export class SyncEngine {
       this.progress("Restoring files",restored+deferred.length+errors.length,planned.length);
     }
     return {restored,unchanged:targets.length-planned.length,deferred,errors};
+    }finally{this.exclusiveStorage=false;}
   });}
-  async protectNote(path:string){return this.run(async()=>{
-    await this.source.flush();const item=await this.source.read(path);
+  async protectNote(path:string){
+    if(this.exclusiveStorage)throw Error("A sync or backup job is already running");
+    this.check();
+    if(this.source.flushFile)await this.source.flushFile(path);else await this.source.flush();
+    const item=await this.source.read(path);
     if(item.size>this.fileLimit)throw Error("File exceeds configured limit");
     const hash=await sha256(item.bytes);await this.storage.put(hash,item.bytes);
     await this.protectSync([{path,hash,size:item.size}]);
-  });}
+  }
   initialPending(url:string,mode:InitialSyncMode){
     const baseline=this.state?.baselines.find(b=>b.url===url);
     return !!baseline?.joining||mode!=="merge"&&!baseline;
@@ -387,7 +396,7 @@ export class SyncEngine {
     return report;
   }
   async sync(remote:WebDavRepository,scope:Scope,resolution?:Resolution,force=false,incremental=false,mergeNotes=true,collaborative:(key:string)=>boolean=()=>false,paused:(key:string)=>boolean=()=>false,initialMode:InitialSyncMode="merge"):Promise<SyncReport>{return this.run(async()=>{
-    const local=await this.capture({...scope,plugins:false},!!resolution||force||initialMode==="join"&&this.initialPending(remote.url,initialMode),incremental),state=this.state!;
+    const local=await this.capture({...scope,plugins:false},!!resolution||force||initialMode==="join"&&this.initialPending(remote.url,initialMode),incremental,true),state=this.state!;
     const localIndex=local.find(e=>e.path===INDEX_KEY);
     await remote.check();this.check();
     const head=await remote.head();this.assertSizes(head.entries.filter(e=>included(e.path,scope)));const baseline=state.baselines.find(b=>b.url===remote.url);
@@ -611,18 +620,25 @@ export class SyncEngine {
       }else {base.delete(path);cache.delete(path);}
     };
     for(const c of actions)if((c.action==="equal"||c.action==="push")&&c.reason!=="postponed-for-rename")acknowledge(c.path,c.action==="equal"?c.remote??c.local:c.local);
-    const persistBase=async()=>{
+    const persistBase=async(final=false)=>{
       const b:Baseline={url:remote.url,salt:head.salt,entries:validateEntries([...base.values()])};
       const others=this.state!.baselines.filter(x=>x.url!==remote.url);
       if(others.length>=16)throw Error("Too many remote repositories configured");
       const previous=this.state!.baselines.find(x=>x.url===remote.url),previousCache=new Map(this.state!.cache);
-      if(!previous||previous.joining||previous.salt!==b.salt||!sameEntries(previous.entries,b.entries)||cache.size!==previousCache.size||[...cache].some(([k,v])=>!sameStamp(previousCache.get(k),v))){
+      const needsSave=this.checkpointDirty||!previous||previous.joining||previous.salt!==b.salt||!sameEntries(previous.entries,b.entries)||cache.size!==previousCache.size||[...cache].some(([k,v])=>!sameStamp(previousCache.get(k),v));
+      if(final){
+        const now=Date.now(),prevSync=this.state!.lastSync;
+        this.state={...this.state!,cache:[...cache],baselines:[...others,b],lastSync:now};
+        if(needsSave||report.pushed||report.pulled||now-prevSync>=300000||!prevSync)await this.save();
+        return;
+      }
+      if(needsSave){
         this.state={...this.state!,cache:[...cache],baselines:[...others,b]};await this.save();
       }
     };
     // Persist the remote commit acknowledgement before receiving files.
     // A crash can cause a redundant pull, never an unacknowledged deletion.
-    await persistBase();
+    if((pushes.length>0||!head.etag)&&pulls.length>0)await persistBase(false);
     const safety=hasRemoteMove?local:pulls.flatMap(change=>change.local?[change.local]:[]);
     if(safety.length)await this.protectSync(safety);
     const handled=new Set<string>();
@@ -666,15 +682,22 @@ export class SyncEngine {
         // Merge that generated metadata against the empty captured index.
         const indexBase=mergeIndex?(mergeIndexBase??(c.local?await this.storage.get(c.local):textBytes(JSON.stringify(emptyIndex())))):undefined;
         if(await this.source.apply({path:c.path,expected:c.local,target:merged?.entry??c.remote,data,mergeIndex,indexBase,collaborate:collaborative(c.path),refreshOpen:true,replaceEmptyFolder:!c.local})){
-          acknowledge(c.path,c.remote);this.mark(c.path);report.pulled++;if(merged)report.merged++;if(mergeIndex||merged)report.followup=true;if(report.pulled%16===0)await persistBase();
+          acknowledge(c.path,c.remote);report.pulled++;
+          if(mergeIndex&&c.remote){
+            const written=await this.source.read(c.path);
+            const identical=written.size===c.remote.size&&await sha256(written.bytes)===c.remote.hash;
+            if(identical)cache.set(c.path,{mtime:written.mtime,size:written.size,hash:c.remote.hash});
+            else{this.mark(c.path);report.followup=true;}
+          }else{
+            this.mark(c.path);
+            if(merged){report.merged++;report.followup=true;}
+          }
+          if(report.pulled%16===0)await persistBase();
         }else defer(report,c,"open-or-changed");
       }catch(e){if(e instanceof RemoteThrottle){await persistBase();throw e;}report.errors.push(c.path+": "+String(e));}
       this.progress("Receiving changes",report.pulled+report.deferred.length+report.errors.length,pulls.length);
     }
-    await persistBase();
-    const now=Date.now(),previous=this.state!.lastSync;
-    this.state={...this.state!,lastSync:now};
-    if(report.pushed||report.pulled||now-previous>=300000||!previous)await this.save();
+    await persistBase(true);
     return report;
   });}
   private validateMetadata(entry:Entry,data:ArrayBuffer){
@@ -814,7 +837,7 @@ export class SyncEngine {
     const catalog=readArchive((await remote.head()).entries);
     const pending=(await this.storage.summaries()).filter(s=>s.reason==="scheduled"&&!catalog.has(s.id)).reverse();
     for(const row of pending){this.check();await this.uploadArchive(remote,await this.storage.read(row.id));}
-    if(keep>0)await this.storage.prune(keep,this.state!,"scheduled");
+    if(keep>0){this.exclusiveStorage=true;try{await this.storage.prune(keep,this.state!,"scheduled");}finally{this.exclusiveStorage=false;}}
     const snapshot=this.state!.scheduledId;
     if(snapshot){
       this.state={...this.state!,archive:{url:remote.url,snapshot,keep}};

@@ -15,6 +15,8 @@ export function rememberResourceOpen(leaf:WorkspaceLeaf,file:TFile,scope:string)
 export function resourceOpenScope(leaf:WorkspaceLeaf,file:TFile){const entry=openingScopes.get(leaf);return entry?.file===file?entry.scope:undefined;}
 
 const unique = (ids:string[]) => [...new Set(ids)];
+const sameStringArray=(a:readonly string[]|undefined,b:readonly string[]|undefined)=>a===b||(!!a&&!!b&&a.length===b.length&&a.every((v,i)=>v===b[i]));
+const sameViewField=(a:unknown,b:unknown)=>Object.is(a,b)||(a!==null&&b!==null&&typeof a==="object"&&typeof b==="object"&&JSON.stringify(a)===JSON.stringify(b));
 function collectTags(cache:NonNullable<ReturnType<App["metadataCache"]["getFileCache"]>>):string[]{
   return unique([...(getAllTags(cache)??[]),...tagValues(cache.frontmatter?.tags,cache.frontmatter?.tag)]);
 }
@@ -62,12 +64,19 @@ export class WorkspaceStore extends Component {
   private clock = 0;
   private generation=0;
   private dataVersion=0;
+  private metaVersion=0;
   private cachedAll?:{v:number;all:Resource[];active:Resource[]};
   private cachedTags?:{v:number;value:string[]};
   private cachedPropKeys?:{v:number;value:string[]};
   private cachedUnref?:{v:number;value:boolean};
   private readonly childrenCache=new Map<string,Resource[]>();
   private readonly cachedCollectionCounts=new Map<string,number>();
+  private readonly localScroll=new Map<string,number>();
+  private readonly localSelected=new Map<string,string|undefined>();
+  private readonly localSession=new Map<string,string[]>();
+  private readonly viewCache=new Map<string,{base:ViewConfig;scroll:number;selected?:string;recent?:string[];session?:string[];value:ViewConfig}>();
+  private recentTimer:ReturnType<typeof scheduleTimeout>|undefined;
+  private readonly recentStorageKey="compressed-workspace-recent";
   private lastWrittenIndex?:string;
   private indexReady=false;
   private refReady=false;
@@ -85,10 +94,14 @@ export class WorkspaceStore extends Component {
   hideEmptyUnreferenced=defaults.workspaceHideEmptyUnreferenced;
   hideEmptyShortcuts=defaults.workspaceHideEmptyShortcuts;
   hideLinkExtension=defaults.hideLinkExtension;
-  private markDataChanged(){
-    this.dataVersion++;
+  private markMetaChanged(){
+    this.metaVersion++;
     this.childrenCache.clear();
     this.cachedCollectionCounts.clear();
+  }
+  private markDataChanged(){
+    this.dataVersion++;
+    this.markMetaChanged();
   }
   setLayoutSettings(settings:EditorSettings){
     this.dailyNoteScope=settings.dailyNoteScope;
@@ -124,6 +137,14 @@ export class WorkspaceStore extends Component {
     console.error("Compressed Obsidian: workspace",error);
     new Notice(tr("Workspace metadata could not be saved. Existing files were kept.","工作台元数据无法保存，已保留实际文件。"));
   }
+  private flushLocalRecent(){
+    if(this.recentTimer!==undefined){cancelTimeout(this.recentTimer);this.recentTimer=undefined;}
+    try{this.app.saveLocalStorage?.(this.recentStorageKey,this.recentIds);}catch{/* Local storage may be unavailable in restricted contexts. */}
+  }
+  private persistLocalRecent(){
+    if(this.disposed||this.recentTimer!==undefined)return;
+    this.recentTimer=scheduleTimeout(()=>{this.recentTimer=undefined;this.flushLocalRecent();},1000);
+  }
   private async initialize(){
     try{
       const file=this.app.vault.getFileByPath(INDEX_PATH);
@@ -132,6 +153,14 @@ export class WorkspaceStore extends Component {
       this.indexReady=true;
       this.blocked=false;
     }catch(error){this.blocked=true;this.report(error);}
+    try{
+      const stored:unknown=this.app.loadLocalStorage?.(this.recentStorageKey);
+      if(Array.isArray(stored)&&stored.every((x):x is string=>typeof x==="string"))this.recentIds=unique(stored).slice(0,100);
+    }catch{/* Ignore unreadable local recent history. */}
+    if(!this.recentIds.length){
+      const seeded=this.scopes.get(ROOT_SCOPE)?.view.recentIds;
+      if(seeded?.length)this.recentIds=unique(seeded).slice(0,100);
+    }
     // Reconcile files that arrived while loading the index without reading them.
     this.reindex();
     this.changed();
@@ -182,12 +211,15 @@ export class WorkspaceStore extends Component {
     }));
     this.registerEvent(metadataCache.on("changed",file=>{
       if(isMetadata(file.path))return;
+      const before=this.resources.get(this.paths.get(file.path)||"");
       const r=this.indexFile(file);
+      let titleUpdated=false;
       const title=r.properties.title;
       if(typeof title==="string"&&title.trim()&&title.trim()!==r.title&&this.records.has(r.id)&&!this.blocked){
-        const next={...r,title:title.trim(),updated:this.tick()};this.resources.set(r.id,next);this.markDataChanged();this.saveResource(next);
+        const next={...r,title:title.trim(),updated:this.tick()};this.resources.set(r.id,next);this.markDataChanged();this.saveResource(next);titleUpdated=true;
       }
-      this.indexReferences(file);this.changed();
+      const refsChanged=this.indexReferences(file);
+      if(r!==before||titleUpdated||refsChanged)this.changed();
     }));
     this.registerEvent(metadataCache.on("resolve",file=>{if(isMetadata(file.path))return;if(this.indexReferences(file))this.changed();}));
     this.registerEvent(metadataCache.on("resolved",()=>{
@@ -200,22 +232,29 @@ export class WorkspaceStore extends Component {
     this.registerEvent(workspace.on("file-open",file=>{
       if(!this.enabled||!file||isMetadata(file.path))return;
       const r=this.resourceFor(file);
-      this.recentIds=[r.id,...this.view(ROOT_SCOPE).recentIds.filter(id=>id!==r.id)].slice(0,100);
-      if(!this.blocked&&this.indexReady)this.setView(ROOT_SCOPE,{recentIds:this.recentIds});
+      let didChange=false;
+      if(this.recentIds[0]!==r.id){
+        this.recentIds=[r.id,...this.recentIds.filter(id=>id!==r.id)].slice(0,100);
+        this.persistLocalRecent();
+        didChange=true;
+      }
       const id=collectionId(this.activeScope),c=id?this.collections.get(id):undefined;
       if(c&&!c.archived&&!c.deleted&&!this.blocked){
-        const view=c.view;
+        const view=this.view(this.activeScope);
         if(view.selected!==r.id||!view.session.includes(r.id)){
-          this.setView(this.activeScope,{selected:r.id,session:unique([r.id,...view.session]).slice(0,40)});
+          this.localSelected.set(this.activeScope,r.id);
+          this.localSession.set(this.activeScope,unique([r.id,...view.session]).slice(0,40));
+          didChange=true;
         }
       }
-      this.changed();
+      if(didChange)this.changed();
     }));
   }
   onunload(){
     this.disposed=true;this.refScan++;
     if(this.frame!==undefined)window.cancelAnimationFrame(this.frame);
     if(this.timer!==undefined)cancelTimeout(this.timer);
+    if(this.recentTimer!==undefined)this.flushLocalRecent();
     this.listeners.clear();
     if(stores.get(this.app)===this)stores.delete(this.app);
     void this.flush().catch(error=>this.report(error));
@@ -281,12 +320,58 @@ export class WorkspaceStore extends Component {
       }
       this.lastWrittenIndex=raw;
       committed=true;
-      // Clear data derived from the old metadata before indexing again.
-      this.refScan++;this.refReady=false;this.records.clear();this.collections.clear();this.scopes.clear();
-      this.resources.clear();this.paths.clear();this.hashes.clear();this.derivedChildren.clear();this.refs.clear();this.parents.clear();
-      this.summaries.clear();this.shortcutReferenceReads.clear();this.recentIds=[];
-      this.applyIndex(restored);this.reindex();this.indexReady=true;
-      this.blocked=false;this.changed();void this.scanReferences();return true;
+      const oldRecords=new Map(this.records),oldPaths=new Map(this.paths);
+      const nextLivePaths=new Map<string,string>();
+      for(const r of restored.resources)if(!r.deleted)nextLivePaths.set(r.path,r.id);
+      let identitiesChanged=!this.refReady;
+      if(!identitiesChanged){
+        for(const [path,id] of nextLivePaths)if(oldPaths.get(path)!==id){identitiesChanged=true;break;}
+      }
+      if(!identitiesChanged){
+        for(const [id,rec] of oldRecords)if(!rec.deleted&&!nextLivePaths.has(rec.path)){
+          const f=this.app.vault.getFileByPath(rec.path);
+          if(f){
+            const cache=this.app.metadataCache.getFileCache(f);
+            const declaredId=isManagedNote(f.path)&&typeof cache?.frontmatter?.["compressed-id"]==="string"?cache.frontmatter["compressed-id"]:undefined;
+            if((declaredId||managedId(f.path)||legacyId(f.path))!==id){identitiesChanged=true;break;}
+          }
+        }
+      }
+      this.viewCache.clear();
+      if(identitiesChanged){
+        // Clear data derived from the old metadata before indexing again.
+        this.refScan++;this.refReady=false;this.records.clear();this.collections.clear();this.scopes.clear();
+        this.resources.clear();this.paths.clear();this.hashes.clear();this.derivedChildren.clear();this.refs.clear();this.parents.clear();
+        this.summaries.clear();this.shortcutReferenceReads.clear();
+        this.applyIndex(restored);this.reindex();this.indexReady=true;
+        this.blocked=false;this.changed();void this.scanReferences();return true;
+      }
+      this.records.clear();this.collections.clear();this.scopes.clear();
+      for(const r of restored.resources){this.records.set(r.id,r);this.clock=Math.max(this.clock,r.updated);}
+      for(const c of restored.collections){this.collections.set(c.id,c);this.clock=Math.max(this.clock,c.updated);}
+      for(const s of restored.scopes){this.scopes.set(s.id,s);this.clock=Math.max(this.clock,s.updated);}
+      for(const [id,rec] of this.records){
+        const prevRec=oldRecords.get(id);
+        if(prevRec&&JSON.stringify(prevRec)===JSON.stringify(rec))continue;
+        if(rec.deleted){
+          const f=this.app.vault.getFileByPath(rec.path);
+          if(f)this.indexFile(f);
+          else{
+            const res=this.resources.get(id);
+            if(res)this.setResource({...res,available:false,deleted:true,updated:rec.updated});
+          }
+        }else{
+          const res=this.resources.get(id);
+          if(res)this.setResource({...res,title:rec.title??res.title,names:rec.names,derivedFrom:rec.derivedFrom,hash:rec.hash??res.hash,icon:rec.icon,color:rec.color,backgroundColor:rec.backgroundColor,hidden:rec.hidden,archived:rec.archived,deleted:rec.deleted,updated:rec.updated});
+          else{const f=this.app.vault.getFileByPath(rec.path);if(f)this.indexFile(f);}
+        }
+      }
+      for(const [id,oldRec] of oldRecords)if(!this.records.has(id)){
+        const f=this.app.vault.getFileByPath(oldRec.path);
+        if(f)this.indexFile(f);
+        else{this.resources.delete(id);if(this.paths.get(oldRec.path)===id)this.paths.delete(oldRec.path);}
+      }
+      this.indexReady=true;this.blocked=false;this.markDataChanged();this.changed();return true;
     }finally{
       this.replacingIndex=false;
       if(!committed)this.blocked=previousBlocked;
@@ -310,17 +395,25 @@ export class WorkspaceStore extends Component {
     const r:Resource={...record,id:key,path:file.path,title,updated:record?.updated??0,
       hash:record?.hash||managedAssetHash(file.path),kind:resourceKind(file.extension),extension:file.extension,
       created:file.stat.ctime,modified:file.stat.mtime,size:file.stat.size,tags:cache?collectTags(cache):prior?.tags??[],properties,available:true, tasks:cache?{total:cache.listItems?.filter(x=>x.task!==undefined).length||0,done:cache.listItems?.filter(x=>x.task!==undefined&&x.task!==" ").length||0}:prior?.tasks??{total:0,done:0}};
-    this.paths.set(file.path,key);this.setResource(r);
-    return r;
+    this.paths.set(file.path,key);
+    return this.setResource(r)?r:(this.resources.get(key)??r);
   }
-  private setResource(resource:Resource){
+  private setResource(resource:Resource):boolean{
     const old=this.resources.get(resource.id);
-    if(old?.hash&&old.hash!==resource.hash){const ids=this.hashes.get(old.hash);ids?.delete(old.id);if(!ids?.size)this.hashes.delete(old.hash);}
-    for(const parent of old?.derivedFrom||[]){const children=this.derivedChildren.get(parent);children?.delete(resource.id);if(children&&!children.size)this.derivedChildren.delete(parent);}
-    for(const parent of resource.derivedFrom||[]){let children=this.derivedChildren.get(parent);if(!children)this.derivedChildren.set(parent,children=new Set());children.add(resource.id);}
+    const metaChanged=!old||old.path!==resource.path||old.title!==resource.title||old.available!==resource.available||old.archived!==resource.archived||old.hidden!==resource.hidden||old.kind!==resource.kind||old.extension!==resource.extension||old.hash!==resource.hash||old.icon!==resource.icon||old.color!==resource.color||old.backgroundColor!==resource.backgroundColor||old.updated!==resource.updated||old.tasks?.total!==resource.tasks?.total||old.tasks?.done!==resource.tasks?.done||!sameStringArray(old.tags,resource.tags)||!sameStringArray(old.derivedFrom,resource.derivedFrom)||!sameStringArray(old.names,resource.names)||JSON.stringify(old.properties)!==JSON.stringify(resource.properties);
+    const statChanged=!old||old.modified!==resource.modified||old.size!==resource.size||old.created!==resource.created;
+    if(!metaChanged&&!statChanged)return false;
     this.resources.set(resource.id,resource);
-    if(resource.hash){let ids=this.hashes.get(resource.hash);if(!ids)this.hashes.set(resource.hash,ids=new Set());ids.add(resource.id);}
-    this.markDataChanged();
+    if(metaChanged){
+      if(old?.hash&&old.hash!==resource.hash){const ids=this.hashes.get(old.hash);ids?.delete(old.id);if(!ids?.size)this.hashes.delete(old.hash);}
+      for(const parent of old?.derivedFrom||[]){const children=this.derivedChildren.get(parent);children?.delete(resource.id);if(children&&!children.size)this.derivedChildren.delete(parent);}
+      for(const parent of resource.derivedFrom||[]){let children=this.derivedChildren.get(parent);if(!children)this.derivedChildren.set(parent,children=new Set());children.add(resource.id);}
+      if(resource.hash){let ids=this.hashes.get(resource.hash);if(!ids)this.hashes.set(resource.hash,ids=new Set());ids.add(resource.id);}
+      this.markDataChanged();
+    }else{
+      this.dataVersion++;
+    }
+    return true;
   }
   private async refreshHash(file:TFile,id:string){
     const stamp=file.stat.mtime,bytes=await this.app.vault.readBinary(file),hash=await contentHash(bytes);
@@ -508,12 +601,55 @@ export class WorkspaceStore extends Component {
     if(rid){const r=this.resources.get(rid);if(r?.kind!=="note")throw Error("Homepage must be a note");this.addMembers(id,[rid]);}
     this.updateCollection(id,{home:rid});
   }
-  view(scope:string):ViewConfig{return this.collection(scope)?.view||this.scopes.get(scope)?.view||this.defaultViewConfig;}
+  view(scope:string):ViewConfig{
+    const base=this.collection(scope)?.view||this.scopes.get(scope)?.view||this.defaultViewConfig;
+    const scroll=this.localScroll.has(scope)?this.localScroll.get(scope)!:base.scroll;
+    const selected=this.localSelected.has(scope)?this.localSelected.get(scope):base.selected;
+    const recent=scope===ROOT_SCOPE&&this.recentIds.length?this.recentIds:base.recentIds;
+    const session=this.localSession.get(scope)??base.session;
+    if(scroll===base.scroll&&selected===base.selected&&recent===base.recentIds&&session===base.session)return base;
+    const cached=this.viewCache.get(scope);
+    if(cached&&cached.base===base&&cached.scroll===scroll&&cached.selected===selected&&cached.recent===recent&&cached.session===session)return cached.value;
+    const value:ViewConfig={...base,scroll,selected,recentIds:recent,session};
+    this.viewCache.set(scope,{base,scroll,selected,recent,session,value});
+    return value;
+  }
+  recordOpen(scope:string,id:string){
+    const current=this.view(scope);
+    const nextSession=[id,...current.session.filter(x=>x!==id)].slice(0,40);
+    if(current.selected===id&&sameStringArray(current.session,nextSession))return;
+    this.localSelected.set(scope,id);
+    this.localSession.set(scope,nextSession);
+    this.changed();
+  }
   setView(scope:string,patch:Partial<ViewConfig>){
     this.requireWritable();
+    const base=this.collection(scope)?.view||this.scopes.get(scope)?.view||this.defaultViewConfig;
     const previous=this.view(scope);
-    if(Object.entries(patch).every(([key,value])=>Object.is(previous[key as keyof ViewConfig],value)))return;
-    const view={...previous,...patch};
+    let uiChanged=false;
+    if("scroll" in patch){
+      const nextScroll=patch.scroll??0;
+      if(nextScroll!==previous.scroll)this.localScroll.set(scope,nextScroll);
+    }
+    const entries=Object.entries(patch).filter(([key])=>key!=="scroll"&&key!=="selected");
+    const hasOtherDurable=entries.length>0;
+    if("selected" in patch&&patch.selected!==previous.selected){
+      this.localSelected.set(scope,patch.selected);
+      uiChanged=true;
+    }
+    const durablePatch=Object.fromEntries(hasOtherDurable&&"selected" in patch?[...entries,["selected",patch.selected]]:entries) as Partial<ViewConfig>;
+    const durableChanged=Object.entries(durablePatch).some(([key,value])=>!sameViewField(base[key as keyof ViewConfig],value));
+    if(!durableChanged){
+      if(uiChanged)this.changed();
+      return;
+    }
+    if("recentIds" in durablePatch&&scope===ROOT_SCOPE&&Array.isArray(durablePatch.recentIds)){
+      this.recentIds=durablePatch.recentIds;
+      this.persistLocalRecent();
+    }
+    if("session" in durablePatch)this.localSession.delete(scope);
+    if("selected" in durablePatch)this.localSelected.delete(scope);
+    const view={...base,...durablePatch};
     const c=this.collection(scope);
     if(c){this.updateCollection(c.id,{view});return;}
     const item:ScopeRecord={id:scope,view,updated:this.tick()};
@@ -569,10 +705,10 @@ export class WorkspaceStore extends Component {
   private isUnreferencedAttachment(r:Resource){return r.available&&!r.archived&&r.kind!=="note"&&!this.parents.get(r.id)?.size&&!r.derivedFrom?.length;}
   hasUnreferencedAttachments(){
     if(!this.refReady)return false;
-    if(this.cachedUnref?.v===this.dataVersion)return this.cachedUnref.value;
+    if(this.cachedUnref?.v===this.metaVersion)return this.cachedUnref.value;
     let value=false;
     for(const r of this.resources.values())if(this.isUnreferencedAttachment(r)){value=true;break;}
-    this.cachedUnref={v:this.dataVersion,value};
+    this.cachedUnref={v:this.metaVersion,value};
     return value;
   }
   visibleShortcutIds(){
@@ -638,7 +774,8 @@ export class WorkspaceStore extends Component {
   recentResources():Resource[]{
     // Opening history is already bounded and ordered newest first. Use
     // resource IDs directly rather than scanning and sorting the vault.
-    return this.view(ROOT_SCOPE).recentIds.map(id=>this.resources.get(id)).filter((r):r is Resource=>!!r?.available&&!r.archived);
+    const ids=this.recentIds.length?this.recentIds:this.view(ROOT_SCOPE).recentIds;
+    return ids.map(id=>this.resources.get(id)).filter((r):r is Resource=>!!r?.available&&!r.archived);
   }
   refreshMigratedMetadata(){
     this.reindex();
@@ -652,9 +789,9 @@ export class WorkspaceStore extends Component {
     return count;
   }
   tags():string[]{
-    if(this.cachedTags?.v===this.dataVersion)return this.cachedTags.value;
+    if(this.cachedTags?.v===this.metaVersion)return this.cachedTags.value;
     const value=unique(this.availableResources().active.flatMap(r=>r.tags.flatMap(t=>{const parts=t.split("/");return parts.map((_,i)=>parts.slice(0,i+1).join("/"));}))).sort((a,b)=>a.localeCompare(b));
-    this.cachedTags={v:this.dataVersion,value};
+    this.cachedTags={v:this.metaVersion,value};
     return value;
   }
   propertyValues(key:string):string[]{return unique(this.availableResources().active.flatMap(r=>{const value=r.properties[key];return value===undefined||value===null?[]:(Array.isArray(value)?value:[value]).filter(x=>typeof x==="string"||typeof x==="number"||typeof x==="boolean").map(String);})).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));}
@@ -693,9 +830,9 @@ export class WorkspaceStore extends Component {
     const c=this.collection(scope);if(c)this.addMembers(c.id,[id]);return file;
   }
   propertyKeys():string[]{
-    if(this.cachedPropKeys?.v===this.dataVersion)return this.cachedPropKeys.value;
+    if(this.cachedPropKeys?.v===this.metaVersion)return this.cachedPropKeys.value;
     const value=unique(this.availableResources().active.flatMap(r=>Object.keys(r.properties))).filter(k=>!["compressed-id","title","aliases","tags"].includes(k)).sort();
-    this.cachedPropKeys={v:this.dataVersion,value};
+    this.cachedPropKeys={v:this.metaVersion,value};
     return value;
   }
   physicalFolders():string[]{return this.app.vault.getAllLoadedFiles().filter((f):f is TFolder=>f instanceof TFolder&&!f.isRoot()&&f.path!==WORKSPACE_ROOT&&!f.path.startsWith(WORKSPACE_ROOT+"/")).map(f=>f.path).sort();}

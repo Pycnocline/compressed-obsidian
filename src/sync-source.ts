@@ -42,6 +42,11 @@ export class ObsidianSyncSource implements Source{
     for(const view of views){this.check();await view.save();}
     await this.workspace()?.flush();
   }
+  async flushFile(key:string){
+    const target=this.physical(key),views:MarkdownView[]=[];
+    for(const leaf of this.app.workspace.getLeavesOfType("markdown"))if(leaf.view instanceof MarkdownView&&leaf.view.file?.path===target&&leaf.view.getMode()==="source")views.push(leaf.view);
+    for(const view of views){this.check();await view.save();}
+  }
   async listChanges(scope:Scope,paths:readonly string[]){
     const files=paths.filter(k=>k.startsWith("vault/")).map(k=>this.app.vault.getFileByPath(k.slice(6))).filter((f):f is TFile=>!!f);
     return this.enumerate(scope,files);

@@ -22,6 +22,50 @@ function makeResource(id:string,overrides:Partial<Resource>={}):Resource{
   };
 }
 
+import {mkdtemp,mkdir,stat,readFile,writeFile,readdir,rename,rm,access,unlink} from "node:fs/promises";
+import {join} from "node:path";
+import {tmpdir} from "node:os";
+import {SyncEngine,type Source,type Scope,type Mutation} from "../src/sync-engine.ts";
+import {SnapshotRepository,type LocalStorageAdapter} from "../src/sync-storage.ts";
+import {WebDavRepository,type Transport} from "../src/sync-remote.ts";
+import {decodeText,sha256,textBytes} from "../src/sync-model.ts";
+import {createSyncServer} from "../sync-server/server.mjs";
+
+class CountingFileAdapter implements LocalStorageAdapter{
+  checkpointWrites=0;
+  constructor(private root:string){}
+  private p(path:string){return join(this.root,path);}
+  async exists(p:string){try{await access(this.p(p));return true;}catch{return false;}}
+  async stat(p:string){try{const s=await stat(this.p(p));return {type:s.isDirectory()?"folder" as const:"file" as const,mtime:s.mtimeMs,size:s.size};}catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")return null;throw e;}}
+  async list(p:string){const rows=await readdir(this.p(p),{withFileTypes:true});return {files:rows.filter(x=>x.isFile()).map(x=>p+"/"+x.name),folders:rows.filter(x=>x.isDirectory()).map(x=>p+"/"+x.name)};}
+  async mkdir(p:string){await mkdir(this.p(p));}
+  async read(p:string){return readFile(this.p(p),"utf8");}
+  async readBinary(p:string){return Uint8Array.from(await readFile(this.p(p))).buffer;}
+  async write(p:string,data:string){if(p.includes("checkpoint-"))this.checkpointWrites++;await writeFile(this.p(p),data);}
+  async writeBinary(p:string,data:ArrayBuffer){await writeFile(this.p(p),new Uint8Array(data));}
+  async rename(a:string,b:string){await rename(this.p(a),this.p(b));}
+  async remove(p:string){await unlink(this.p(p));}
+}
+class SimpleSource implements Source{
+  files=new Map<string,{bytes:ArrayBuffer;mtime:number;size:number}>();clock=0;
+  set(path:string,value:string){const bytes=textBytes(value);this.files.set(path,{bytes,mtime:++this.clock,size:bytes.byteLength});}
+  async flush(){}
+  async list(){return [...this.files].map(([path,s])=>({path,mtime:s.mtime,size:s.size}));}
+  async listChanges(_scope:Scope,paths:readonly string[]){return paths.flatMap(path=>{const s=this.files.get(path);return s?[{path,mtime:s.mtime,size:s.size}]:[];});}
+  async read(path:string){const f=this.files.get(path);if(!f)throw Error("missing");return {...f,bytes:f.bytes.slice(0)};}
+  async apply(m:Mutation){
+    const f=this.files.get(m.path),hash=f?await sha256(f.bytes):undefined;
+    if(hash!==m.expected?.hash)return false;
+    if(m.target&&m.data)this.files.set(m.path,{bytes:m.data.slice(0),mtime:++this.clock,size:m.data.byteLength});
+    else this.files.delete(m.path);
+    return true;
+  }
+}
+const httpTransport:Transport=async r=>{
+  const result=await fetch(r.url,{method:r.method,headers:r.headers,body:r.body,redirect:"error"});
+  return {status:result.status,headers:Object.fromEntries(result.headers),arrayBuffer:await result.arrayBuffer()};
+};
+
 describe("client performance optimization invariants",()=>{
   it("preserves noteCountText and visibleCharacterCount parity for mixed CJK/ASCII markdown",()=>{
     const md="# 标题\n\n你好 world **加粗** [[Link|别名]]\n";
@@ -58,5 +102,33 @@ describe("client performance optimization invariants",()=>{
     assert.equal(hasQuery(queryFolder.query),true);
     assert.deepEqual(collectionResources(queryFolder,all).map(r=>r.id),["c"]);
     assert.deepEqual(visibleResources(all,{...defaultView(),sort:"name"},true).map(r=>r.id),["a","b","c"]);
+  });
+
+  it("coalesces incremental sync checkpoint writes to at most one save per single-file push or pull",async t=>{
+    const dir=await mkdtemp(join(tmpdir(),"cw-perf-sync-"));
+    t.after(()=>rm(dir,{recursive:true,force:true}));
+    const server=createSyncServer({root:join(dir,"remote"),username:"sync",password:"test-secret"});
+    await new Promise<void>(r=>server.listen(0,"127.0.0.1",r));
+    t.after(()=>new Promise<void>(r=>server.close(()=>r())));
+    const port=(server.address() as {port:number}).port,url="http://127.0.0.1:"+port+"/vault/demo/";
+    const creds={password:"test-secret",passphrase:"test encryption phrase 12345"};
+    const adapterA=new CountingFileAdapter(dir),adapterB=new CountingFileAdapter(dir);
+    const srcA=new SimpleSource(),srcB=new SimpleSource();
+    const engA=new SyncEngine(srcA,new SnapshotRepository(adapterA,"store-a"));
+    const engB=new SyncEngine(srcB,new SnapshotRepository(adapterB,"store-b"));
+    const repoA=new WebDavRepository(url,true,"sync",creds,httpTransport);
+    const repoB=new WebDavRepository(url,true,"sync",creds,httpTransport);
+    const scope:Scope={config:false,plugins:false};
+    srcA.set("vault/note.md","v1");
+    assert.equal((await engA.sync(repoA,scope)).pushed,1);
+    assert.equal((await engB.sync(repoB,scope)).pulled,1);
+    adapterA.checkpointWrites=0;
+    adapterB.checkpointWrites=0;
+    srcA.set("vault/note.md","v2");engA.mark("vault/note.md");
+    assert.equal((await engA.sync(repoA,scope,undefined,false,true)).pushed,1);
+    assert.ok(adapterA.checkpointWrites<=1,`expected <=1 checkpoint write on single-file push, got ${adapterA.checkpointWrites}`);
+    assert.equal((await engB.sync(repoB,scope,undefined,false,true)).pulled,1);
+    assert.ok(adapterB.checkpointWrites<=1,`expected <=1 checkpoint write on single-file pull, got ${adapterB.checkpointWrites}`);
+    assert.equal(decodeText(srcB.files.get("vault/note.md")!.bytes),"v2");
   });
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
-import {mkdtemp,mkdir,writeFile,copyFile,readFile,rm} from "node:fs/promises";
+import {mkdtemp,mkdir,writeFile,copyFile,readFile,rm,stat} from "node:fs/promises";
 import {createServer} from "node:net";
 import {createServer as createHttpServer} from "node:http";
 import {WebSocketServer,WebSocket as RelaySocket} from "ws";
@@ -547,6 +547,52 @@ try{
         await close(host,file);
         await wait(()=>host.ev("!"+controller+".isCollaborating("+name+")"),"closed list room");
         await settings(host,{collaborationMode:"off"});
+      }
+    }
+  });
+  await step("Rich-text collaboration joins promptly and stays responsive while near-real-time liveSync is enabled",async()=>{
+    const file="Live collab fixture.md",passive="Passive nav fixture.md",base="Live sync collaboration body.\n";
+    const name=JSON.stringify(file),passiveName=JSON.stringify(passive);
+    const rich='document.querySelector(".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content")';
+    const session=controller+".collaborationFor("+name+")";
+    const headEtag=async()=>{
+      const res=await fetch(url+"head.json",{method:"HEAD",headers:{Authorization:"Basic "+Buffer.from("desktop:desktop-fixture").toString("base64")}});
+      return res.status===200?res.headers.get("etag"):String(res.status);
+    };
+    const indexStamp=async host=>{
+      const full=join(host.vault,"Compressed Workspace/index.json");
+      try{const s=await stat(full);return s.mtimeMs+":"+s.size;}catch{return "missing";}
+    };
+    try{
+      await settings(a,{collaborationMode:"off",autoSync:false,liveSync:false});
+      await settings(b,{collaborationMode:"off",autoSync:false,liveSync:false});
+      await a.ev(expression("for(const [p,t] of [["+name+","+JSON.stringify(base)+"],["+passiveName+",'Passive note.\\n']]){if(!app.vault.getFileByPath(p))await app.vault.create(p,t);}"));
+      assertClean(await sync(a));assertClean(await sync(b));
+      for(const [host,display] of [[a,"Live Desktop"],[b,"Live Phone"]]){
+        await settings(host,{syncBackend:"selfhost",autoSync:true,liveSync:true,pollSeconds:2,syncMinutes:60,collaborationMode:"sync",collaborationName:display});
+      }
+      // Also trigger active sync ticks concurrently while opening the collaborative note.
+      await Promise.all([a,b].map(host=>host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+name+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});"))));
+      await Promise.all([a,b].map(host=>wait(()=>host.ev(session+"?.adopted&&"+session+"?.status==='online'&&"+session+"?.members?.length===2"),"liveSync collaboration online with 2 peers",15000)));
+      const beforeEtag=await headEtag(),beforeA=await indexStamp(a),beforeB=await indexStamp(b);
+      // Passive navigation and workspace scrolling must not rewrite index.json or ping-pong head.json.
+      await a.ev(expression("const tab=app.workspace.getLeaf('tab');await tab.openFile(app.vault.getFileByPath("+passiveName+"),{state:{mode:'source',source:false}});const s="+store+";s.setView('all',{scroll:240});s.setView('all',{scroll:480});s.recordOpen('all',s.resourceFor(app.vault.getFileByPath("+passiveName+")).id);"));
+      await sleep(2500);
+      assert.equal(await indexStamp(a),beforeA,"desktop index.json must stay untouched after passive navigation and scroll");
+      assert.equal(await indexStamp(b),beforeB,"phone index.json must stay untouched after desktop passive navigation and scroll");
+      assert.equal(await headEtag(),beforeEtag,"server head.json ETag must stay unchanged after passive navigation and scroll");
+      // Return to the collaborative note and verify concurrent edits converge while liveSync remains enabled.
+      await a.ev(expression("const leaf=app.workspace.getLeavesOfType('markdown').find(l=>l.view?.file?.path==="+name+");if(leaf)app.workspace.setActiveLeaf(leaf,{focus:true});"));
+      await wait(()=>a.ev("!!("+rich+")?.__lexicalEditor"),"desktop live rich editor active");
+      await a.ev(expression("const editor=("+rich+").__lexicalEditor;editor.update(()=>{const n=editor.getEditorState()._nodeMap.get('root').getFirstChild().getFirstChild();n.spliceText(n.getTextContentSize(),0,' LIVE-A',true);},{discrete:true})"));
+      await b.ev(expression("const leaf=app.workspace.getLeavesOfType('markdown').find(l=>l.view?.file?.path==="+name+");if(leaf)app.workspace.setActiveLeaf(leaf,{focus:true});"));
+      await wait(()=>b.ev("!!("+rich+")?.__lexicalEditor"),"phone live rich editor active");
+      await b.ev(expression("const editor=("+rich+").__lexicalEditor;editor.update(()=>{const n=editor.getEditorState()._nodeMap.get('root').getFirstChild().getFirstChild();n.spliceText(n.getTextContentSize(),0,' LIVE-B',true);},{discrete:true})"));
+      await wait(async()=>{const x=await disk(a,file),y=await disk(b,file);return x===y&&x.includes("LIVE-A")&&x.includes("LIVE-B");},"liveSync collaboration edits converge",20000);
+    }finally{
+      for(const host of [a,b]){
+        await close(host,file);await close(host,passive);
+        await settings(host,{collaborationMode:"off",autoSync:false,liveSync:false});
       }
     }
   });

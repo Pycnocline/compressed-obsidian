@@ -73,8 +73,8 @@ export class SnapshotRepository {
     // the last good checkpoint. Verify the new slot before accepting it.
     const path=this.root+"/checkpoint-"+(next.generation%2?"a":"b")+".json";
     await this.adapter.write(path,raw);
-    const verified=parseCheckpoint(await this.adapter.read(path));
-    if(verified.generation!==next.generation)throw Error("Checkpoint write verification failed");
+    const readBack=await this.adapter.read(path);
+    if(readBack!==raw)throw Error("Checkpoint write verification failed");
     return next;
   }
   private blobPath(hash:string){if(!isHash(hash))throw Error("Invalid blob ID");return this.objects+"/"+hash.slice(0,2)+"/"+hash;}
@@ -87,7 +87,12 @@ export class SnapshotRepository {
       if(!repair||stat.type!=="file")throw Error("Damaged local backup object: "+hash);
       await this.adapter.remove(path);
     }
-    await this.writeNew(path,data);
+    try{await this.writeNew(path,data);}
+    catch(error){
+      const existing=await this.adapter.stat(path).catch(()=>null);
+      if(existing?.type==="file"&&existing.size===data.byteLength&&await sha256(await this.adapter.readBinary(path))===hash)return;
+      throw error;
+    }
   }
   async get(entry:Pick<Entry,"hash"|"size">){
     const path=this.blobPath(entry.hash),s=await this.adapter.stat(path);

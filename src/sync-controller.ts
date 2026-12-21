@@ -40,6 +40,7 @@ export class SyncController extends Component{
   readonly source:ObsidianSyncSource;
   private disposed=false;
   private jobRunning=false;
+  private storageExclusiveRunning=false;
   private fileSyncRunning=false;
   private fileSyncError="";
   private scheduling=false;
@@ -75,6 +76,7 @@ export class SyncController extends Component{
   private joining=new Set<string>();
   private suspended=new Set<string>();
   private autoJoinTimer?:ReturnType<typeof scheduleTimeout>;
+  private autoJoinAt=Infinity;
   private autoJoinFailures=new Map<string,{until:number;attempt:number;reason?:string}>();
   private collaborationGeneration=0;
   private get collaborationDir(){return this.app.vault.configDir+"/plugins/compressed-obsidian/collaboration";}
@@ -111,7 +113,7 @@ export class SyncController extends Component{
     super();this.config=readSyncConfig(initial);
     const check=()=>{if(this.disposed||this.cancelled)throw Error("Job cancelled");};
     this.source=new ObsidianSyncSource(app,this.workspaceStore,check,()=>({ids:this.config.profilePlugins,data:this.config.profileData}),
-      (view,previous,next)=>!this.isCollaborating(view.file?.path??"")&&!!this.editor(view)?.applySyncedEdit(previous,next),()=>limitBytes(this.config.maxFileMiB));
+      (view,previous,next)=>{const p=view.file?.path??"";return !this.isCollaborating(p)&&!this.joining.has(p)&&!this.paused.has(p)&&!!this.editor(view)?.applySyncedEdit(previous,next);},()=>limitBytes(this.config.maxFileMiB));
     // No file reads, hashing, directory creation, network or checkpoint load
     // in construction or onload. The feature is opt-in and lazy.
     this.engine=new SyncEngine(this.source,new SnapshotRepository(app.vault.adapter,app.vault.configDir+"/plugins/compressed-obsidian/sync-store"),(message,done=0,total=0)=>{this.message=message;this.done=done;this.total=total;this.emit();},check,()=>this.config);
@@ -189,8 +191,14 @@ export class SyncController extends Component{
   /** Join only the visible rich editor. Inactive tabs are not used to open
    * new rooms; an attached room is retained until its editor actually unmounts. */
   scheduleAutoCollaboration(delay=180){
-    if(this.disposed||!this.ready||this.config.collaborationMode==="off"||this.autoJoinTimer!==undefined)return;
-    this.autoJoinTimer=scheduleTimeout(()=>{this.autoJoinTimer=undefined;void this.autoJoinActive();},delay);
+    if(this.disposed||!this.ready||this.config.collaborationMode==="off")return;
+    const target=Date.now()+Math.max(0,delay);
+    if(this.autoJoinTimer!==undefined){
+      if(target>=this.autoJoinAt)return;
+      cancelTimeout(this.autoJoinTimer);
+    }
+    this.autoJoinAt=target;
+    this.autoJoinTimer=scheduleTimeout(()=>{this.autoJoinTimer=undefined;this.autoJoinAt=Infinity;void this.autoJoinActive();},Math.max(0,delay));
   }
   private async autoJoinActive(){
     if(this.disposed||!this.ready||this.config.collaborationMode==="off")return;
@@ -199,8 +207,8 @@ export class SyncController extends Component{
     if(!path||!view||view.getMode()!=="source"||!this.editor(view)?.richActive||this.suspended.has(path)||this.collaboration.has(path)||!this.canCollaborate(path)||this.editingViews(path).length!==1)return;
     const failure=this.autoJoinFailures.get(path);
     if(failure&&Date.now()<failure.until){this.scheduleAutoCollaboration(failure.until-Date.now());return;}
-    if(this.busy||this.scheduling){this.scheduleAutoCollaboration(2000);return;}
-    try{const joined=await this.joinCollaboration(path,true);if(!joined)this.scheduleAutoCollaboration(500);}
+    if(this.storageExclusiveRunning){this.scheduleAutoCollaboration(300);return;}
+    try{const joined=await this.joinCollaboration(path,true);if(!joined)this.scheduleAutoCollaboration(300);}
     catch(error){
       if(this.disposed||!this.canCollaborate(path))return;
       const attempt=(failure?.attempt??0)+1,delay=Math.min(60000,2000*2**Math.min(5,attempt-1));
@@ -243,7 +251,8 @@ export class SyncController extends Component{
       const document=this.paused.get(path)||path;
       const valid=()=>!this.disposed&&generation===this.collaborationGeneration&&this.editingViews(path).length===1&&this.editingViews(path)[0]===view&&!!this.editor(view)?.richActive&&(!automatic||this.app.workspace.getActiveViewOfType(MarkdownView)===view);
       if(!valid())return false;
-      await this.job(tr("Protecting note before collaboration","加入协作前创建保护快照"),()=>this.engine.protectNote("vault/"+path));
+      if(this.storageExclusiveRunning){if(automatic)return false;throw Error(tr("A job is already running.","已有任务正在运行。"));}
+      await this.engine.protectNote("vault/"+path);
       if(!valid())return false;
       const hadProtection=this.paused.has(path);
       this.paused.set(path,document);await this.persistPaused();
@@ -373,7 +382,7 @@ export class SyncController extends Component{
     });
     this.app.workspace.onLayoutReady(()=>{if(this.disposed)return;this.ready=true;this.graceUntil=Date.now()+STARTUP_GRACE;this.reschedule(true);void this.startPeerHosts();this.scheduleAutoCollaboration();});
   }
-  onunload(){this.disposed=true;this.closeVersionWatch();this.cancelled=true;cancelTimeout(this.autoJoinTimer);this.collaborationGeneration++;if(this.timer!==undefined)cancelTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();clearRoomCryptoCache();}
+  onunload(){this.disposed=true;this.closeVersionWatch();this.cancelled=true;cancelTimeout(this.autoJoinTimer);this.autoJoinAt=Infinity;this.collaborationGeneration++;if(this.timer!==undefined)cancelTimeout(this.timer);for(const session of this.collaboration.values())session.dispose();this.collaboration.clear();this.listeners.clear();this.remotes.clear();for(const p of this.peers.values())p.link.close();this.peers.clear();this.peerStarts.clear();this.session.clear();clearRoomCryptoCache();}
   configure(config:SyncConfig){
     config=readSyncConfig(config);
     const changed=JSON.stringify(config)!==JSON.stringify(this.config);
@@ -421,8 +430,8 @@ export class SyncController extends Component{
   }
   private collaborationOwnsPublishedFile(path:string){
     if(!this.paused.has(path)||!this.config.url)return false;
-    const url=this.remotes.get("sync")?.repo.url;
-    if(!url)return false;
+    let url=this.remotes.get("sync")?.repo.url;
+    if(!url){try{url=this.syncBaselineUrl();}catch{return false;}}
     return this.engine.hasPublishedPath(url,"vault/"+path);
   }
   private queueChange(){
@@ -532,7 +541,7 @@ export class SyncController extends Component{
           const backup=await this.engine.inspect(),url=archiveUrl(this.config),keep=this.config.backupKeep;
           const archived=backup.archive;
           if(backup.scheduledId&&(!archived||archived.url!==url||archived.snapshot!==backup.scheduledId||archived.keep!==keep))
-            await this.job(tr("Archiving scheduled backups","上传定时备份"),async()=>this.engine.archiveScheduled(await this.remote("backup"),keep));
+            await this.job(tr("Archiving scheduled backups","上传定时备份"),async()=>this.engine.archiveScheduled(await this.remote("backup"),keep),false,true);
         }catch(error){this.nextArchive=Math.max(Date.now()+60000,error instanceof RemoteThrottle?error.retryAt:0);console.warn("Compressed encrypted backup:",String(error));}
       }
     }catch(e){
@@ -544,7 +553,7 @@ export class SyncController extends Component{
       if(this.config.autoSync)this.nextSync=Math.max(now+this.config.syncMinutes*60000,e instanceof RemoteThrottle?e.retryAt:0);
       this.nextChange=Infinity;this.traffic.consumeChange();this.nextPoll=Infinity;
       if(this.liveSync){this.nextRetry=Math.max(now+this.retryDelay,e instanceof RemoteThrottle?e.retryAt:0);this.retryDelay=Math.min(this.retryDelay*2,120000);}
-    }finally{this.scheduling=false;this.reschedule();this.scheduleAutoCollaboration();}
+    }finally{this.scheduling=false;this.reschedule();this.scheduleAutoCollaboration(50);}
   }
   private endpoint(config:SyncConfig,purpose:"sync"|"backup"|"collaboration"){
     if(purpose==="collaboration")return {url:normalizeRemoteUrl(config.collaborationUrl,config.allowHttp),username:config.collaborationUsername,backend:"selfhost" as const,region:""};
@@ -804,21 +813,21 @@ export class SyncController extends Component{
   }
   private checkCancelled(){if(this.disposed||this.cancelled)throw Error("Job cancelled");}
   cancel(){if(!this.busy)return;this.cancelled=true;this.message=tr("Stopping after the current operation","当前操作结束后停止");this.emit();}
-  private async job<T>(message:string,run:()=>Promise<T>,fileSync=false){
+  private async job<T>(message:string,run:()=>Promise<T>,fileSync=false,exclusiveStorage=false){
     if(this.busy)throw Error(tr("A job is already running.","已有任务正在运行。"));
-    this.jobRunning=true;this.fileSyncRunning=fileSync;if(fileSync)this.fileSyncError="";this.cancelled=false;this.error="";this.message=message;this.done=0;this.total=0;this.emit();
+    this.jobRunning=true;this.storageExclusiveRunning=exclusiveStorage;this.fileSyncRunning=fileSync;if(fileSync)this.fileSyncError="";this.cancelled=false;this.error="";this.message=message;this.done=0;this.total=0;this.emit();
     try{const result=await run();this.message=tr("Finished","完成");return result;}
     catch(e){this.error=e instanceof Error?e.message:String(e);if(fileSync)this.fileSyncError=this.error;this.message=tr("Stopped","已停止");throw e;}
-    finally{this.jobRunning=false;this.fileSyncRunning=false;this.emit();this.scheduleAutoCollaboration();}
+    finally{this.jobRunning=false;this.storageExclusiveRunning=false;this.fileSyncRunning=false;this.emit();this.scheduleAutoCollaboration(50);}
   }
-  async backup(reason="manual",force=false){const c=this.settings;return this.job(tr("Creating backup","创建备份"),()=>this.engine.backup({config:c.backupConfig||c.backupPlugins,plugins:c.backupPlugins},reason,force,this.archiveAutomatically?0:c.backupKeep));}
+  async backup(reason="manual",force=false){const c=this.settings;return this.job(tr("Creating backup","创建备份"),()=>this.engine.backup({config:c.backupConfig||c.backupPlugins,plugins:c.backupPlugins},reason,force,this.archiveAutomatically?0:c.backupKeep),false,true);}
   async list(){return this.job(tr("Reading backup history","读取备份历史"),()=>this.engine.list());}
   async snapshotInfo(id:string){return this.job(tr("Reading backup","读取备份"),()=>this.engine.snapshotInfo(id));}
   async verify(id:string){return this.job(tr("Verifying backup","验证备份"),()=>this.engine.verify(id));}
-  async restore(id:string,path?:string){return this.job(tr("Restoring backup","恢复备份"),()=>this.engine.restore(id,path));}
-  async importData(data:ArrayBuffer){return this.job(tr("Importing backup","导入备份"),()=>this.engine.importData(data));}
+  async restore(id:string,path?:string){return this.job(tr("Restoring backup","恢复备份"),()=>this.engine.restore(id,path),false,true);}
+  async importData(data:ArrayBuffer){return this.job(tr("Importing backup","导入备份"),()=>this.engine.importData(data),false,true);}
   async exportData(id:string){return this.job(tr("Preparing backup ZIP","准备备份 ZIP"),()=>this.engine.exportData(id));}
-  async prune(keep:number){return this.job(tr("Pruning old backups","清理旧备份"),()=>this.engine.prune(keep));}
+  async prune(keep:number){return this.job(tr("Pruning old backups","清理旧备份"),()=>this.engine.prune(keep),false,true);}
   async test(purpose:"sync"|"backup"="sync"){return this.job(tr("Testing connection","测试连接"),async()=>{const remote=await this.remote(purpose);await remote.check();await remote.head();});}
   async sync(resolution?:Resolution,force=false,incremental=false){
     const config=this.settings;
@@ -830,7 +839,7 @@ export class SyncController extends Component{
       const scope={config:config.syncConfig,plugins:false,profiles:config.profilePlugins,profileData:config.profileData};
       const run=async(selected?:Resolution,full=false,delta=false)=>{
         for(let retry=0;;retry++){
-          try{return await this.engine.sync(remote,scope,selected,full,delta,config.mergeNotes,()=>false,key=>key.startsWith("vault/")&&this.paused.has(key.slice(6)),config.initialSyncMode);}
+          try{return await this.engine.sync(remote,scope,selected,full,delta,config.mergeNotes,()=>false,key=>key.startsWith("vault/")&&(this.paused.has(key.slice(6))||this.joining.has(key.slice(6))),config.initialSyncMode);}
           catch(error){if(selected||!(error instanceof RemoteChanged)||retry>=2)throw error;this.checkCancelled();delta=true;full=false;}
         }
       };

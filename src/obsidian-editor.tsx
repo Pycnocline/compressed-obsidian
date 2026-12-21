@@ -49,6 +49,10 @@ interface RenderSurface {
   bridge?:DraftBridge;
   draftBase?:string;
   mirrorTimer?:ReturnType<typeof scheduleTimeout>;
+  reconcileTimer?:ReturnType<typeof scheduleTimeout>;
+  reconcileSince?:number;
+  lastLocalMarkdown?:string;
+  lastRoomMarkdown?:string;
   observer?: MutationObserver;
 }
 let labelCount = 0;
@@ -92,6 +96,7 @@ export class NoteEditor {
   private revision = 0;
   private dirtyPath: string | undefined;
   private formattingDoc: Text | undefined;
+  private reconcilingStage = false;
 
   constructor(
     private readonly cm: EditorView,
@@ -482,14 +487,14 @@ export class NoteEditor {
           const staged=this.stagedSurface=this.createSurface(snapshot,true);
           staged.draftBase=canonicalDraft(active.baseline??active.snapshot.original);
           staged.observer=new MutationObserver(()=>{
-            if(staged.snapshot.collaboration?.editable)this.schedule();
+            if(!this.reconcilingStage&&staged.snapshot.collaboration?.editable&&!staged.snapshot.collaboration.draftConnected)this.schedule();
           });
           staged.observer.observe(staged.element,{childList:true,subtree:true,attributes:true,attributeFilter:["contenteditable"]});
         }
         const staged=this.stagedSurface;
         this.renderSurface(staged,view,settings);
         if(staged.ready&&staged.projection!==undefined&&collaboration.editable&&staged.element.querySelector(".compressed-note-content[contenteditable=true]")){
-          this.reconcileStage(active,staged,view,settings);
+          this.scheduleStageReconcile(active,staged,view,settings);
         }
       }
     }
@@ -616,7 +621,7 @@ export class NoteEditor {
     if(becameRich)this.richReady();
   }
   private destroySurface(surface:RenderSurface){
-    surface.observer?.disconnect();cancelTimeout(surface.mirrorTimer);
+    surface.observer?.disconnect();cancelTimeout(surface.mirrorTimer);cancelTimeout(surface.reconcileTimer);surface.reconcileTimer=undefined;surface.reconcileSince=undefined;
     surface.element.remove();surface.toolbar.remove();
     // Each React root owns a distinct container and portal. Delayed cleanup
     // of a previous mode/file can never clear the next editor's DOM.
@@ -636,9 +641,34 @@ export class NoteEditor {
     const session=staged.snapshot.collaboration;
     if(session&&!session.closing){if(session.initialized||session.hasMergedDraft)session.detach();else session.dispose();}
   }
-  private reconcileStage(active:RenderSurface,staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
+  private scheduleStageReconcile(active:RenderSurface,staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
     const session=staged.snapshot.collaboration,local=active.bridge,room=staged.bridge;
     if(!session?.editable||!local||!room||staged.draftBase===undefined)return;
+    if(!session.draftConnected||!this.inputEngaged){
+      cancelTimeout(staged.reconcileTimer);staged.reconcileTimer=undefined;staged.reconcileSince=undefined;
+      this.reconcileStage(active,staged,view,settings);
+      return;
+    }
+    const localMd=local.markdown(),roomMd=room.markdown();
+    if(localMd===staged.lastLocalMarkdown&&roomMd===staged.lastRoomMarkdown)return;
+    const remoteChanged=roomMd!==staged.lastRoomMarkdown;
+    const now=Date.now();
+    staged.reconcileSince??=now;
+    const delay=remoteChanged?40:Math.max(0,Math.min(120,350-(now-staged.reconcileSince)));
+    cancelTimeout(staged.reconcileTimer);
+    staged.reconcileTimer=scheduleTimeout(()=>{
+      staged.reconcileTimer=undefined;staged.reconcileSince=undefined;
+      if(!this.destroyed&&this.activeSurface===active&&this.stagedSurface===staged&&this.owner===view&&view.file?.path===staged.snapshot.path){
+        this.reconcileStage(active,staged,view,settings);
+      }
+    },delay);
+  }
+  private reconcileStage(active:RenderSurface,staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
+    if(this.reconcilingStage)return;
+    const session=staged.snapshot.collaboration,local=active.bridge,room=staged.bridge;
+    if(!session?.editable||!local||!room||staged.draftBase===undefined)return;
+    this.reconcilingStage=true;
+    try{
     const retry=()=>{
       if(staged.mirrorTimer===undefined)staged.mirrorTimer=scheduleTimeout(()=>{staged.mirrorTimer=undefined;if(this.stagedSurface===staged)this.schedule();},200);
     };
@@ -676,17 +706,20 @@ export class NoteEditor {
       this.accept(active.snapshot,projection,false);
       session.recordDraftProjection(this.cm.state.doc.toString());
       session.recordProjection(projection);
+      staged.lastLocalMarkdown=local.markdown();
+      staged.lastRoomMarkdown=room.markdown();
       if(!this.inputEngaged&&this.syncedDoc===this.cm.state.doc){
         this.adoptStage(staged,view,settings);
       }
     }catch(error){
       session.abort(tr("Could not safely merge the local draft: ","无法安全合并本地修改：")+String(error),true);
     }
+    }finally{this.reconcilingStage=false;}
   }
   private adoptStage(staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
     const previous=this.activeSurface;
     const savedTop=this.scroller.scrollTop;
-    this.stagedSurface=undefined;staged.observer?.disconnect();cancelTimeout(staged.mirrorTimer);
+    this.stagedSurface=undefined;staged.observer?.disconnect();cancelTimeout(staged.mirrorTimer);cancelTimeout(staged.reconcileTimer);staged.reconcileTimer=undefined;staged.reconcileSince=undefined;
     staged.observer=new MutationObserver(()=>{if(this.activeSurface===staged&&!this.surfaceContent(staged))this.schedule();});
     staged.observer.observe(staged.element,{childList:true,subtree:true});
     // Reveal the staged surface BEFORE removing the previous one so the

@@ -4,7 +4,12 @@ import type {SyncReport} from "./sync-engine.ts";
  * synchronization while the room owns the note. Room exit schedules a sync. */
 export function hasRetryableDeferred(report:SyncReport|undefined):boolean{
   if(!report)return false;
-  return report.deferred.some(path=>!report.deferredDetails?.some(d=>d.path===path&&(d.reason==="collaboration"||d.reason==="related-collaboration")));
+  const collabPaths=new Set((report.deferredDetails??[]).filter(d=>d.reason==="collaboration"||d.reason==="related-collaboration").map(d=>d.path));
+  return report.deferred.some(path=>{
+    const d=report.deferredDetails?.find(item=>item.path===path);
+    if(!d)return true;
+    return !(d.reason==="collaboration"||d.reason==="related-collaboration"||((d.reason==="index"||d.reason==="rename")&&!!d.related&&collabPaths.has(d.related)));
+  });
 }
 export class TrafficSchedule{
   private idle=0;
