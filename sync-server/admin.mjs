@@ -41,6 +41,13 @@ function validate(data,staticUsers){
     if(!validUser(u.username)||users.has(u.username)||!validHash(u.salt)||!validHash(u.hash)||typeof u.enabled!=="boolean"||typeof u.gc!=="boolean"||!Array.isArray(u.vaults)||u.vaults.length>256||u.vaults.some(v=>!validVault(v))||new Set(u.vaults).size!==u.vaults.length)throw Error("Invalid managed account");
     users.add(u.username);
   }
+  const tokens=data.mcpTokens??[];
+  if(!Array.isArray(tokens)||tokens.length>256)throw Error("Invalid MCP token registry");
+  const tokenIds=new Set();
+  for(const t of tokens){
+    if(!t||typeof t.id!=="string"||!/^[a-f0-9-]{36}$/.test(t.id)||tokenIds.has(t.id)||!validLabel(t.name)||!validHash(t.hash)||typeof t.readOnly!=="boolean"||typeof t.enabled!=="boolean"||!Array.isArray(t.vaults)||t.vaults.length>256||t.vaults.some(v=>!(v==="*"||validVault(v)))||new Set(t.vaults).size!==t.vaults.length)throw Error("Invalid MCP token record");
+    tokenIds.add(t.id);
+  }
   return data;
 }
 async function readBody(req){
@@ -77,7 +84,7 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
   if(enabled&&!setupMode&&(!validUser(admin.username)||!validPassword(admin.password)))throw Error("Admin username and non-empty password required");
   if(enabled&&!setupMode&&staticUsers.some(u=>u.username===admin.username))throw Error("Use a separate administration account");
   const file=join(root,".admin-registry.json");
-  let data=empty(),generation=0,queue=Promise.resolve(),revoke=()=>{},verifying=0;
+  let data=empty(),generation=0,queue=Promise.resolve(),revoke=()=>{},revokeMcp=async()=>{},mcpStatus=()=>({enabled:false,oauthGrants:[],activeRooms:0}),verifying=0;
   const cache=new Map();
   const ready=(async()=>{
     // Load managed credentials even if the web administration endpoint was
@@ -115,6 +122,25 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
     if(!await verifyHash("sync",auth,password,user)||namespace&&!active(namespace))return null;
     return {username:user.username,vaults:new Set(user.vaults),gc:enableGc&&user.gc};
   }
+  async function userSnapshot(username){
+    await ready;
+    const legacy=staticUsers.find(u=>u.username===username);
+    if(legacy)return {username:legacy.username,vaults:new Set([...legacy.vaults].filter(v=>v==="*"||active(v))),gc:legacy.gc};
+    const user=data.users.find(u=>u.username===username&&u.enabled);
+    if(!user)return null;
+    return {username:user.username,vaults:new Set(user.vaults.filter(active)),gc:enableGc&&user.gc};
+  }
+  async function authenticateMcpToken(rawToken){
+    await ready;
+    if(typeof rawToken!=="string"||!rawToken.startsWith("cwmcp_pat_"))return null;
+    const hash=digest(rawToken).toString("hex");
+    const record=(data.mcpTokens??[]).find(t=>t.enabled&&same(t.hash,hash));
+    if(!record)return null;
+    const allowed=record.vaults.filter(v=>v==="*"||active(v));
+    if(!allowed.length)return null;
+    record.lastUsedAt=Date.now();
+    return {kind:"token",tokenId:record.id,username:"mcp:"+record.name,agentName:record.name,vaults:new Set(allowed),readOnly:record.readOnly};
+  }
   async function verifyHash(domain,auth,password,record){
     const key=domain+":"+digest(auth).toString("hex"),hit=cache.get(key),rev=generation;
     if(hit&&hit>=Date.now())return true;
@@ -135,6 +161,10 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
     const ids=new Set([...data.vaults.map(v=>v.id),...entries.filter(e=>e.isDirectory()&&validVault(e.name)).map(e=>e.name),...staticUsers.flatMap(u=>[...u.vaults].filter(validVault)),...data.users.flatMap(u=>u.vaults)]);
     return [...ids].filter(id=>!deleted(id)).sort().map(id=>data.vaults.find(v=>v.id===id)||{id,name:id,enabled:true});
   }
+  async function listActiveVaults(account){
+    const all=await repositories();
+    return all.filter(v=>v.enabled&&(account.vaults.has("*")||account.vaults.has(v.id))).map(({id,name})=>({id,name,path:"/vault/"+id+"/"}));
+  }
   async function pendingDeletions(){
     const entries=await readdir(root,{withFileTypes:true}).catch(e=>{if(e.code==="ENOENT")return [];throw e;});
     return entries.filter(e=>deleted(e.name)).map(e=>({id:e.name,name:e.name,enabled:false,deleting:true}));
@@ -151,8 +181,7 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
       if(req.method!=="GET"){json(res,405,{error:"GET required"});return true;}
       const account=await authenticate(req.headers.authorization);
       if(!account){json(res,401,{error:"Authentication required"});return true;}
-      const all=await repositories();
-      json(res,200,{vaults:all.filter(v=>v.enabled&&(account.vaults.has("*")||account.vaults.has(v.id))).map(({id,name})=>({id,name,path:"/vault/"+id+"/"}))});return true;
+      json(res,200,{vaults:await listActiveVaults(account)});return true;
     }
     if(route==="/v1/version"){
       if(req.method!=="GET"){json(res,405,{error:"GET required"});return true;}
@@ -190,7 +219,9 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
     if(req.method==="GET"&&["/admin","/admin/","/admin/app.js","/admin/style.css","/admin/ui.css"].includes(route))return staticPage(res,route.endsWith(".js")?"app.js":route.endsWith(".css")?route.split("/").pop():"index.html");
     if(route==="/admin/api/state"&&req.method==="GET"){
       const vaults=[...await repositories(),...await pendingDeletions()];
-      json(res,200,{vaults,users:[...staticUsers.map(u=>({username:u.username,vaults:[...u.vaults].filter(id=>!deleted(id)),gc:u.gc,enabled:true,managed:false})),...data.users.map(({username,vaults,gc,enabled})=>({username,vaults,gc,enabled,managed:true}))],gcEnabled:enableGc,server:serverInfo()});return true;
+      const mcpInfo=mcpStatus();
+      const tokens=(data.mcpTokens??[]).map(({id,name,vaults:tv,readOnly,enabled:en,createdAt,lastUsedAt})=>({id,name,vaults:tv,readOnly,enabled:en,createdAt,lastUsedAt}));
+      json(res,200,{vaults,users:[...staticUsers.map(u=>({username:u.username,vaults:[...u.vaults].filter(id=>!deleted(id)),gc:u.gc,enabled:true,managed:false})),...data.users.map(({username,vaults,gc,enabled})=>({username,vaults,gc,enabled,managed:true}))],gcEnabled:enableGc,server:serverInfo(),mcp:{enabled:!!mcpInfo.enabled,tokens,oauthGrants:mcpInfo.oauthGrants??[],activeRooms:mcpInfo.activeRooms??0}});return true;
     }
     if(route==="/admin/api/update-check"&&req.method==="GET"){
       const force=new URL(req.url??"/","http://localhost").searchParams.get("force")==="1";
@@ -201,14 +232,51 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
       if(!(await repositories()).some(v=>v.id===metric[1])){json(res,404,{error:"Repository not found"});return true;}
       json(res,200,await stats(root,metric[1]));return true;
     }
-    if(req.method!=="POST"||!["/admin/api/vault","/admin/api/vault-delete","/admin/api/account","/admin/api/account-delete"].includes(route)){json(res,404,{error:"Unknown administration endpoint"});return true;}
+    if(req.method!=="POST"||!["/admin/api/vault","/admin/api/vault-delete","/admin/api/account","/admin/api/account-delete","/admin/api/mcp-token","/admin/api/mcp-token-delete","/admin/api/mcp-oauth-revoke"].includes(route)){json(res,404,{error:"Unknown administration endpoint"});return true;}
     // Basic authentication is automatically sent by browsers. Require a
     // non-simple same-origin JSON request to prevent cross-origin form/CSRF.
     if(!sameOriginWrite(req)){json(res,403,{error:"Same-origin administration request required"});return true;}
     const input=await readBody(req);
     if(!input||typeof input!=="object"||Array.isArray(input))throw fail("Invalid request");
+    let responsePayload={ok:true};
     await serialized(async()=>{
       const next=structuredClone(data);
+      if(route==="/admin/api/mcp-oauth-revoke"){
+        if(typeof input.id!=="string"||!input.id)throw fail("Invalid OAuth grant ID");
+        await revokeMcp("oauth",input.id);
+        return;
+      }
+      if(route==="/admin/api/mcp-token-delete"){
+        if(typeof input.id!=="string"||!/^[a-f0-9-]{36}$/.test(input.id))throw fail("Invalid MCP token ID");
+        const prev=(next.mcpTokens??[]).find(t=>t.id===input.id);
+        if(!prev)throw fail("MCP token not found",404);
+        next.mcpTokens=(next.mcpTokens??[]).filter(t=>t.id!==input.id);
+        await persist(next);
+        await revokeMcp("token",input.id);
+        return;
+      }
+      if(route==="/admin/api/mcp-token"){
+        if(!validLabel(input.name)||!Array.isArray(input.vaults)||!input.vaults.length||input.vaults.length>256||input.vaults.some(v=>!(v==="*"||validVault(v)))||new Set(input.vaults).size!==input.vaults.length||typeof input.readOnly!=="boolean"||typeof input.enabled!=="boolean")throw fail("Invalid MCP token configuration");
+        const available=new Set((await repositories()).map(v=>v.id));
+        if(input.vaults.some(v=>v!=="*"&&!available.has(v)))throw fail("Choose existing repositories");
+        next.mcpTokens=next.mcpTokens??[];
+        if(input.id){
+          const existing=next.mcpTokens.find(t=>t.id===input.id);
+          if(!existing)throw fail("MCP token not found",404);
+          existing.name=input.name.trim();existing.vaults=input.vaults;existing.readOnly=input.readOnly;existing.enabled=input.enabled;
+          await persist(next);
+          if(!existing.enabled)await revokeMcp("token",existing.id);
+          responsePayload={ok:true,id:existing.id};
+        }else{
+          if(next.mcpTokens.length>=256)throw fail("MCP token limit reached");
+          const id=randomUUID();
+          const secret="cwmcp_pat_"+randomBytes(32).toString("hex");
+          next.mcpTokens.push({id,name:input.name.trim(),hash:digest(secret).toString("hex"),vaults:input.vaults,readOnly:input.readOnly,enabled:input.enabled,createdAt:Date.now(),lastUsedAt:0});
+          await persist(next);
+          responsePayload={ok:true,id,token:secret};
+        }
+        return;
+      }
       if(route==="/admin/api/vault-delete"){
         if(!validVault(input.id)||input.confirm!==input.id)throw fail("Confirm the repository ID");
         const id=input.id;
@@ -219,10 +287,12 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
           next.deleted=[...(next.deleted??[]),id];
           next.vaults=next.vaults.filter(v=>v.id!==id);
           for(const user of next.users)user.vaults=user.vaults.filter(v=>v!==id);
+          if(next.mcpTokens)for(const t of next.mcpTokens)t.vaults=t.vaults.filter(v=>v!==id);
           await persist(next);
         }
         try{
           await revoke(undefined,id,true);
+          await revokeMcp("vault",id);
           await drain(id);
           await rm(join(root,id),{recursive:true,force:true});
         }catch{throw fail("Repository deletion incomplete; retry deletion",503);}
@@ -234,7 +304,7 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
         const item={id:input.id,name:input.name.trim(),enabled:input.enabled};
         if(existing)Object.assign(existing,item);else next.vaults.push(item);
         await persist(next);
-        if(!item.enabled)revoke(undefined,item.id);
+        if(!item.enabled){revoke(undefined,item.id);await revokeMcp("vault",item.id);}
       }else{
         if(!validUser(input.username)||staticUsers.some(u=>u.username===input.username)||input.username===(data.admin?.username??admin.username))throw fail("Static or administration accounts are not editable here");
         const previous=next.users.find(u=>u.username===input.username);
@@ -252,9 +322,10 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
           if(previous)Object.assign(previous,item);else next.users.push(item);
         }
         await persist(next);revoke(input.username);
+        if(route.endsWith("-delete")||!input.enabled)await revokeMcp("user",input.username);
       }
     });
-    json(res,200,{ok:true});return true;
+    json(res,200,responsePayload);return true;
   }
-  return {authenticate,handle,active,setRevoker:fn=>{revoke=fn;},ready};
+  return {authenticate,authenticateMcpToken,userSnapshot,listActiveVaults,handle,active,setRevoker:fn=>{revoke=fn;},setMcpHooks:({revoke:r,status:s})=>{if(r)revokeMcp=r;if(s)mcpStatus=s;},ready};
 }

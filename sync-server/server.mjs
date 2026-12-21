@@ -2,6 +2,10 @@ import http from "node:http";
 import {attachRealtime} from "./realtime.mjs";
 import {createAdministration} from "./admin.mjs";
 import {SERVER_VERSION,SERVER_PROTOCOL} from "./version.mjs";
+import {createVaultStore} from "./vault-crypto.mjs";
+import {createCollabBridge} from "./collab-bridge.mjs";
+import {createMcpOAuth} from "./mcp-oauth.mjs";
+import {createMcpHandler} from "./mcp.mjs";
 import {createHash,randomUUID,randomBytes} from "node:crypto";
 import {createReadStream} from "node:fs";
 import {mkdir,open,readFile,readdir,rename,stat,unlink} from "node:fs/promises";
@@ -29,7 +33,7 @@ async function tag(path,name){
 /** Small single-process, self-hosted HTTP/WebDAV-compatible object endpoint.
  * Every namespace/object write is serialized; no directory listings or
  * filesystem access outside the dedicated server storage. Run behind TLS. */
-export function createSyncServer({root,username,password,accounts,maxFileMiB=128,enableGc=false,gcGraceMs=86400000,turn,admin,updateCheck}){
+export function createSyncServer({root,username,password,accounts,maxFileMiB=128,enableGc=false,gcGraceMs=86400000,turn,admin,updateCheck,mcp}){
   if(!Number.isInteger(maxFileMiB)||maxFileMiB<1||maxFileMiB>MAX_LIMIT_MIB)throw Error("Invalid server file limit (1–512 MiB)");
   // Manifest envelopes can exceed a deliberately small file limit.
   const MAX=Math.max(maxFileMiB*1024*1024+28,64*1024*1024);
@@ -50,6 +54,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
     return ()=>{jobs.delete(job);if(!jobs.size)inFlight.delete(id);done();};
   };
   const management=createAdministration({root,staticUsers:credentials,admin,enableGc,startedAt:Date.now(),updateCheck,drain:async id=>{await Promise.all([...inFlight.get(id)??[]]);}});
+  let mcpHandler;
   const serialized=async(key,fn)=>{
     const previous=queues.get(key)??Promise.resolve();
     const task=previous.catch(()=>{}).then(fn);
@@ -63,6 +68,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
       const route=new URL(req.url??"/","http://localhost").pathname;
       if(route==="/"&&admin&&req.method==="GET"){req.resume();end(302,{Location:"/admin/"});return;}
       if(await management.handle(req,res,route))return;
+      if(mcpHandler&&await mcpHandler.handle(req,res,route))return;
       account=await management.authenticate(req.headers.authorization);
     }catch(error){
       if(!res.headersSent){const body=JSON.stringify({error:error.status?String(error.message):"Administration or authentication operation failed"});res.writeHead(error.status||500,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(body);}else res.destroy();
@@ -257,6 +263,16 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
   });
   const realtime=attachRealtime(server,{root,turn,active:management.active,authenticate:async(namespace,username,password)=>!!await management.authenticate("Basic "+Buffer.from(username+":"+password).toString("base64"),namespace)});
   management.setRevoker(realtime.revoke);
+  const mcpEnabled=mcp?.enabled!==false;
+  const vaultStore=createVaultStore({root,serialized,enter,notifyHead:realtime.notifyHead,maxFileBytes:maxFileMiB*1024*1024});
+  const collabBridge=createCollabBridge({realtime,vaultStore});
+  const oauth=createMcpOAuth({root,management,publicUrl:mcp?.publicUrl,trustProxy:mcp?.trustProxy!==false,onRevoke:(kind,id)=>{void mcpHandler?.dropSessions(kind,id);}});
+  mcpHandler=createMcpHandler({enabled:mcpEnabled,management,oauth,vaultStore,collabBridge,realtime});
+  management.setMcpHooks({
+    revoke:(kind,id)=>mcpHandler.revoke(kind,id),
+    status:()=>({enabled:mcpEnabled,oauthGrants:oauth.listGrants(),activeRooms:realtime.listActiveRooms().length}),
+  });
+  server.on("close",()=>mcpHandler.close());
   server.requestTimeout=300000;
   server.headersTimeout=15000;
   return server;
@@ -266,6 +282,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   const accounts=process.env.SYNC_ACCOUNTS_FILE?JSON.parse(await readFile(process.env.SYNC_ACCOUNTS_FILE,"utf8")):undefined;
   const admin=process.env.SYNC_ADMIN_USERNAME||process.env.SYNC_ADMIN_PASSWORD?{username:process.env.SYNC_ADMIN_USERNAME,password:process.env.SYNC_ADMIN_PASSWORD}:process.env.SYNC_ADMIN_SETUP==="1"?{setup:true}:undefined;
   const updateCheck={enabled:process.env.SYNC_UPDATE_CHECK!=="0",repo:process.env.SYNC_UPDATE_REPO||undefined};
-  const server=createSyncServer({admin,updateCheck,root:process.env.SYNC_ROOT,username:process.env.SYNC_USERNAME,password:process.env.SYNC_PASSWORD,accounts,maxFileMiB:Number(process.env.SYNC_MAX_FILE_MIB??128),enableGc:process.env.SYNC_ENABLE_GC==="1",turn:process.env.SYNC_TURN_URLS?{urls:process.env.SYNC_TURN_URLS.split(",").map(x=>x.trim()),secret:process.env.SYNC_TURN_SECRET,ttl:Number(process.env.SYNC_TURN_TTL??86400)}:undefined});
+  const mcp={enabled:process.env.SYNC_MCP_ENABLED!=="0",publicUrl:process.env.SYNC_PUBLIC_URL||undefined,trustProxy:process.env.SYNC_TRUST_PROXY!=="0"};
+  const server=createSyncServer({admin,updateCheck,mcp,root:process.env.SYNC_ROOT,username:process.env.SYNC_USERNAME,password:process.env.SYNC_PASSWORD,accounts,maxFileMiB:Number(process.env.SYNC_MAX_FILE_MIB??128),enableGc:process.env.SYNC_ENABLE_GC==="1",turn:process.env.SYNC_TURN_URLS?{urls:process.env.SYNC_TURN_URLS.split(",").map(x=>x.trim()),secret:process.env.SYNC_TURN_SECRET,ttl:Number(process.env.SYNC_TURN_TTL??86400)}:undefined});
   server.listen(port,host,()=>console.log("Compressed Sync v"+SERVER_VERSION+" listening on "+host+":"+port));
 }

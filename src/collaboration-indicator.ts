@@ -19,6 +19,7 @@ export class CollaborationIndicator {
   private toolbar?:HTMLElement;
   private widthObserver:ResizeObserver;
   private frame?:number;
+  private lastPhoneFitSig="";
   private disposed=false;
   constructor(private app:App,private desktop:HTMLElement,private settings:()=>EditorSettings,private controller:SyncController){
     this.desktop.addClass("compressed-collab-indicator");
@@ -49,8 +50,9 @@ export class CollaborationIndicator {
   /** Header edits are delivered in a microtask, before the next paint. A
    * ResizeObserver/animation frame alone is too late when the editor moves
    * its toolbar into the header or toggles its visibility. */
-  private readonly headerLayoutChanged=()=>{
+  private readonly headerLayoutChanged=(records:MutationRecord[])=>{
     if(this.disposed)return;
+    if(records.length&&records.every(r=>r.target===this.phone||(r.type==="childList"&&[...r.addedNodes,...r.removedNodes].every(n=>n===this.phone))))return;
     this.watchToolbar();
     this.fitPhoneLabel();
     this.schedule();
@@ -75,7 +77,7 @@ export class CollaborationIndicator {
     if(this.session!==session){this.unsubscribe?.();this.session=session;this.unsubscribe=session?.subscribe(this.schedule);}
     const header=view?.containerEl.querySelector<HTMLElement>(":scope > .view-header");
     if(this.header!==header){
-      this.headerObserver.disconnect();this.header?.classList.remove("compressed-collab-header");this.phone.remove();this.header=header??undefined;
+      this.headerObserver.disconnect();this.header?.classList.remove("compressed-collab-header");this.phone.remove();this.header=header??undefined;this.lastPhoneFitSig="";
       if(header)this.headerObserver.observe(header,{childList:true,attributes:true,attributeFilter:["class"]});
       this.watchToolbar();
     }
@@ -83,6 +85,9 @@ export class CollaborationIndicator {
   }
   private fitPhoneLabel(){
     if(this.disposed||this.phone.hidden||!this.phone.isConnected)return;
+    const sig=(this.phoneFull.textContent??"")+":"+this.phone.clientWidth;
+    if(sig===this.lastPhoneFitSig)return;
+    this.lastPhoneFitSig=sig;
     // Measure the real localized text rather than imposing a fixed width or
     // guessing from character count. Keep the whole remaining flex slot.
     this.phone.classList.remove("compressed-collab-short");

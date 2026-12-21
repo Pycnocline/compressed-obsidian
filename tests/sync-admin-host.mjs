@@ -71,8 +71,46 @@ try{
    assert(await ev("getComputedStyle(document.documentElement).getPropertyValue('--c-accent').trim().length>0"),"shared tokens loaded");
    console.log("PASS "+scheme+" theme");
  }
+ await ev("document.getElementById('mcp-tab').click()");
+ await wait(()=>ev("document.getElementById('mcp-endpoint')?.textContent==="+JSON.stringify(origin+"/mcp")),"MCP tab endpoint displayed");
+ for(const width of [360,390,600,900,1280]){
+   await send("Emulation.setDeviceMetricsOverride",{width,height:844,deviceScaleFactor:1,mobile:width<=600});
+   await sleep(150);
+   assert(await ev("document.documentElement.scrollWidth<=innerWidth+1 && document.querySelector('#main').scrollWidth<=document.querySelector('#main').clientWidth+1"),"MCP tab fits "+width);
+   assert.equal(await ev("document.getElementById('new-mcp-token').parentElement.className"),width<=600?"ui-screen__bar":"ui-navbar__actions");
+ }
+ await send("Emulation.setDeviceMetricsOverride",{width:360,height:844,deviceScaleFactor:1,mobile:true});
+ await ev("document.getElementById('mcp-guide-btn').click()");
+ await sleep(500);
+ assert.equal(await ev("document.getElementById('form-title').textContent"),"MCP 接入指南");
+ assert(await ev("(()=>{const r=document.querySelector('dialog').getBoundingClientRect();return r.x>=-1&&r.right<=innerWidth+1&&r.y>=-1&&r.bottom<=innerHeight+1})()"),"MCP guide fits 360");
+ await ev("document.querySelector('#cancel').click()");
+ await sleep(100);
+ await ev("document.getElementById('new-mcp-token').click()");
+ await sleep(500);
+ const patSecret=await (async()=>{
+   await ev("var f=document.querySelectorAll('#fields input');f[0].value='Gemini CLI';f[4].checked=true;document.querySelector('#form [type=submit]').click()");
+   await wait(()=>ev("document.getElementById('form-title').textContent==='MCP 令牌已创建'"),"MCP token secret modal shown");
+   await sleep(500);
+   assert(await ev("document.getElementById('fields').textContent.includes('~/.gemini/settings.json')"),"Gemini CLI snippet shown");
+   assert(await ev("(()=>{const r=document.querySelector('dialog').getBoundingClientRect();return r.x>=-1&&r.right<=innerWidth+1&&r.y>=-1&&r.bottom<=innerHeight+1})()"),"MCP secret dialog fits 360");
+   const text=await ev("document.querySelector('#fields .admin-cmd').textContent");
+   await ev("document.querySelector('#cancel').click()");
+   return text;
+ })();
+ assert.match(patSecret,/^cwmcp_pat_[a-f0-9]{64}$/);
+ const mcpInit=await fetch(origin+"/mcp",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+patSecret},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-11-25",clientInfo:{name:"admin-ui-test"}}})});
+ assert.equal(mcpInit.status,200);
+ const mcpList=await (await fetch(origin+"/mcp",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+patSecret},body:JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/list"})})).json();
+ assert.equal(mcpList.result.tools.length,11);
+ await wait(()=>ev("document.getElementById('mcp-tokens').textContent.includes('Gemini CLI')"),"created token listed");
+ await ev("document.querySelector('#mcp-tokens [aria-label=\"更多操作\"]').click();[...document.querySelectorAll('#fields button')].find(b=>b.textContent==='删除令牌').click();document.getElementById('save').click()");
+ await wait(()=>ev("document.getElementById('mcp-tokens').textContent.includes('暂无 MCP 访问令牌')"),"token deleted through UI");
+ await send("Emulation.setDeviceMetricsOverride",{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+ await ev("document.getElementById('vault-tab').click()");
+ await sleep(150);
  await ev("document.querySelector('#vaults [aria-label=\"更多操作\"]').click();[...document.querySelectorAll('#fields button')].find(b=>b.textContent==='删除仓库').click();const input=document.querySelector('#fields input');input.value='notes';input.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('save').click()");
  await wait(()=>ev("document.getElementById('vaults').textContent.includes('暂无仓库')"),"delete through UI");
  assert.deepEqual((await (await fetch(origin+"/v1/vaults",{headers:{Authorization:"Basic "+Buffer.from("fixture-user:"+secret).toString("base64")}})).json()).vaults,[]);
- console.log("PASS actual Chromium admin UI: create, copy exact URL, permissions, stats, version modal, deletion and 5 viewport sizes");
+ console.log("PASS actual Chromium admin UI: create, copy exact URL, permissions, stats, version modal, MCP tab/token/auth/delete, deletion and 5 viewport sizes");
 }finally{ws?.close();try{process.kill(-child.pid,"SIGTERM")}catch{};server.closeAllConnections();await new Promise(r=>server.close(r));await sleep(400);try{process.kill(-child.pid,"SIGKILL")}catch{};await rm(root,{recursive:true,force:true});}

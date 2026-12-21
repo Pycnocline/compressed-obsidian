@@ -179,6 +179,24 @@ node update.mjs --rollback     # 回滚上一次更新
 
 WebDAV、S3、云盘或多主机 P2P 维护意外中断时，仓库保留维护锁而不是允许客户端绕过锁写入。确认原维护进程已完全停止、其他设备暂停任务后，在远端历史区域使用「恢复中断的清理」。恢复会验证计划和保留对象；缺失对象时拒绝解锁。清理及恢复前建议制作独立备份。
 
+## MCP 协作接入（Gemini / ChatGPT / CLI）
+
+服务端内置 Streamable HTTP MCP 接口（默认开启），直接复用现有的仓库托管密钥与实时多人协作房间（`Yjs` + `Awareness`）：
+
+- **端点**：`https://<domain>/mcp`（多仓库）或 `https://<domain>/vault/<vault-id>/mcp`（单仓库作用域）
+- **实时协作复用**：当 Obsidian 客户正在某篇笔记中开启实时协作时，MCP Agent 的 `read_note` 直接读取未落盘的实时 Yjs 状态，`replace_text` / `append_note` / `update_note` 直接向在线房间发布最小 CRDT 增量并广播 AI 在线状态（如 `Gemini`），避免与人工编辑冲突。无在线成员时原子同步更新休眠房间（含 `compressed-markdown-projections-v1` 校验哈希）与 `head.json`，并推送 `head-changed` 通知。
+- **鉴权方式**：
+  1. **OAuth 2.1 + PKCE S256（推荐用于 Gemini 网页版 Connected Apps / Gemini Enterprise / ChatGPT 自定义 MCP）**：支持 RFC 9728（`/.well-known/oauth-protected-resource`）、RFC 8414（`/.well-known/oauth-authorization-server`）、RFC 7591 动态客户端注册（`/oauth/register`）、CIMD 及 RFC 9207 `iss` 参数。登录授权页直接校验同步账户密码，并支持选择「读写与实时协作」或「仅只读」。
+  2. **Bearer 访问令牌（推荐用于 Gemini CLI / Antigravity / Cursor）**：在管理后台「MCP 协作」标签页创建令牌（`cwmcp_pat_...`），支持按仓库授权、只读限制、一键复制 Gemini CLI 配置和立即吊销。
+  3. **Basic Auth**：直接使用现有同步账户凭据访问。
+- **工具清单**：`list_vaults`、`list_notes`、`search`、`fetch`、`read_note`、`replace_text`、`append_note`、`update_note`、`create_note`、`list_collaborations`、`collaboration_presence`（全部使用扁平化 JSON Schema 兼容 Gemini，并提供 `annotations` 与 `structuredContent` 兼容 ChatGPT；同时支持 `resources/list`、`resources/read` 与 `prompts/*`）。
+- **环境变量**：
+  - `SYNC_MCP_ENABLED=1`：开启或关闭（`0`）MCP 及 OAuth 端点。
+  - `SYNC_PUBLIC_URL`：反向代理部署时的对外 HTTPS 根地址（例如 `https://sync.example.com`），用于 OAuth 2.1 元数据与 `iss`。
+  - `SYNC_TRUST_PROXY=1`：未显式设置 `SYNC_PUBLIC_URL` 时是否读取 `X-Forwarded-Proto` / `X-Forwarded-Host`。
+
+> 注意：MCP 需要读取服务端 `.repository-key` 来加解密仓库与实时协作帧；若某仓库为纯客户端自持口令（无 `.repository-key`），服务端会返回 409 提示而不会破坏数据。
+
 ## 验证与测试
 
 `npm test` 执行加密仓库、云 API 合约、同步冲突、容量限制及垃圾回收测试。 `npm run test:sync-host` 在两个独立 Obsidian 进程（桌面和手机模拟）中执行真实 WebRTC 与富文本 Yjs 协作、同步、备份、设置和布局测试。 `npm run test:host` 执行通用 Obsidian 宿主回归。两组宿主测试需设置 OBSIDIAN_TEST_EXECUTABLE。多主机测试会另外启动独立存储主机和连接设备，验证故障切换、补副本和安全拒绝单副本写入。设置 TURN_TEST_URL、TURN_TEST_SECRET 后运行 PEER_ONLY=1 npm run test:sync-host 可验证真正的 TURN 候选和中继 DataChannel。

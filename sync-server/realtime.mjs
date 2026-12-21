@@ -28,7 +28,12 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
   const issueTurn=turnIssuer(turn);
   const wss=new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false,maxFragments:4096});
   const rooms=new Map(),peers=new Map(),identities=new Map(),watchers=new Map(),largeUpdateClients=new WeakSet();
-  const notifyHead=(namespace,etag)=>{for(const ws of watchers.get(namespace)??[])send(ws,{type:"head-changed",etag});};
+  const headListeners=new Set(),roomListeners=new Set();
+  const notifyHead=(namespace,etag)=>{
+    for(const ws of watchers.get(namespace)??[])send(ws,{type:"head-changed",etag});
+    for(const fn of headListeners){try{fn(namespace,etag);}catch{}}
+  };
+  const notifyRoom=(event)=>{for(const fn of roomListeners){try{fn(event);}catch{}}};
   function queue(room,fn){const p=room.queue.catch(()=>{}).then(fn);room.queue=p;return p;}
   function roomFor(namespace,id){
     const key=namespace+"/"+id;
@@ -36,11 +41,12 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
     if(!room){
       if(rooms.size>=128)throw Error("Too many active rooms");
       const dir=join(root,namespace,".realtime"),file=join(dir,id+".jsonl");
-      room={key,dir,file,clients:new Set(),owner:null,seq:0,bytes:0,checkpointBytes:0,large:false,queue:Promise.resolve(),loaded:false,awareness:new Map()};
+      room={key,namespace,id,dir,file,clients:new Set(),owner:null,seq:0,bytes:0,checkpointBytes:0,large:false,queue:Promise.resolve(),loaded:false,awareness:new Map(),virtualAwareness:new Map()};
       rooms.set(key,room);
     }
     return room;
   }
+  function maybeEvict(room){if(!room.clients.size&&!room.virtualAwareness.size&&rooms.get(room.key)===room)rooms.delete(room.key);}
   async function load(room){
     if(room.loaded)return;
     await mkdir(room.dir,{recursive:true,mode:0o700});
@@ -93,7 +99,7 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
         room.clients.delete(ws);room.awareness.delete(ws);broadcast(room,{type:"left",peer:id});
         if(room.owner===ws)room.owner=null;
         promote(room);
-        if(!room.clients.size)rooms.delete(room.key);
+        if(!room.clients.size)maybeEvict(room);
       });
       if(context==="watch"){const set=watchers.get(namespace);set?.delete(ws);if(!set?.size)watchers.delete(namespace);}
       if(peerRoom){
@@ -203,18 +209,162 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
             }
           }
           broadcast(room,{type:"update",seq,data:msg.data},ws);
+          notifyRoom({namespace,roomId:room.id,seq,source:"client"});
           send(ws,{type:"ack",seq,id:msg.id,compactSoon:room.bytes-room.checkpointBytes>=COMPACT_LOG_GROWTH});
           if(first){room.owner=null;broadcast(room,{type:"ready",seq},null);}
         });
       }).catch(e=>{send(ws,{type:"error",message:String(e.message??e).slice(0,200)});ws.close(1008,"Protocol rejected");}).finally(()=>{pending--;});
     });
   });
-  const close=()=>{for(const ws of wss.clients)ws.terminate();wss.close();};
-  server.on("close",close);
-  return {close,notifyHead,revoke:async(username,namespace,purge=false)=>{
-    for(const [ws,identity] of identities)if((!username||identity.username===username)&&(!namespace||identity.namespace===namespace)){
-      if(purge)ws.terminate();else ws.close(1008,"Access revoked");
+  function clearVirtualEntry(room,peerId){
+    const entry=room.virtualAwareness.get(peerId);
+    if(!entry)return false;
+    clearTimeout(entry.timer);
+    room.virtualAwareness.delete(peerId);
+    room.awareness.delete(peerId);
+    broadcast(room,{type:"left",peer:peerId});
+    maybeEvict(room);
+    return true;
+  }
+  const listActiveRooms=namespace=>{
+    const out=[];
+    for(const room of rooms.values()){
+      if(namespace&&room.namespace!==namespace)continue;
+      if(!room.clients.size&&!room.virtualAwareness.size)continue;
+      out.push({
+        namespace:room.namespace,
+        roomId:room.id,
+        seq:room.seq,
+        humanClients:room.clients.size,
+        virtualPeers:room.virtualAwareness.size,
+        awareness:[...room.awareness.values()],
+      });
     }
-    if(purge)await Promise.all([...rooms.values()].filter(room=>room.key.startsWith(namespace+"/")).map(room=>room.queue.catch(()=>{})));
-  }};
+    return out;
+  };
+  const readFramesFromFile=async file=>{
+    try{
+      const info=await stat(file);
+      if(info.size>MAX_LOG)throw Error("Room log too large");
+      const raw=await readFile(file,"utf8");
+      const frames=[];
+      let seq=0;
+      for(const line of raw.trimEnd().split("\n").filter(Boolean)){
+        const frame=JSON.parse(line);
+        if(!Number.isSafeInteger(frame.seq)||frame.seq<=seq||!validCipher(frame.data))throw Error("Corrupt collaboration history");
+        seq=frame.seq;
+        frames.push({seq,data:frame.data});
+      }
+      return {exists:true,seq,frames};
+    }catch(e){
+      if(e.code==="ENOENT")return {exists:false,seq:0,frames:[]};
+      throw e;
+    }
+  };
+  const inspectRoom=async(namespace,roomId)=>{
+    if(!token.test(roomId))throw Error("Invalid room ID");
+    const key=namespace+"/"+roomId;
+    const activeRoom=rooms.get(key);
+    if(activeRoom){
+      return queue(activeRoom,async()=>{
+        await load(activeRoom);
+        const result=await readFramesFromFile(activeRoom.file);
+        const out={...result,active:activeRoom.clients.size>0,humanClients:activeRoom.clients.size,awareness:[...activeRoom.awareness.values()]};
+        maybeEvict(activeRoom);
+        return out;
+      });
+    }
+    const file=join(root,namespace,".realtime",roomId+".jsonl");
+    const result=await readFramesFromFile(file);
+    return {...result,active:false,humanClients:0,awareness:[]};
+  };
+  const publishVirtualUpdate=async(namespace,roomId,encryptedData,{requireActive=false}={})=>{
+    if(!token.test(roomId)||!validCipher(encryptedData,MAX_CIPHER_LENGTH))throw Error("Invalid collaboration update");
+    if(!active(namespace))throw Error("Vault is not active");
+    const key=namespace+"/"+roomId;
+    if(requireActive&&(!rooms.has(key)||!rooms.get(key).clients.size))return null;
+    const room=roomFor(namespace,roomId);
+    return queue(room,async()=>{
+      if(!active(namespace)){maybeEvict(room);throw Error("Vault is not active");}
+      await load(room);
+      if(requireActive&&room.clients.size===0){maybeEvict(room);return null;}
+      const first=!room.seq,seq=room.seq+1,line=JSON.stringify({seq,data:encryptedData})+"\n",size=Buffer.byteLength(line);
+      if(room.bytes+size>MAX_LOG){maybeEvict(room);throw Error("Room log capacity exceeded");}
+      const h=await open(room.file,"a",0o600);
+      try{await h.writeFile(line);await h.sync();}finally{await h.close();}
+      room.seq=seq;room.bytes+=size;
+      if(first)room.checkpointBytes=size;
+      if(encryptedData.length>LEGACY_CIPHER_LENGTH){
+        room.large=true;
+        for(const client of room.clients)if(!largeUpdateClients.has(client)){
+          send(client,{type:"error",message:REQUIRES_LARGE_UPDATES});client.close(1008,"Update required");
+        }
+      }
+      broadcast(room,{type:"update",seq,data:encryptedData});
+      notifyRoom({namespace,roomId,seq,source:"virtual"});
+      if(first){room.owner=null;broadcast(room,{type:"ready",seq},null);}
+      const humanClients=room.clients.size;
+      maybeEvict(room);
+      return {seq,humanClients};
+    });
+  };
+  const setVirtualAwareness=async(namespace,roomId,{peerId,clientId,encryptedData,ttlMs=45000})=>{
+    if(!token.test(roomId)||!validCipher(encryptedData,65536)||!Number.isInteger(clientId)||clientId<0||clientId>4294967295||typeof peerId!=="string"||!peerId)throw Error("Invalid presence update");
+    if(!active(namespace))return false;
+    const key=namespace+"/"+roomId;
+    const room=rooms.get(key);
+    if(!room)return false;
+    return queue(room,async()=>{
+      await load(room);
+      if(!room.seq||!active(namespace)){maybeEvict(room);return false;}
+      const prev=room.virtualAwareness.get(peerId);
+      if(prev)clearTimeout(prev.timer);
+      const frame={type:"awareness",peer:peerId,client:clientId,data:encryptedData};
+      const timer=setTimeout(()=>{void queue(room,async()=>{clearVirtualEntry(room,peerId);});},Math.max(1000,Math.min(ttlMs,300000)));
+      timer.unref?.();
+      room.virtualAwareness.set(peerId,{frame,timer});
+      room.awareness.set(peerId,frame);
+      broadcast(room,frame);
+      return true;
+    });
+  };
+  const clearVirtualAwareness=async(namespace,roomId,peerId)=>{
+    const room=rooms.get(namespace+"/"+roomId);
+    if(!room)return false;
+    return queue(room,async()=>clearVirtualEntry(room,peerId));
+  };
+  const onHeadChanged=fn=>{headListeners.add(fn);return ()=>headListeners.delete(fn);};
+  const onRoomActivity=fn=>{roomListeners.add(fn);return ()=>roomListeners.delete(fn);};
+  const close=()=>{
+    for(const room of rooms.values()){
+      for(const entry of room.virtualAwareness.values())clearTimeout(entry.timer);
+      room.virtualAwareness.clear();
+    }
+    headListeners.clear();roomListeners.clear();
+    for(const ws of wss.clients)ws.terminate();
+    wss.close();
+  };
+  server.on("close",close);
+  return {
+    close,
+    notifyHead,
+    listActiveRooms,
+    inspectRoom,
+    publishVirtualUpdate,
+    setVirtualAwareness,
+    clearVirtualAwareness,
+    onHeadChanged,
+    onRoomActivity,
+    revoke:async(username,namespace,purge=false)=>{
+      for(const [ws,identity] of identities)if((!username||identity.username===username)&&(!namespace||identity.namespace===namespace)){
+        if(purge)ws.terminate();else ws.close(1008,"Access revoked");
+      }
+      if(!username){
+        for(const room of [...rooms.values()])if(!namespace||room.namespace===namespace){
+          for(const peerId of [...room.virtualAwareness.keys()])clearVirtualEntry(room,peerId);
+        }
+      }
+      if(purge)await Promise.all([...rooms.values()].filter(room=>!namespace||room.key.startsWith(namespace+"/")).map(room=>room.queue.catch(()=>{})));
+    }
+  };
 }

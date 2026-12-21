@@ -1,6 +1,6 @@
 {
   "name": "compressed-obsidian-sync-server",
-  "version": "0.16.20",
+  "version": "0.16.21",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,8 @@
     "rollback": "node update.mjs --rollback"
   },
   "dependencies": {
-    "ws": "8.23.1"
+    "ws": "8.23.1",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.31"
   }
 }

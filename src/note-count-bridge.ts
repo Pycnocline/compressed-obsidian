@@ -1,5 +1,6 @@
 import {observeDocuments} from "./workspace-documents";
 import {Component,type App} from "obsidian";
+import type {Text} from "@codemirror/state";
 import type {NoteEditor} from "./obsidian-editor";
 import {noteCountText,visibleCharacterCount} from "./note-count";
 
@@ -19,6 +20,7 @@ export class NoteCountBridge extends Component{
   private frame?:number;
   private disposed=false;
   private lastRich?:NoteEditor;
+  private lastDoc?:Text;
   private lastInput?:string;
   private markdown?:string;
   private text="";
@@ -43,6 +45,9 @@ export class NoteCountBridge extends Component{
   private source(editor:NoteEditor){
     const selected=editor.countSelection;
     if(selected)return selected;
+    const doc=editor.countDoc;
+    if(doc===this.lastDoc)return this.text;
+    this.lastDoc=doc;
     const markdown=editor.countMarkdown;
     if(markdown!==this.markdown){this.markdown=markdown;this.text=noteCountText(markdown);}
     return this.text;

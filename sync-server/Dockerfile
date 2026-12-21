@@ -1,12 +1,12 @@
 FROM node:22-alpine
-ARG SERVER_VERSION=0.16.20
+ARG SERVER_VERSION=0.16.21
 LABEL org.opencontainers.image.title="compressed-sync-server" \
       org.opencontainers.image.version="${SERVER_VERSION}" \
       org.opencontainers.image.source="https://github.com/Pycnocline/compressed-obsidian"
 WORKDIR /app
 COPY --chown=node:node package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
-COPY --chown=node:node server.mjs realtime.mjs admin.mjs version.mjs ./
+COPY --chown=node:node server.mjs realtime.mjs admin.mjs version.mjs vault-crypto.mjs collab-bridge.mjs mcp-oauth.mjs mcp.mjs ./
 COPY --chown=node:node admin-ui ./admin-ui
 RUN mkdir -p /data && chown node:node /data
 USER node

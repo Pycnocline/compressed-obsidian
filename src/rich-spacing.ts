@@ -18,13 +18,15 @@ export const spacingPlugin = realmPlugin<{ enabled: () => boolean }>({
       const unbindTransform = editor.registerNodeTransform(TextNode, node => {
         if (!options?.enabled() || editor.isComposing() || $hasUpdateTag(HISTORIC_TAG) ||
           node.hasFormat("code") || node.isToken() || node.isSegmented()) return;
-        if (node.getParents().some(parent => ["link", "autolink", "code"].includes(parent.getType()))) return;
 
-        const root = editor.getRootElement();
         const selection = $getSelection();
         const key = node.getKey();
-        if (!root?.contains(root.ownerDocument.activeElement) || !$isRangeSelection(selection) ||
-          !selection.isCollapsed() || selection.anchor.key !== key || selection.anchor.type !== "text") return;
+        if (!$isRangeSelection(selection) || !selection.isCollapsed() ||
+          selection.anchor.key !== key || selection.anchor.type !== "text") return;
+
+        const root = editor.getRootElement();
+        if (!root?.contains(root.ownerDocument.activeElement)) return;
+        if (node.getParents().some(parent => ["link", "autolink", "code"].includes(parent.getType()))) return;
 
         const value = node.getTextContent();
         const previous = editor.getEditorState().read(() => {

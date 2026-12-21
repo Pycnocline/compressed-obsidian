@@ -1,5 +1,6 @@
 import type { IconKey } from "@mdxeditor/editor";
 import { getIcon } from "obsidian";
+import { memo, useLayoutEffect, useRef } from "react";
 
 const icons: Record<IconKey, string> = {
   undo: "undo-2", redo: "redo-2", format_bold: "bold", format_italic: "italic",
@@ -18,12 +19,15 @@ const icons: Record<IconKey, string> = {
   insert_row_below: "panel-bottom", insert_col_right: "panel-right", check: "check",
 };
 
-export function EditorIcon({ name }: { name: string }) {
-  return <span className="compressed-editor-icon" aria-hidden="true" ref={element => {
+export const EditorIcon = memo(function EditorIcon({ name }: { name: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
     if (!element) return;
     const icon = getIcon(name) ?? getIcon("circle-help");
     if (icon) element.replaceChildren(icon);
-  }} />;
-}
+  }, [name]);
+  return <span className="compressed-editor-icon" aria-hidden="true" ref={ref} />;
+});
 
 export const editorIcon = (key: IconKey) => <EditorIcon name={icons[key]} />;

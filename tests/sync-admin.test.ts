@@ -166,11 +166,12 @@ test("repository deletion drains writes, revokes access and persists across rest
 
 test("version endpoint and admin update check handle auth, prereleases, caching, disabled mode and errors",async t=>{
   const root=await mkdtemp(join(tmpdir(),"cw-version-test-"));
+  const currentVersion=JSON.parse(await readFile("sync-server/package.json","utf8")).version;
   let server:any,origin="",calls=0,mode:"update"|"current"|"error"="update";
   const mockFetch=async()=>{
     calls++;
     if(mode==="error")throw Error("network down");
-    const tag=mode==="update"?"99.0.0":"0.16.20";
+    const tag=mode==="update"?"99.0.0":currentVersion;
     return new Response(JSON.stringify([{
       tag_name:tag,
       draft:false,

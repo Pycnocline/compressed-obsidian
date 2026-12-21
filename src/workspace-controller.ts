@@ -47,7 +47,7 @@ export class WorkspaceController extends Component {
     this.unsubscribe=this.store.subscribe(this.schedule);
     observeDocuments(this,this.app,doc=>{
       doc.body.classList.toggle("cw-title-initializing",this.enabled&&!this.store.initialized);
-      const editorIgnore=".compressed-note-content,.cm-content,.cm-contentContainer,.compressed-editor-staging";
+      const editorIgnore=".compressed-note-content,.cm-content,.cm-contentContainer,.compressed-editor-staging,.compressed-workspace-host,.cw-global-search";
       const selector=".inline-title,.view-header-title,.workspace-tab-header-inner-title,.workspace-drawer-header-name-text,.metadata-container,.workspace-leaf-content,.view-header,.compressed-title-slot";
       const observer=new MutationObserver(changes=>{
       if(!this.enabled||this.disposed||!this.store.initialized&&!this.store.storageBlocked)return;
@@ -200,7 +200,7 @@ export class WorkspaceController extends Component {
         this.displayMethods.set(view,original);
         view.getDisplayText=()=>this.desired(view)||original.call(view);
       }
-      for(const element of view.containerEl.querySelectorAll<HTMLElement>(".inline-title,.view-header-title")){
+      for(const element of chrome){
         seen.add(element);
         const existing=this.titles.get(element);
         if(existing&&(existing.view!==view||existing.file!==view.file)){existing.dispose();this.titles.delete(element);}

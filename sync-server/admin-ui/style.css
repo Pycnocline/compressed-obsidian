@@ -28,6 +28,10 @@
   .admin-cmd-box { display: grid; gap: var(--s-tight); }
   .admin-cmd-row { display: flex; align-items: center; gap: var(--s-related); min-width: 0; }
   .admin-cmd { flex: 1; min-width: 0; padding: 6px 8px; border-radius: var(--r-sm, 6px); background: var(--c-surface-2, rgba(127,127,127,0.12)); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; user-select: text; }
+  .admin-code-block { display: block; width: 100%; min-width: 0; margin: 0; padding: 8px 10px; border-radius: var(--r-sm, 6px); background: var(--c-surface-2, rgba(127,127,127,0.12)); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+  .admin-mcp-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-related); padding: 10px 12px; border: 1px solid var(--c-border); border-radius: var(--r-md, 10px); min-width: 0; }
+  .admin-mcp-endpoint { display: grid; gap: 4px; flex: 1; min-width: 0; }
+  .admin-mcp-bar-actions { display: flex; flex-wrap: wrap; gap: var(--s-related); }
   .setup-panel { width: 100%; max-width: var(--w-content); margin-inline: auto; gap: var(--s-group); }
   .setup-body { align-content: center; }
   @media (max-width: 600px) {

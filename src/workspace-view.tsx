@@ -16,12 +16,14 @@ import { openDocumentResource } from "./document-view";
 import {externalOpenLabel,openExternalFile} from "./external-file";
 import { ItemView, Menu, Notice, Platform, TFile, TFolder, setTooltip, type WorkspaceLeaf } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent, type PointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent, type PointerEvent, type ReactNode } from "react";
 import { EditorIcon } from "./editor-icons";
 import { tr } from "./settings";
 import { groupKey, VIEW_MODES, visibleResources, validTitle, isMetadata, survivingCollection, defaultProject, PROJECT_STATUSES, type ProjectStatus, type CollectionRecord, type GroupMode, type Resource, type SortMode, type ViewConfig, type ViewMode } from "./workspace-model";
 import { ARCHIVED_SCOPE, COLLECTION_SCOPE, PHYSICAL_SCOPE, PROPERTY_SCOPE, RECENT_SCOPE, ROOT_SCOPE, TAG_SCOPE, UNREFERENCED_SCOPE, RESOURCE_DRAG_TYPE, TAG_DRAG_TYPE, SHORTCUT_SCOPE, UNTAGGED_SCOPE, WorkspaceStore } from "./workspace-store";
 import { AppearancePanel, ViewOptionsPanel, CollectionEditor, CollectionPicker, ConfirmPrompt, kindLabel, kinds, ResourcePicker, runWorkspace } from "./workspace-dialogs";
+
+const dateFormatter = new Intl.DateTimeFormat();
 
 export const WORKSPACE_VIEW = "compressed-workspace";
 const dragType = RESOURCE_DRAG_TYPE;
@@ -176,14 +178,28 @@ function useRowMetrics(){
   },[]);
   return [ref,metrics] as const;
 }
-function useSize<T extends HTMLElement>() {
-  const ref=useRef<T>(null);const [size,setSize]=useState({width:0,height:0});
+function useSize<T extends HTMLElement>(layoutKey?: string) {
+  const ref = useRef<T>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => setSize(s => s.width === el.clientWidth && s.height === el.clientHeight ? s : { width: el.clientWidth, height: el.clientHeight });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   // A React-driven single/double-pane switch changes widths in the same
-  // commit. Measure before paint as well as observing external resizes,
-  // otherwise an old, wider capacity can briefly overflow the header.
-  useLayoutEffect(()=>{const el=ref.current;if(!el)return;const width=el.clientWidth,height=el.clientHeight;if(width!==size.width||height!==size.height)setSize({width,height});});
-  useLayoutEffect(()=>{const el=ref.current;if(!el)return;const update=()=>setSize(s=>s.width===el.clientWidth&&s.height===el.clientHeight?s:{width:el.clientWidth,height:el.clientHeight});const ro=new ResizeObserver(update);ro.observe(el);return()=>ro.disconnect();},[]);
-  return [ref,size] as const;
+  // commit. Measure before paint when layoutKey changes without forcing layout on scroll ticks.
+  useLayoutEffect(() => {
+    if (layoutKey === undefined) return;
+    const el = ref.current;
+    if (!el) return;
+    const width = el.clientWidth, height = el.clientHeight;
+    setSize(s => s.width === width && s.height === height ? s : { width, height });
+  }, [layoutKey]);
+  return [ref, size] as const;
 }
 function ResourceSummary({store,r}: {store:WorkspaceStore;r:Resource}){
   const [summary,setSummary]=useState("");
@@ -249,52 +265,81 @@ function tagDropHandlers(store:WorkspaceStore,id:string|undefined){
   };
 }
 const tagLabel=(tag:string)=>tag.replace(/^#+/,"");
-function ResourceTile({store,r,mode,view,onOpen,depth=0,expanded,onExpand,edit,closeEdit,sourceCollection}:{
+const ResourceTile = memo(function ResourceTile({store,r,mode,view,onOpen,depth=0,expanded,onExpand,edit,closeEdit,sourceCollection}:{
   store:WorkspaceStore;r:Resource;mode:ViewMode;view:ViewConfig;onOpen:()=>void;
   depth?:number;expanded?:boolean;onExpand?:()=>void;edit?:InlineEdit;closeEdit:()=>void;sourceCollection?:string;
 }){
   const selected=view.selected===r.id;
   const detail=mode==="summary"||mode==="cards";
-  const image=mode==="gallery"||mode==="cards"||(mode==="summary"&&view.showImages&&(r.kind==="image"||store.children(r.id).some(x=>x.kind==="image")));
   const attachments=r.kind==="note"?store.children(r.id).filter(x=>!x.archived):[];
+  const image=mode==="gallery"||mode==="cards"||(mode==="summary"&&view.showImages&&(r.kind==="image"||attachments.some(x=>x.kind==="image")));
   const children=attachments.length;
   const hasMeta=view.showDate||!!r.tasks?.total||view.showTags&&r.tags.length>0;
   const attachmentMarker=mode==="list"&&children>0;
-  const attachmentLabel=[children+" "+tr(children===1?"attachment":"attachments","个附件"),...attachments.map(a=>store.displayTitle(a))].join("\n");
+  const title=store.displayTitle(r);
+  const attachmentLabel=attachmentMarker?[children+" "+tr(children===1?"attachment":"attachments","个附件"),...attachments.map(a=>store.displayTitle(a))].join("\n"):"";
   // The marker uses only Obsidian's tooltip; the note title is a separate
   // sibling so neither the native title nor another tooltip is inherited.
   const attachmentTip=useCallback((el:HTMLSpanElement|null)=>{if(el)setTooltip(el,attachmentLabel,{placement:"top",classes:["cw-attachment-tooltip"]});},[attachmentLabel]);
-  return <div className={"cw-resource cw-resource-"+mode+(selected?" is-active":"")} data-resource-id={r.id} data-resource-kind={r.kind} {...tagDropHandlers(store,r.kind==="note"?r.id:undefined)}
+  const dropProps=store.tagDragEnabled&&r.kind==="note"?tagDropHandlers(store,r.id):{};
+  return <div className={"cw-resource cw-resource-"+mode+(selected?" is-active":"")} data-resource-id={r.id} data-resource-kind={r.kind} {...dropProps}
     style={{"--cw-depth":depth,"--cw-custom-color":r.color,"--cw-custom-background":r.backgroundColor,"--cw-title-lines":view.titleLines,"--cw-preview-lines":view.previewLines} as CSSProperties} draggable={!Platform.isMobile}
     onDragStart={event=>{event.dataTransfer.setData(dragType,r.id);if(sourceCollection)event.dataTransfer.setData(memberDragType,sourceCollection);event.dataTransfer.effectAllowed="all";}}>
     {mode==="tree"&&depth===0&&(onExpand&&children>0?<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} expanded={!!expanded} onClick={onExpand}/>:<span className="cw-resource-tree-spacer"/>)}
     {mode==="summary"&&onExpand&&children>0&&<IconButton icon={expanded?"chevron-down":"chevron-right"} label={tr("Referenced attachments","引用附件")} onClick={onExpand}/>}
-    {edit?<div className="cw-resource-open cw-resource-editing"><span className="cw-custom-icon"><EditorIcon name={resourceIcon(r)}/></span><InlineField edit={edit} close={closeEdit} compact/></div>:<button className="cw-resource-open" title={attachmentMarker?undefined:store.displayTitle(r)} onClick={onOpen}>
+    {edit?<div className="cw-resource-open cw-resource-editing"><span className="cw-custom-icon"><EditorIcon name={resourceIcon(r)}/></span><InlineField edit={edit} close={closeEdit} compact/></div>:<button className="cw-resource-open" title={attachmentMarker?undefined:title} onClick={onOpen}>
       {image?<ResourceThumbnail store={store} r={r}/>:r.extension==="link"?<ResourceThumbnail store={store} r={r} compact/>:<span className="cw-custom-icon"><EditorIcon name={resourceIcon(r)}/></span>}
-      <span className="cw-resource-text"><span className="cw-resource-title" title={attachmentMarker?store.displayTitle(r):undefined}>{store.displayTitle(r)}</span>
+      <span className="cw-resource-text"><span className="cw-resource-title" title={attachmentMarker?title:undefined}>{title}</span>
         {detail&&view.previewLines>0&&<ResourceSummary store={store} r={r}/>}
-        {(detail||mode==="timeline")&&hasMeta&&<span className="cw-resource-meta">{view.showDate&&<span>{new Date(r.modified).toLocaleDateString()}</span>}{r.tasks&&r.tasks.total>0&&<span className="cw-task-progress">{r.tasks.done}/{r.tasks.total}</span>}{view.showTags&&r.tags.slice(0,3).map(tag=><span key={tag} className="cw-tag-chip">{tag}</span>)}</span>}
+        {(detail||mode==="timeline")&&hasMeta&&<span className="cw-resource-meta">{view.showDate&&<span>{dateFormatter.format(r.modified)}</span>}{r.tasks&&r.tasks.total>0&&<span className="cw-task-progress">{r.tasks.done}/{r.tasks.total}</span>}{view.showTags&&r.tags.slice(0,3).map(tag=><span key={tag} className="cw-tag-chip">{tag}</span>)}</span>}
 
       </span>
-      {mode==="table"&&<><span className="cw-table-type">{kindLabel(r.kind)}</span><span className="cw-table-date">{new Date(r.modified).toLocaleDateString()}</span><span className="cw-table-tags">{r.tags.join(" ")||"—"}</span></>}
+      {mode==="table"&&<><span className="cw-table-type">{kindLabel(r.kind)}</span><span className="cw-table-date">{dateFormatter.format(r.modified)}</span><span className="cw-table-tags">{r.tags.join(" ")||"—"}</span></>}
       {attachmentMarker&&<span className="cw-attachment-marker" role="img" aria-label={attachmentLabel} ref={attachmentTip}><EditorIcon name="paperclip"/></span>}
       {view.pinned.includes(r.id)&&<span className="cw-pin"><EditorIcon name="pin"/></span>}
     </button>}
   </div>;
-}
+});
 type Unit={key:string;height:number;items?:{resource:Resource;depth:number}[];heading?:string};
+function calcVirtualRange(scrollTop:number,height:number,offsets:number[],count:number){
+  const startAt=(y:number)=>{let l=0,r=count;while(l<r){const m=(l+r)>>1;if(offsets[m+1]!<y)l=m+1;else r=m;}return l;};
+  const first=startAt(Math.max(0,scrollTop-320));
+  const last=Math.min(count,startAt(scrollTop+Math.max(height,200)+320)+1);
+  return {first,last};
+}
 /** Row virtualization supports variable section heights and responsive grids.
  * Text summaries and image resources are mounted only in the visible window. */
 function VirtualRows({units,initial=0,columns=1,onScrollPosition,render,header}:{
   units:Unit[];initial?:number;columns?:number;onScrollPosition?:(value:number)=>void;
   render:(resource:Resource,depth:number)=>ReactNode;header?:ReactNode;
 }){
-  const [ref,size]=useSize<HTMLDivElement>();const [scroll,setScroll]=useState(initial);
+  const [ref,size]=useSize<HTMLDivElement>();
+  const scrollTopRef=useRef(initial);
+  const scrollRafRef=useRef<number|undefined>(undefined);
   const offsets=useMemo(()=>{const result=[0];for(const unit of units)result.push(result[result.length-1]!+unit.height);return result;},[units]);
-  useLayoutEffect(()=>{if(ref.current){ref.current.scrollTop=initial;setScroll(ref.current.scrollTop);}},[]);
-  const startAt=(y:number)=>{let l=0,r=units.length;while(l<r){const m=(l+r)>>1;if(offsets[m+1]!<y)l=m+1;else r=m;}return l;};
-  const first=startAt(Math.max(0,scroll-320)),last=Math.min(units.length,startAt(scroll+Math.max(size.height,200)+320)+1);
-  return <div ref={ref} className="cw-virtual-scroll" onScroll={e=>{const y=e.currentTarget.scrollTop;setScroll(y);onScrollPosition?.(y);}}>
+  const offsetsRef=useRef(offsets);offsetsRef.current=offsets;
+  const heightRef=useRef(size.height);heightRef.current=size.height;
+  const countRef=useRef(units.length);countRef.current=units.length;
+  const [,setRange]=useState(()=>calcVirtualRange(initial,0,offsets,units.length));
+  useLayoutEffect(()=>{
+    if(ref.current){
+      ref.current.scrollTop=initial;
+      scrollTopRef.current=ref.current.scrollTop;
+      const next=calcVirtualRange(scrollTopRef.current,ref.current.clientHeight||heightRef.current,offsetsRef.current,countRef.current);
+      setRange(prev=>prev.first===next.first&&prev.last===next.last?prev:next);
+    }
+  },[]);
+  useEffect(()=>()=>{if(scrollRafRef.current!==undefined){window.cancelAnimationFrame(scrollRafRef.current);scrollRafRef.current=undefined;}},[]);
+  const {first,last}=calcVirtualRange(scrollTopRef.current,size.height,offsets,units.length);
+  const scheduleRange=()=>{
+    if(scrollRafRef.current!==undefined)return;
+    scrollRafRef.current=window.requestAnimationFrame(()=>{
+      scrollRafRef.current=undefined;
+      const next=calcVirtualRange(scrollTopRef.current,heightRef.current,offsetsRef.current,countRef.current);
+      setRange(prev=>prev.first===next.first&&prev.last===next.last?prev:next);
+    });
+  };
+  return <div ref={ref} className="cw-virtual-scroll" onScroll={e=>{const y=e.currentTarget.scrollTop;scrollTopRef.current=y;onScrollPosition?.(y);scheduleRange();}}>
     {header}
     <div className="cw-virtual-surface" style={{height:offsets[offsets.length-1]}}>
       {units.slice(first,last).map((unit,i)=><div key={unit.key} className={"cw-virtual-unit"+(unit.heading!==undefined?" cw-group-heading":"")} style={{top:offsets[first+i],height:unit.height,gridTemplateColumns:"repeat("+columns+",minmax(0,1fr))"}}>
@@ -330,6 +375,9 @@ function CanvasView({resources,view,update,render}:{
   resources:Resource[];view:ViewConfig;update:(patch:Partial<ViewConfig>)=>void;render:(r:Resource)=>ReactNode
 }){
   const [ref,size]=useSize<HTMLDivElement>();const [scroll,setScroll]=useState({x:0,y:0});
+  const scrollPosRef=useRef({x:0,y:0});
+  const scrollRafRef=useRef<number|undefined>(undefined);
+  useEffect(()=>()=>{if(scrollRafRef.current!==undefined){window.cancelAnimationFrame(scrollRafRef.current);scrollRafRef.current=undefined;}},[]);
   const [drag,setDrag]=useState<{id:string;x:number;y:number}|null>(null);
   const dragging=useRef<{id:string;clientX:number;clientY:number;x:number;y:number;pointer:number}|null>(null);
   const nodeWidth=180,nodeHeight=90;
@@ -342,7 +390,7 @@ function CanvasView({resources,view,update,render}:{
   };
   const move=(event:PointerEvent<HTMLButtonElement>)=>{const d=dragging.current;if(!d||d.pointer!==event.pointerId)return;setDrag({id:d.id,x:Math.max(0,Math.min(100000,d.x+event.clientX-d.clientX)),y:Math.max(0,Math.min(100000,d.y+event.clientY-d.clientY))});};
   const finish=(event:PointerEvent<HTMLButtonElement>,save:boolean)=>{const d=dragging.current;if(!d||d.pointer!==event.pointerId)return;dragging.current=null;if(save)update({positions:{...view.positions,[d.id]:{x:Math.max(0,Math.min(100000,d.x+event.clientX-d.clientX)),y:Math.max(0,Math.min(100000,d.y+event.clientY-d.clientY))}}});setDrag(null);};
-  return <div className="cw-canvas-scroll" ref={ref} onScroll={e=>setScroll({x:e.currentTarget.scrollLeft,y:e.currentTarget.scrollTop})}>
+  return <div className="cw-canvas-scroll" ref={ref} onScroll={e=>{scrollPosRef.current={x:e.currentTarget.scrollLeft,y:e.currentTarget.scrollTop};if(scrollRafRef.current===undefined){scrollRafRef.current=window.requestAnimationFrame(()=>{scrollRafRef.current=undefined;const next=scrollPosRef.current;setScroll(prev=>prev.x===next.x&&prev.y===next.y?prev:next);});}}}>
     <div className="cw-canvas-surface" style={{width,height}}>
       {visible.map(p=><div key={p.r.id} className="cw-canvas-node" style={{left:drag?.id===p.r.id?drag.x:p.x,top:drag?.id===p.r.id?drag.y:p.y,width:nodeWidth,height:nodeHeight}}>
         <button className="cw-canvas-handle" aria-label={tr("Move resource","移动资源")} onPointerDown={e=>begin(e,p)} onPointerMove={move} onPointerUp={e=>finish(e,true)} onPointerCancel={e=>finish(e,false)}><EditorIcon name="grip-horizontal"/></button>
@@ -543,10 +591,11 @@ function WorkspacePanel({store,leaf,initialScope,initialPane,initialLayout,onNav
   const [metricRef,rowMetrics]=useRowMetrics();
   useEffect(()=>setLayoutMode(initialLayout),[initialLayout]);
   const changeLayout=(mode:LayoutMode)=>{setLayoutMode(mode);onLayout(mode);};
-  const [ref,size]=useSize<HTMLDivElement>();
+  const sizeKey=layoutMode+":"+pane;
+  const [ref,size]=useSize<HTMLDivElement>(sizeKey);
   useEffect(()=>{const el=ref.current;if(el)return installWorkspaceLongPress(el);},[]);
-  const [listRef,listSize]=useSize<HTMLDivElement>();
-  const [navRef,navSize]=useSize<HTMLDivElement>();
+  const [listRef,listSize]=useSize<HTMLDivElement>(sizeKey);
+  const [navRef,navSize]=useSize<HTMLDivElement>(sizeKey);
   const [expanded,setExpanded]=useState<Set<string>>(new Set());
   const navMotionRef=useRef<HTMLDivElement>(null);
   const captureNavigation=useTreeMotion(navMotionRef,".cw-collection-row[data-collection-id],.cw-nav-row[data-nav-id]:not(.cw-shortcut-row .cw-nav-row),.cw-section[data-section],.cw-shortcut-row[data-shortcut-id],.cw-recent-row[data-motion-key]");

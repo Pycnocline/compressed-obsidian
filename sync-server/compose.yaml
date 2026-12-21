@@ -21,6 +21,9 @@ services:
       SYNC_ACCOUNTS_FILE: "${SYNC_ACCOUNTS_FILE:-}"
       SYNC_UPDATE_CHECK: "${SYNC_UPDATE_CHECK:-1}"
       SYNC_UPDATE_REPO: "${SYNC_UPDATE_REPO:-Pycnocline/compressed-obsidian}"
+      SYNC_MCP_ENABLED: "${SYNC_MCP_ENABLED:-1}"
+      SYNC_PUBLIC_URL: "${SYNC_PUBLIC_URL:-}"
+      SYNC_TRUST_PROXY: "${SYNC_TRUST_PROXY:-1}"
     volumes:
       - sync-data:/data
       - "${SYNC_CONFIG_DIR:-./config}:/config:ro"

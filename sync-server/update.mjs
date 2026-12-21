@@ -10,7 +10,7 @@ const MAX_ZIP_ENTRIES=256;
 const MAX_TOTAL_BYTES=32*1024*1024;
 const MAX_ENTRY_BYTES=8*1024*1024;
 const BACKUP_DIR=".update-backups";
-const PROTECTED_TOP=new Set([".env","data","config","accounts.json","node_modules",BACKUP_DIR,".admin-registry.json",".repository-key",".git"]);
+const PROTECTED_TOP=new Set([".env","data","config","accounts.json","node_modules",BACKUP_DIR,".admin-registry.json",".mcp-oauth.json",".repository-key",".git"]);
 
 // Standard CRC-32 lookup table (IEEE 802.3) for ZIP integrity verification.
 const CRC_TABLE=(()=>{
@@ -34,7 +34,7 @@ function isProtectedPath(rel){
   if(!parts.length||parts.some(p=>!p||p==="."||p===".."))return true;
   if(PROTECTED_TOP.has(parts[0]))return true;
   if(parts[0].startsWith(".env."))return true;
-  if(parts.includes(".admin-registry.json")||parts.includes(".repository-key"))return true;
+  if(parts.includes(".admin-registry.json")||parts.includes(".mcp-oauth.json")||parts.includes(".repository-key"))return true;
   return false;
 }
 

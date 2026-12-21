@@ -1,6 +1,6 @@
 {
   "name": "compressed-obsidian",
-  "version": "0.16.20",
+  "version": "0.16.21",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,6 +12,7 @@
     "sync:server": "node sync-server/server.mjs",
     "agent:server": "node agent-server/server.mjs",
     "test:admin-host": "node tests/sync-admin-host.mjs",
+    "test:mcp-host": "node tests/mcp-collab-host.mjs",
     "test:sync-host": "node tests/sync-host.mjs",
     "test:turn-host": "node tests/turn-host.mjs",
     "test:s3": "node --experimental-transform-types --disable-warning=ExperimentalWarning tests/s3-integration.mjs",
