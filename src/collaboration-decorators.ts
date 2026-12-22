@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import type {Binding,ExcludedProperties} from "@lexical/yjs";
 import {$getNodeByKey,$isDecoratorNode,COLLABORATION_TAG,HISTORIC_TAG,SKIP_COLLAB_TAG,SKIP_DOM_SELECTION_TAG,type EditorState,type LexicalEditor,type LexicalNode} from "lexical";
 import {DecoratorDocument,normalizeField,sameField,sameInline,type Json} from "./collaboration-fields.ts";
+import {flushLocalPendingUpdates,hasCollaborationPendingUpdate} from "./collaboration-sync.ts";
 
 const BASE="__cw_decorator_base",ID="__cw_decorator_id";
 const UPDATE_MAP="compressed-decorator-updates-v2";
@@ -112,7 +113,7 @@ export class DecoratorBinding{
         const update=current.model.undoChange(redo);
         if(!update)return false;
         this.binding.doc.transact(()=>this.publish(current,update),this.binding);
-        this.project();return true;
+        this.project(false,true);return true;
       });
     }
     state.key=key;
@@ -186,27 +187,84 @@ export class DecoratorBinding{
   absolute(base:NestedSnapshot,position:unknown){
     return this.states.get(base.id)?.model.absolute(base.kind,position,base.row,base.col);
   }
+  hasTransactionChanges(transaction:Y.Transaction):boolean{
+    return (transaction.changedParentTypes as ReadonlyMap<unknown,unknown>).has(this.updates);
+  }
+  private hasKnownDecorators(scanAll:boolean):boolean{
+    if(this.states.size>0)return true;
+    if(!scanAll)return false;
+    for(const collab of this.binding.collabNodeMap.values()){
+      if(collab.getSharedType() instanceof Y.XmlElement)return true;
+    }
+    return false;
+  }
+  private entryHasChanges(state:EditorState,key:string,collab:NonNullable<ReturnType<Binding["collabNodeMap"]["get"]>>):boolean{
+    const element=collab.getSharedType();
+    if(!(element instanceof Y.XmlElement))return false;
+    const node=state._nodeMap.get(key);
+    if(!node||!$isDecoratorNode(node))return false;
+    const type=node.getType(),names=fields[type];
+    if(!names)return false;
+    const decState=this.ensure(key,type,element),value=decState.model.value(),current=node as unknown as Record<string,unknown>;
+    for(const name of names){
+      const next=value[name];
+      const keysChanged=type==="table"&&name==="__mdastNode"&&tableKeys(current[name])!==tableKeys(next);
+      if(!sameField(current[name],next)||keysChanged)return true;
+    }
+    return false;
+  }
+  private hasPendingChanges(state:EditorState,scanAll:boolean):boolean{
+    if(scanAll){
+      for(const [key,collab] of this.binding.collabNodeMap){
+        if(this.entryHasChanges(state,key,collab))return true;
+      }
+      return false;
+    }
+    for(const decState of this.states.values()){
+      const collab=this.binding.collabNodeMap.get(decState.key);
+      if(collab&&this.entryHasChanges(state,decState.key,collab))return true;
+    }
+    return false;
+  }
   /** Runs inside the editor update immediately after the structural Yjs
    * observer. The upstream renderer never sees a half-initialized table. */
-  project(){
+  project(scanAll=false,historic=false){
     if(this.disposed)return;
     const editor=this.binding.editor;
+    flushLocalPendingUpdates(editor);
+    const collabPending=hasCollaborationPendingUpdate(editor);
+    if(collabPending||editor._updating){
+      if(!this.hasKnownDecorators(scanAll))return;
+    }else if(!this.hasPendingChanges(editor.getEditorState(),scanAll)){
+      return;
+    }
+    const tags=(historic||(collabPending||editor._updating)&&editor._updateTags.has(HISTORIC_TAG))?[HISTORIC_TAG]:[COLLABORATION_TAG,SKIP_DOM_SELECTION_TAG];
+    const apply=(key:string,collab:NonNullable<ReturnType<Binding["collabNodeMap"]["get"]>>)=>{
+      const node=$getNodeByKey(key);
+      if(!node||!$isDecoratorNode(node))return;
+      const type=node.getType(),names=fields[type],element=collab.getSharedType();
+      if(!names||!(element instanceof Y.XmlElement))return;
+      const state=this.ensure(key,type,element),value=state.model.value(),current=node as unknown as Record<string,unknown>;
+      for(const name of names){
+        const next=value[name];
+        // Table cells need stable React keys across row/column insertions.
+        const keysChanged=type==="table"&&name==="__mdastNode"&&tableKeys(current[name])!==tableKeys(next);
+        if(sameField(current[name],next)&&!keysChanged)continue;
+        (node.getWritable() as unknown as Record<string,unknown>)[name]=structuredClone(next);
+      }
+    };
     editor.update(()=>{
-      for(const [key,collab] of this.binding.collabNodeMap){
-        const node=$getNodeByKey(key);
-        if(!node||!$isDecoratorNode(node))continue;
-        const type=node.getType(),names=fields[type],element=collab.getSharedType();
-        if(!names||!(element instanceof Y.XmlElement))continue;
-        const state=this.ensure(key,type,element),value=state.model.value(),current=node as unknown as Record<string,unknown>;
-        for(const name of names){
-          const next=value[name];
-          // Table cells need stable React keys across row/column insertions.
-          const keysChanged=type==="table"&&name==="__mdastNode"&&tableKeys(current[name])!==tableKeys(next);
-          if(sameField(current[name],next)&&!keysChanged)continue;
-          (node.getWritable() as unknown as Record<string,unknown>)[name]=structuredClone(next);
+      if(scanAll){
+        for(const [key,collab] of this.binding.collabNodeMap){
+          if(collab.getSharedType() instanceof Y.XmlElement)apply(key,collab);
+        }
+      }else{
+        for(const state of this.states.values()){
+          const collab=this.binding.collabNodeMap.get(state.key);
+          if(collab)apply(state.key,collab);
         }
       }
-    },{tag:[COLLABORATION_TAG,SKIP_DOM_SELECTION_TAG],skipTransforms:true,discrete:true});
+    },{tag:tags,skipTransforms:true,discrete:true});
   }
   dispose(){
     this.disposed=true;if(active.get(this.binding.editor)===this)active.delete(this.binding.editor);this.updates.unobserve(this.onUpdates);

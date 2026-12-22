@@ -1,11 +1,12 @@
 import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {realmPlugin,addTopAreaChild$,addTableCellEditorChild$,setMarkdown$,readOnly$,rootEditor$,markdown$,useCellValue,usePublisher} from "@mdxeditor/editor";
-import {createBinding,createUndoManager,initLocalState,setLocalStateFocus,syncCursorPositions,syncLexicalUpdateToYjs,syncYjsChangesToLexical} from "@lexical/yjs";
+import {createBinding,createUndoManager,initLocalState,setLocalStateFocus,syncCursorPositions,syncYjsChangesToLexical} from "@lexical/yjs";
 import {$createParagraphNode,$getRoot,FOCUS_COMMAND,BLUR_COMMAND,UNDO_COMMAND,REDO_COMMAND,COMMAND_PRIORITY_CRITICAL,SKIP_COLLAB_TAG} from "lexical";
 import {useEffect} from "react";
 import {UndoManager,type Transaction,type YEvent,type XmlText} from "yjs";
 import {CollaborativeTableCell} from "./collaboration-nested";
 import {DecoratorBinding,decoratorExclusions} from "./collaboration-decorators";
+import {createSafeLexicalToYjsSync,flushCollaborationPendingUpdates,flushLocalPendingUpdates} from "./collaboration-sync.ts";
 import type {CollaborationSession} from "./collaboration-session";
 
 type Options={session:CollaborationSession;source:string;overlay:HTMLElement;onError:(error:unknown)=>void;onProjection:(markdown:string)=>void};
@@ -74,23 +75,39 @@ function CollaborationMount(options:Options,currentMarkdown:()=>string){
       overlay.addEventListener("scroll",awareness,{capture:true,passive:true});win?.addEventListener("resize",awareness,{passive:true});
       provider.awareness.on("update",awareness);
       let disposed=false;
+      let projectQueued=false;
+      const syncToYjs=createSafeLexicalToYjsSync(binding,provider);
+      const scheduleDecoratorProject=()=>{
+        if(projectQueued||disposed)return;
+        projectQueued=true;
+        queueMicrotask(()=>{
+          projectQueued=false;
+          if(!disposed)decorators.project(false);
+        });
+      };
       const observer=(events:YEvent<XmlText>[],transaction:Transaction)=>{
         if(transaction.origin===binding)return;
+        flushLocalPendingUpdates(editor);
         syncYjsChangesToLexical(binding,provider,events,transaction.origin instanceof UndoManager,renderCursors);
       };
       shared.observeDeep(observer);
       const afterTransaction=(transaction:Transaction)=>{
-        if(transaction.origin!==binding&&transaction.changed.size)decorators.project();
+        if(transaction.origin===binding)return;
+        const sharedChanged=(transaction.changedParentTypes as ReadonlyMap<unknown,unknown>).has(shared);
+        const decoratorsChanged=decorators.hasTransactionChanges(transaction);
+        if(!sharedChanged&&!decoratorsChanged)return;
+        decorators.project(sharedChanged,transaction.origin instanceof UndoManager);
+        flushCollaborationPendingUpdates(editor);
       };
       doc.on("afterTransaction",afterTransaction);
       const unlisten=editor.registerUpdateListener(({prevEditorState,editorState,dirtyLeaves,dirtyElements,normalizedNodes,tags})=>{
         if(tags.has(SKIP_COLLAB_TAG)||disposed)return;
         let decoratorDirty=false;
         doc.transact(()=>{
-          syncLexicalUpdateToYjs(binding,provider,prevEditorState,editorState,dirtyElements,dirtyLeaves,normalizedNodes,tags);
+          syncToYjs(prevEditorState,editorState,dirtyElements,dirtyLeaves,normalizedNodes,tags);
           decoratorDirty=decorators.capture(prevEditorState,editorState,tags,dirtyLeaves);
         },binding);
-        if(decoratorDirty)decorators.project();
+        if(decoratorDirty)scheduleDecoratorProject();
       });
       const focus=editor.registerCommand(FOCUS_COMMAND,()=>{setLocalStateFocus(provider,name,color,true,{});return false;},COMMAND_PRIORITY_CRITICAL);
       const blur=editor.registerCommand(BLUR_COMMAND,()=>{setLocalStateFocus(provider,name,color,false,{});return false;},COMMAND_PRIORITY_CRITICAL);

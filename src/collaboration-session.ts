@@ -66,7 +66,7 @@ export class RoomCrypto {
     return new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM",iv:encrypted.subarray(0,12),additionalData:textBytes(this.room+":"+purpose)},this.key,bytes(encrypted.subarray(12))));
   }
 }
-const REMOTE=Symbol("remote"),CACHE=Symbol("cache");
+const REMOTE=Symbol("remote"),CACHE=Symbol("cache"),PROJECTION=Symbol("projection");
 const normalizeProjection=(value:string)=>value.replace(/\r\n?/g,"\n").trimEnd();
 const projectionHash=(value:string)=>sha256(textBytes(normalizeProjection(value)));
 type Status="connecting"|"waiting"|"online"|"offline"|"error"|"closed";
@@ -240,7 +240,7 @@ export class CollaborationSession {
       throw Error("The local Markdown does not match a recorded collaboration revision. The local file has been preserved; reconcile the file and room before joining.");
     }
     this.acceptedSource=true;
-    if(!this.projections.has(this.initialHash))this.projections.set(this.initialHash,Date.now());
+    if(!this.projections.has(this.initialHash))this.doc.transact(()=>{this.projections.set(this.initialHash,Date.now());},PROJECTION);
   }
   recordProjection(markdown:string){
     if(!this.acceptedSource||this.closed||this.latestProjection===markdown)return;
@@ -257,7 +257,7 @@ export class CollaborationSession {
       for(const hash of hashes)if(!this.projections.has(hash))this.projections.set(hash,Date.now());
       const entries=[...this.projections.entries()].filter(([key])=>!hashes.includes(key)&&key!==this.initialHash).sort(([a,x],[b,y])=>x-y||a.localeCompare(b));
       for(const [key] of entries.slice(0,Math.max(0,this.projections.size-512)))this.projections.delete(key);
-    });
+    },PROJECTION);
   }
   private fail(error:unknown){
     this.abort(error instanceof Error?error.message:String(error),this.sourceMismatch||this.adopted||this.hasMergedDraft);
@@ -327,7 +327,7 @@ export class CollaborationSession {
         if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;await this.verifySource(socket);}
         else if(this.doc.get("root",Y.XmlText).length===0){
           this.provisionalSeed=this.doc.clientID;
-          this.projections.set(this.initialHash,Date.now());this.acceptedSource=true;
+          this.doc.transact(()=>{this.projections.set(this.initialHash,Date.now());},PROJECTION);this.acceptedSource=true;
           await this.bootstrap!();
         }else await this.verifySource(socket);
         if(!this.current(socket))return;
