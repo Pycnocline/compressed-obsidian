@@ -1,8 +1,8 @@
 import {diffArrays} from "diff";
 import {$getRoot,$createParagraphNode,$isElementNode,$isTextNode,$getSelection,$isRangeSelection,SKIP_SCROLL_INTO_VIEW_TAG,SKIP_DOM_SELECTION_TAG,HISTORIC_TAG,type ElementNode,type LexicalNode,type LexicalEditor,type SerializedLexicalNode} from "lexical";
-import {editorChanges,mergeNoteText} from "./sync-text";
-import {normalizeField} from "./collaboration-fields";
-import {patchDraftDecorator} from "./collaboration-decorators";
+import {editorChanges,mergeNoteText} from "./sync-text.ts";
+import {normalizeField} from "./collaboration-fields.ts";
+import {patchDraftDecorator} from "./collaboration-decorators.ts";
 
 export const canonicalDraft=(markdown:string)=>markdown.replace(/\r\n?/g,"\n").trimEnd();
 /** Pending local changes are merged against the exact projection from which
@@ -80,9 +80,11 @@ function reconcileChildren(parent:ElementNode,desired:LexicalNode[]){
   for(const node of previous)if(!keep.has(node.getKey()))node.remove(true);
   // Do not detach or move existing nodes whose relative positions already
   // match. This is important for nested editors and the native keyboard.
-  for(let i=0;i<result.length;i++){
-    const next=result[i]!,current=parent.getChildAtIndex(i);
-    if(current?.getKey()===next.getKey())continue;
+  // Lexical stores siblings as a linked list. The retained nodes are in
+  // diff order, so insertions leave the current sibling in place.
+  let current=parent.getFirstChild();
+  for(const next of result){
+    if(current?.getKey()===next.getKey()){current=current.getNextSibling();continue;}
     if(current)current.insertBefore(next);else parent.append(next);
   }
 }

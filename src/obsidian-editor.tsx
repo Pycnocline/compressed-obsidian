@@ -723,8 +723,15 @@ export class NoteEditor {
       // This exact local draft is represented by the room. Future changes
       // use this draft as their common ancestor, rather than replaying all
       // earlier edits or canceling the connection.
-      staged.draftBase=latestLocal;
       staged.projection=projection;
+      // The verified editor already holds the merged content. Re-importing
+      // it into an idle editor just before destroying it doubles the work
+      // and can fail on trees beyond the draft diff limit.
+      if(projection!==latestLocal&&merged===latestRoom&&latestLocal===staged.draftBase&&!this.inputEngaged&&local.canMirror()&&this.syncedDoc===this.cm.state.doc){
+        this.adoptStage(staged,view,settings);
+        return;
+      }
+      staged.draftBase=latestLocal;
       if(projection!==latestLocal){
         if(local.canMirror()&&!this.toolbarInteracting&&!this.hasOpenChoice()){
           const result=local.patch(latestLocal,projection,true);
@@ -781,9 +788,8 @@ export class NoteEditor {
       return;
     }
     const previous = this.cm.state.doc.toString();
-    const format = snapshot.format ??= preserveFormatting(snapshot.original, snapshot.original.trimEnd());
     const canonical = !!snapshot.collaboration||!!this.stagedSurface?.snapshot.collaboration?.draftConnected;
-    const next = canonical?(markdown.trimEnd()?markdown.trimEnd()+"\n":""):format(markdown);
+    const next = canonical?(markdown.trimEnd()?markdown.trimEnd()+"\n":""):(snapshot.format ??= preserveFormatting(snapshot.original, snapshot.original.trimEnd()))(markdown);
     if(snapshot.collaboration)snapshot.collaboration.recordProjection(next);
     if (next === previous) return;
     this.writing = true;

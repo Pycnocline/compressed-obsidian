@@ -8,7 +8,7 @@ import {fileURLToPath} from "node:url";
 
 const MAX_FILE=256*1024,MAX_TOTAL=2*1024*1024,MAX_FILES=64,MAX_BODY=5*1024*1024,MAX_SESSIONS=8;
 const MAX_RPC=4*1024*1024,MAX_HISTORY=1024*1024,IDLE=8*60*60*1000;
-export const CLIENT_INFO={name:"compressed-obsidian",title:"Compressed Workspace",version:"0.16.24"};
+export const CLIENT_INFO={name:"compressed-obsidian",title:"Compressed Workspace",version:"0.16.25"};
 const hash=text=>createHash("sha256").update(text,"utf8").digest("hex");
 const text=(value,max=2000)=>typeof value==="string"?value.slice(0,max):"";
 const err=message=>Object.assign(new Error(message),{status:400});
