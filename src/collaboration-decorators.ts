@@ -122,10 +122,13 @@ export class DecoratorBinding{
     }
     return state;
   }
-  capture(previous:EditorState,next:EditorState,tags:Set<string>):boolean{
+  capture(previous:EditorState,next:EditorState,tags:Set<string>,dirtyLeaves:ReadonlySet<string>):boolean{
     if(this.disposed||tags.has(SKIP_COLLAB_TAG)||tags.has(COLLABORATION_TAG)||tags.has(HISTORIC_TAG))return false;
     let changed=false;
-    for(const [key,collab] of this.binding.collabNodeMap){
+    // Lexical decorator nodes are leaves. Selection-only updates have none.
+    for(const key of dirtyLeaves){
+      const collab=this.binding.collabNodeMap.get(key);
+      if(!collab)continue;
       const node=next._nodeMap.get(key);
       if(!node||!$isDecoratorNode(node))continue;
       const type=node.getType(),names=fields[type];

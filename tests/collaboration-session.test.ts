@@ -68,9 +68,12 @@ test("progressing encrypted replay can exceed the total timeout without losing t
   for(let i=0;i<3;i++){const vector=Y.encodeStateVector(doc);root.insert(root.length,"+");states.push(Y.encodeStateAsUpdate(doc,vector));}
   const frames=await Promise.all(states.map(data=>cipher.seal(data,"update")));
   await start();const socket=sockets[0];socket.open();socket.frame({type:"hello",version:2});
+  let projectionsApplied=0;
+  s.doc.get("root",Y.XmlText).observe(()=>projectionsApplied++);
   for(let i=0;i<frames.length;i++){await sleep(180);socket.frame({type:"update",seq:i+1,data:frames[i]});}
   socket.frame({type:"ready",seq:frames.length});
   await wait(()=>s.confirmed&&s.editable,"progressing replay ready");
+  assert.equal(projectionsApplied,1);
   assert.equal(sockets.length,1);assert.equal(s.doc.get("root",Y.XmlText).toString(),"seed+++");
 });
 test("a protocol rejection is terminal and preserves its specific error",async t=>{
@@ -299,4 +302,39 @@ test("room snapshots drop deleted payloads without clearing the editor's undo hi
   assert.equal(root.toString(),a);
   Y.applyUpdate(copy,Y.encodeStateAsUpdate(doc,beforeUndo));
   assert.equal(copy.get("root",Y.XmlText).toString(),a);
+});
+
+test("interrupted replay is discarded and never appears in the bound editor",async t=>{
+  const {s,sockets,start}=setup(),cipher=await RoomCrypto.create(config);
+  t.after(()=>s.dispose());
+  const history=new Y.Doc();t.after(()=>history.destroy());
+  history.get("root",Y.XmlText).insert(0,"incomplete");
+  const frame=await cipher.seal(Y.encodeStateAsUpdate(history),"update");
+  await start();
+  const first=sockets[0];first.open();first.frame({type:"hello",version:2});
+  first.frame({type:"update",seq:1054,data:frame});
+  await wait(()=>s.sequence===1054,"first checkpoint");
+  assert.equal(s.doc.get("root",Y.XmlText).length,0);
+  first.error();await wait(()=>sockets.length===2,"new socket");
+  await ready(sockets[1],s);
+  assert.equal(s.doc.get("root",Y.XmlText).toString(),"seed");
+});
+
+test("continuous typing defers full snapshots, flush and disposal share the latest write",async t=>{
+  const socket=new Socket(),writes:string[]=[];
+  const s=new CollaborationSession(config,()=>({read:async()=>undefined,write:async value=>{writes.push(value);}}),()=>socket as unknown as WebSocket);
+  t.after(()=>s.dispose());
+  const root=s.doc.get("root",Y.XmlText);
+  await s.start(()=>root.insert(0,"seed"),()=>{},"seed",()=>root.toString());
+  await ready(socket,s);
+  for(let i=0;i<6;i++){root.insert(root.length,"+");await sleep(110);}
+  assert.equal(writes.length,0);
+  const done=s.flush();
+  await wait(()=>socket.sent.filter(x=>x.type==="update").length===2,"edit sent");
+  socket.frame({type:"ack",seq:2,id:socket.sent.filter(x=>x.type==="update")[1].id});
+  await done;s.dispose();await sleep(50);
+  assert.equal(writes.length,1);
+  const restored=new Y.Doc();t.after(()=>restored.destroy());
+  Y.applyUpdate(restored,await (await RoomCrypto.create(config)).open(writes[0],"cache"));
+  assert.equal(restored.get("root",Y.XmlText).toString(),"seed++++++");
 });

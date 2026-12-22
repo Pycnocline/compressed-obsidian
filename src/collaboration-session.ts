@@ -130,12 +130,19 @@ export class CollaborationSession {
   private provisionalSeed?:number;
   private ready=false;
   private cached?:Uint8Array;
+  // Keep unverified history away from the bound editor until ready. A
+  // disconnect must not leak a partial replay into the next connection.
+  private replayFrames:Uint8Array[]=[];
+  private replayBytes=0;
   private replayDoc?:Y.Doc;
   private wantReplay=false;
   private saveTimer?:ReturnType<typeof scheduleTimeout>;
   private retryTimer?:ReturnType<typeof scheduleTimeout>;
   private retry=1000;
   private writes=Promise.resolve();
+  private saveSince?:number;
+  private revision=0;
+  private queuedRevision=-1;
   private sends=Promise.resolve();
   private receives=Promise.resolve();
   private remoteClients=new Map<string,number>();
@@ -340,14 +347,32 @@ export class CollaborationSession {
         // Recreate only the hidden candidate, never overwrite the draft.
         this.abort("Another collaborator initialized the room during reconnect; retrying with the retained local draft.",false);return;
       }
-      if(!this.ready&&this.wantReplay){this.replayDoc??=new Y.Doc();Y.applyUpdate(this.replayDoc,update);}
-      Y.applyUpdate(this.doc,update,REMOTE);
+      if(this.ready)Y.applyUpdate(this.doc,update,REMOTE);
+      else{
+        this.replayBytes+=update.byteLength;
+        if(this.replayBytes>96*1024*1024)throw Error("Collaboration history exceeds the server log limit");
+        if(this.wantReplay){this.replayDoc??=new Y.Doc();Y.applyUpdate(this.replayDoc,update);}
+        else this.replayFrames.push(update);
+      }
       this.sequence=message.seq;this.sinceCompact++;return;
     }
     if(message.type==="ready"){
       if(message.seq!==this.sequence)throw Error("Collaboration replay incomplete");
       this.progress(socket,"replay");
-      if(this.cached){Y.applyUpdate(this.doc,this.cached,CACHE);this.cached=undefined;this.dirty=true;}
+      // Deliver a single transaction to Lexical, even for hundreds of
+      // updates. Reuse the acknowledged snapshot for cache comparison.
+      const received=this.replayDoc?Y.encodeStateAsUpdate(this.replayDoc):undefined;
+      if(received)Y.applyUpdate(this.doc,received,REMOTE);
+      else if(this.replayFrames.length)this.doc.transact(()=>{
+        for(const frame of this.replayFrames)Y.applyUpdate(this.doc,frame,REMOTE);
+      },REMOTE);
+      this.replayFrames=[];
+      if(this.cached){
+        if(!received||received.length!==this.cached.length||!this.cached.every((byte,i)=>byte===received[i])){
+          Y.applyUpdate(this.doc,this.cached,CACHE);this.dirty=true;
+        }
+        this.cached=undefined;
+      }
       if(!this.doc.get("root",Y.XmlText).length)throw Error("Collaboration replay contains no document root");
       await this.verifySource(socket);
       if(!this.current(socket))return;
@@ -355,11 +380,10 @@ export class CollaborationSession {
       this.ready=true;this.initialized=true;this.provisionalSeed=undefined;
       if(this.dirty&&!this.pending.size){
         const state=encodeCollaborationSnapshot(this.doc),replay=this.replayDoc;
-        if(replay){
+        if(replay&&received){
           // The replay is the server's acknowledged state, not a guessed
           // sequence. A byte-identical cached state needs no upload at all.
           // For a changed cache send missing structures and the deletion set.
-          const received=Y.encodeStateAsUpdate(replay);
           if(state.byteLength===received.byteLength&&state.every((byte,i)=>byte===received[i]))this.dirty=false;
           else this.queueUpdate(Y.diffUpdate(state,Y.encodeStateVector(replay)));
         }else this.queueUpdate(state);
@@ -400,7 +424,7 @@ export class CollaborationSession {
   }
   private onDoc=(update:Uint8Array,origin:unknown)=>{
     if(this.closed)return;
-    this.scheduleSave();
+    this.revision++;this.scheduleSave();
     if(origin===REMOTE||origin===CACHE||this.bootstrapping)return;
     this.dirty=true;
     if(this.ready){
@@ -412,7 +436,7 @@ export class CollaborationSession {
       else if(this.batchTimer===undefined)this.batchTimer=scheduleTimeout(()=>this.flushBatch(),this.remoteClients.size?45:1800);
     }
   };
-  private clearReplay(){this.wantReplay=false;this.replayDoc?.destroy();this.replayDoc=undefined;}
+  private clearReplay(){this.replayFrames=[];this.replayBytes=0;this.wantReplay=false;this.replayDoc?.destroy();this.replayDoc=undefined;}
   private clearBatch(){cancelTimeout(this.batchTimer);this.batchTimer=undefined;this.batch=[];this.batchBytes=0;}
   private flushBatch(){
     const batch=this.batch;this.clearBatch();
@@ -476,13 +500,22 @@ export class CollaborationSession {
     }).catch(e=>{if(socket&&this.current(socket))this.fail(e);});
   }
   private scheduleSave(){
-    if(!this.cache||!this.cipher||!this.initialized&&!this.bootstrapping||this.saveTimer!==undefined)return;
-    this.saveTimer=scheduleTimeout(()=>{this.saveTimer=undefined;void this.save();},250);
+    if(!this.cache||!this.cipher||!this.initialized)return;
+    // Defer full snapshots while typing, with a hard deadline for
+    // continuous input. Explicit flush and disposal still save immediately.
+    const now=Date.now();
+    this.saveSince??=now;
+    cancelTimeout(this.saveTimer);
+    this.saveTimer=scheduleTimeout(()=>void this.save(),Math.max(0,Math.min(900,4000-(now-this.saveSince))));
   }
   private async save(){
     if(!this.cache||!this.cipher||!this.initialized||!this.acceptedSource||this.sourceMismatch||!this.doc.get("root",Y.XmlText).length)return;
+    cancelTimeout(this.saveTimer);this.saveTimer=undefined;this.saveSince=undefined;
+    const revision=this.revision;
+    if(this.queuedRevision===revision)return this.writes;
     const state=encodeCollaborationSnapshot(this.doc);
-    this.writes=this.writes.catch(()=>{}).then(async()=>{await this.cache!.write(await this.cipher!.seal(state,"cache"));this.localError=undefined;}).catch(e=>{this.localError=e;this.emit();});
+    this.queuedRevision=revision;
+    this.writes=this.writes.catch(()=>{}).then(async()=>{await this.cache!.write(await this.cipher!.seal(state,"cache"));this.localError=undefined;}).catch(e=>{if(this.queuedRevision===revision)this.queuedRevision=-1;this.localError=e;this.emit();});
     await this.writes;
   }
   async flush(timeout=10000){

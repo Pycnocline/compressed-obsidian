@@ -88,7 +88,7 @@ function CollaborationMount(options:Options,currentMarkdown:()=>string){
         let decoratorDirty=false;
         doc.transact(()=>{
           syncLexicalUpdateToYjs(binding,provider,prevEditorState,editorState,dirtyElements,dirtyLeaves,normalizedNodes,tags);
-          decoratorDirty=decorators.capture(prevEditorState,editorState,tags);
+          decoratorDirty=decorators.capture(prevEditorState,editorState,tags,dirtyLeaves);
         },binding);
         if(decoratorDirty)decorators.project();
       });

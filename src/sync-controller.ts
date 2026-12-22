@@ -149,7 +149,10 @@ export class SyncController extends Component{
   private get collaborationBlockedByInitialSync():boolean{
     return this.config.collaborationMode==="sync"&&this.initialSyncPending;
   }
-  canCollaborate(path:string){return this.isCollaborating(path)||((!this.engine.checkpointLoaded||!this.collaborationBlockedByInitialSync)&&!this.joining.has(path)&&this.config.collaborationMode!=="off"&&!!(this.config.collaborationMode==="server"?this.config.collaborationUrl:this.config.url)&&/\.md$/i.test(path)&&validKey("vault/"+path));}
+  private collaborationConfigured(path:string){
+    return this.config.collaborationMode!=="off"&&!!(this.config.collaborationMode==="server"?this.config.collaborationUrl:this.config.url)&&/\.md$/i.test(path)&&validKey("vault/"+path);
+  }
+  canCollaborate(path:string){return this.isCollaborating(path)||((!this.engine.checkpointLoaded||!this.collaborationBlockedByInitialSync)&&!this.joining.has(path)&&this.collaborationConfigured(path));}
   isCollaborating(path:string){return this.collaboration.has(path);}
   collaborationPaused(path:string){return this.suspended.has(path);}
   collaborationFor(path:string){const session=this.collaboration.get(path);return session?.closing?undefined:session;}
@@ -242,12 +245,14 @@ export class SyncController extends Component{
     return this.joinCollaboration(path,false);
   }
   private async joinCollaboration(path:string,automatic:boolean){
-    if(this.config.collaborationMode==="sync"&&this.config.url)await this.engine.inspect();
-    if(this.collaborationBlockedByInitialSync){this.emit();throw Error(tr("Complete the initial synchronization first.","请先完成仓库首次同步。"));}
-    if(!this.canCollaborate(path))throw Error(tr("Configure a collaboration service first.","请先配置实时协作服务。"));
+    if(this.collaboration.has(path)||this.joining.has(path))return true;
+    if(!this.collaborationConfigured(path))throw Error(tr("Configure a collaboration service first.","请先配置实时协作服务。"));
     this.joining.add(path);this.emit();
     const generation=this.collaborationGeneration;
     try{
+      if(this.config.collaborationMode==="sync"&&this.config.url)await this.engine.inspect();
+      if(this.disposed||generation!==this.collaborationGeneration)return false;
+      if(this.collaborationBlockedByInitialSync)throw Error(tr("Complete the initial synchronization first.","请先完成仓库首次同步。"));
       await this.loadPaused();
       const views=this.editingViews(path);
       if(views.length!==1||!this.editor(views[0]!)?.richActive)throw Error(tr("Open the note in exactly one rich-text editing pane.","请在单个富文本编辑窗格中打开笔记。"));
@@ -271,6 +276,8 @@ export class SyncController extends Component{
         const cache=this.collaborationDir+"/"+room+".state",a=this.app.vault.adapter;
         return {read:async()=>await a.exists(cache)?a.read(cache):undefined,write:async data=>{await this.ensureCollaborationDir();await a.write(cache,data);}};
       });
+      const previousAttempt=this.autoJoinFailures.get(path)?.attempt??0;
+      this.autoJoinFailures.delete(path);
       session.onDispose=confirmed=>{
         if(this.collaboration.get(path)!==session)return;
         this.collaboration.delete(path);
@@ -278,7 +285,7 @@ export class SyncController extends Component{
           this.suspended.add(path);
           this.reportCollaborationError(session.sourceMismatch?tr("Local Markdown differs from the recorded collaboration revisions. The local note was retained; automatic collaboration is paused for this note.","本地 Markdown 与协作房间的已记录版本不一致。已保留本地笔记，并暂停该笔记的自动协作。"):tr("The local editor remains available. Collaboration paused: ","本地编辑器仍可使用，协作已暂停：")+session.failure);
         }else if(session.failure){
-          const attempt=(this.autoJoinFailures.get(path)?.attempt??0)+1,delay=Math.min(60000,2000*2**Math.min(5,attempt-1));
+          const attempt=(session.initialized?0:previousAttempt)+1,delay=Math.min(60000,2000*2**Math.min(5,attempt-1));
           this.autoJoinFailures.set(path,{until:Date.now()+delay,attempt,reason:session.failure});
           if(attempt===1)this.reportCollaborationError(tr("The local editor remains available. Collaboration connection failed: ","本地编辑器仍可使用，协作连接失败：")+session.failure);
         }else this.autoJoinFailures.delete(path);
