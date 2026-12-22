@@ -148,8 +148,8 @@ export class WorkspaceStore extends Component {
   private async initialize(){
     try{
       const file=this.app.vault.getFileByPath(INDEX_PATH);
-      if(file)this.applyIndex(readIndex(await this.app.vault.read(file)),false);
-      else if(await this.app.vault.adapter.exists(INDEX_PATH))this.applyIndex(readIndex(await this.app.vault.adapter.read(INDEX_PATH)),false);
+      if(file){const raw=await this.app.vault.read(file);this.lastWrittenIndex=raw;this.applyIndex(readIndex(raw),false);}
+      else if(await this.app.vault.adapter.exists(INDEX_PATH)){const raw=await this.app.vault.adapter.read(INDEX_PATH);this.lastWrittenIndex=raw;this.applyIndex(readIndex(raw),false);}
       this.indexReady=true;
       this.blocked=false;
     }catch(error){this.blocked=true;this.report(error);}
@@ -468,15 +468,16 @@ export class WorkspaceStore extends Component {
       await this.ensureFolder(WORKSPACE_ROOT);
       let file=this.app.vault.getFileByPath(INDEX_PATH);
       const serialize=(index:WorkspaceIndex)=>JSON.stringify(index,null,2)+"\n";
+      let previousWritten=this.lastWrittenIndex;
       if(!file){
-        try{const initial=serialize(patch);this.lastWrittenIndex=initial;file=await this.app.vault.create(INDEX_PATH,initial);}
-        catch(error){file=this.app.vault.getFileByPath(INDEX_PATH);if(!file)throw error;}
+        try{const initial=serialize(patch);this.lastWrittenIndex=initial;previousWritten=initial;file=await this.app.vault.create(INDEX_PATH,initial);}
+        catch(error){previousWritten=undefined;file=this.app.vault.getFileByPath(INDEX_PATH);if(!file)throw error;}
       }
-      let written:WorkspaceIndex|undefined;
-      await this.app.vault.process(file,raw=>{written=mergeIndex(readIndex(raw),patch);const out=serialize(written);this.lastWrittenIndex=out;return out;});
+      let written:WorkspaceIndex|undefined,diskUnchanged=false;
+      await this.app.vault.process(file,raw=>{diskUnchanged=previousWritten!==undefined&&raw===previousWritten;written=mergeIndex(readIndex(raw),patch);const out=serialize(written);this.lastWrittenIndex=out;return out;});
       const clear=<T extends {id:string}>(pending:Map<string,T>,done:T[])=>{for(const r of done)if(pending.get(r.id)===r)pending.delete(r.id);};
       clear(this.pendingResources,patch.resources);clear(this.pendingCollections,patch.collections);clear(this.pendingScopes,patch.scopes);
-      if(written)this.applyIndex(written);
+      if(written&&!diskUnchanged)this.applyIndex(written);
     };
     const task=this.writes.then(run);
     this.writes=task.catch(()=>undefined);

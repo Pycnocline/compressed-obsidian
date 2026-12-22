@@ -27,14 +27,16 @@ export function noteCountText(markdown:string):string {
 }
 const Segmenter=(Intl as typeof Intl&{Segmenter?:new(locale?:string,options?:{granularity:"grapheme"})=>{segment:(value:string)=>Iterable<unknown>}}).Segmenter;
 const segmenter=Segmenter?new Segmenter(undefined,{granularity:"grapheme"}):undefined;
+const simpleGraphemeLine=/^[\t \x21-\x7e\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+$/;
 export function visibleCharacterCount(text:string):number {
   // Ignore serialization-only line separators and whitespace-only paragraphs.
   // Each displayed grapheme (including spaces inside nonempty lines) counts once.
   let count=0;
   for(const line of text.split(/\r\n|[\n\r\u2028\u2029]/)){
     if(!line.trim())continue;
-    if(segmenter){count+=Array.from(segmenter.segment(line)).length;}
-    else count+=Array.from(line).length;
+    if(simpleGraphemeLine.test(line)){count+=line.length;continue;}
+    if(segmenter){const it=segmenter.segment(line)[Symbol.iterator]();while(!it.next().done)count++;}
+    else{const it=line[Symbol.iterator]();while(!it.next().done)count++;}
   }
   return count;
 }

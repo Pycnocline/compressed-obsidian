@@ -67,6 +67,80 @@ export function readSyncConfig(raw:unknown):SyncConfig{
   if(result.collaborationMode==="sync"&&(!result.url||!backendCapabilities(result.syncBackend).realtime))result.collaborationMode="off";
   return result;
 }
+export type SyncSaveInput={
+  next:SyncConfig;
+  previous:SyncConfig;
+  section:"sync"|"backup";
+  password?:string;
+  passphrase?:string;
+  backupPassword?:string;
+  backupPhrase?:string;
+  collabPassword?:string;
+  collabPhrase?:string;
+  initialSyncPending?:boolean;
+};
+export type SyncSavePlan={
+  syncConnectionChanged:boolean;
+  testSync:boolean;
+  testBackup:boolean;
+  testCollaboration:boolean;
+  runInitialSync:boolean;
+  needsRemoteJob:boolean;
+};
+export function planSyncSave(input:SyncSaveInput):SyncSavePlan{
+  const {next:c,previous:old,section}=input;
+  const showSync=section==="sync";
+  const syncConnectionChanged=!!c.url&&(
+    c.initialSyncMode!==old.initialSyncMode||
+    c.url!==old.url||
+    c.username!==old.username||
+    c.syncBackend!==old.syncBackend||
+    c.s3Region!==old.s3Region||
+    c.s3AddressStyle!==old.s3AddressStyle||
+    c.p2pTopology!==old.p2pTopology||
+    c.p2pRole!==old.p2pRole||
+    c.p2pStun!==old.p2pStun||
+    c.p2pRelayOnly!==old.p2pRelayOnly||
+    (showSync&&c.allowHttp!==old.allowHttp)||
+    !!input.password||
+    !!input.passphrase
+  );
+  const testSync=!!c.url&&(syncConnectionChanged||(c.autoSync&&!old.autoSync)||c.remoteHistoryKeep!==old.remoteHistoryKeep);
+  const testBackup=!!c.backupUrl&&(
+    c.backupUrl!==old.backupUrl||
+    c.backupUsername!==old.backupUsername||
+    c.backupBackend!==old.backupBackend||
+    c.backupS3Region!==old.backupS3Region||
+    c.backupS3AddressStyle!==old.backupS3AddressStyle||
+    c.backupP2pTopology!==old.backupP2pTopology||
+    c.backupP2pRole!==old.backupP2pRole||
+    c.backupP2pStun!==old.backupP2pStun||
+    c.backupP2pRelayOnly!==old.backupP2pRelayOnly||
+    (!showSync&&c.allowHttp!==old.allowHttp)||
+    !!input.backupPassword||
+    !!input.backupPhrase||
+    (c.archiveScheduled&&!old.archiveScheduled)
+  );
+  const testCollaboration=c.collaborationMode==="server"?(
+    c.collaborationMode!==old.collaborationMode||
+    c.collaborationUrl!==old.collaborationUrl||
+    c.collaborationUsername!==old.collaborationUsername||
+    (showSync&&c.allowHttp!==old.allowHttp)||
+    !!input.collabPassword||
+    !!input.collabPhrase
+  ):c.collaborationMode==="sync"?(
+    c.collaborationMode!==old.collaborationMode||
+    c.url!==old.url||
+    c.username!==old.username||
+    c.syncBackend!==old.syncBackend||
+    (showSync&&c.allowHttp!==old.allowHttp)||
+    !!input.password||
+    !!input.passphrase
+  ):false;
+  const runInitialSync=showSync&&!!c.url&&syncConnectionChanged&&c.initialSyncMode!=="merge"&&input.initialSyncPending!==false;
+  const needsRemoteJob=testSync||testBackup||testCollaboration||runInitialSync;
+  return {syncConnectionChanged,testSync,testBackup,testCollaboration,runInitialSync,needsRemoteJob};
+}
 export const isHash=(s:unknown):s is string=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
 export function portablePath(path:string):boolean{
   return !!path&&path.length<=4096&&path.split("/").every(s=>!!s&&s!=="."&&s!==".."&&!(hasControlCharacters(s)||/[\\:*?"<>|]/.test(s))&&!/[ .]$/.test(s)&&!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(s));

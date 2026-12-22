@@ -6,7 +6,7 @@ import {tmpdir} from "node:os";
 import {SyncEngine,type Source,type Scope,type Mutation,type Resolution} from "../src/sync-engine.ts";
 import {SnapshotRepository,type LocalStorageAdapter} from "../src/sync-storage.ts";
 import {WebDavRepository,RemoteChanged,type Transport} from "../src/sync-remote.ts";
-import {validateEntries,planMoves,reconcile,groupStructuralConflicts,readSyncConfig,availableSyncSchedules,backendCapabilities,limitBytes,zipInputLimit,sha256,textBytes,decodeText,INDEX_KEY,type Entry,type Change} from "../src/sync-model.ts";
+import {validateEntries,planMoves,planSyncSave,reconcile,groupStructuralConflicts,readSyncConfig,syncDefaults,availableSyncSchedules,backendCapabilities,limitBytes,zipInputLimit,sha256,textBytes,decodeText,INDEX_KEY,type Entry,type Change} from "../src/sync-model.ts";
 import {mergeNoteText} from "../src/sync-text.ts";
 import {findPluginRepo,pluginKey,profileIds,readPluginProfile,releaseManifest} from "../src/sync-plugin-model.ts";
 import {mergeWorkspaceIndex} from "../src/sync-index.ts";
@@ -899,3 +899,103 @@ test("protectNote uses flushFile and runs concurrently with non-exclusive sync, 
   const corruptRepo=new SnapshotRepository(corruptAdapter,"corrupt-store");
   await assert.rejects(corruptRepo.save({version:1,generation:0,cache:[],baselines:[],lastBackup:0,lastSync:0}),/Checkpoint write verification failed/);
 });
+test("planSyncSave avoids remote validation and initial sync when disabling sync or editing unrelated fields",()=>{
+  const base={...syncDefaults,syncBackend:"selfhost" as const,url:"https://sync.example/vault/a/",username:"alice",autoSync:true,liveSync:true,initialSyncMode:"join" as const};
+  // Disabling sync while collaborationMode was "sync" (coerced to "off") needs zero remote jobs.
+  const disableFromSync=planSyncSave({
+    previous:{...base,collaborationMode:"sync"},
+    next:{...base,url:"",autoSync:false,liveSync:false,collaborationMode:"off"},
+    section:"sync",
+    initialSyncPending:true,
+  });
+  assert.deepEqual(disableFromSync,{syncConnectionChanged:false,testSync:false,testBackup:false,testCollaboration:false,runInitialSync:false,needsRemoteJob:false});
+  // Disabling sync while independent server collaboration is active must NOT test collaboration.
+  const disableWithServerCollab=planSyncSave({
+    previous:{...base,collaborationMode:"server",collaborationUrl:"https://collab.example/vault/r/",collaborationUsername:"alice"},
+    next:{...base,url:"",autoSync:false,liveSync:false,collaborationMode:"server",collaborationUrl:"https://collab.example/vault/r/",collaborationUsername:"alice"},
+    section:"sync",
+    initialSyncPending:true,
+  });
+  assert.equal(disableWithServerCollab.testCollaboration,false);
+  assert.equal(disableWithServerCollab.testSync,false);
+  assert.equal(disableWithServerCollab.needsRemoteJob,false);
+  // Disabling sync with a backup configured must NOT test backup.
+  const disableWithBackup=planSyncSave({
+    previous:{...base,backupUrl:"https://backup.example/dav/",backupUsername:"bak"},
+    next:{...base,url:"",autoSync:false,liveSync:false,backupUrl:"https://backup.example/dav/",backupUsername:"bak"},
+    section:"sync",
+    initialSyncPending:true,
+  });
+  assert.equal(disableWithBackup.testBackup,false);
+  assert.equal(disableWithBackup.needsRemoteJob,false);
+  // Toggling allowHttp on the sync page must NOT validate backup; on backup page must NOT validate sync/collab.
+  const syncAllowHttp=planSyncSave({
+    previous:{...base,backupUrl:"https://backup.example/dav/",backupUsername:"bak"},
+    next:{...base,allowHttp:true,backupUrl:"https://backup.example/dav/",backupUsername:"bak"},
+    section:"sync",
+  });
+  assert.equal(syncAllowHttp.testSync,true);
+  assert.equal(syncAllowHttp.testBackup,false);
+  const backupAllowHttp=planSyncSave({
+    previous:{...base,backupUrl:"https://backup.example/dav/",backupUsername:"bak",collaborationMode:"server",collaborationUrl:"https://collab.example/vault/r/"},
+    next:{...base,allowHttp:true,backupUrl:"https://backup.example/dav/",backupUsername:"bak",collaborationMode:"server",collaborationUrl:"https://collab.example/vault/r/"},
+    section:"backup",
+  });
+  assert.equal(backupAllowHttp.testBackup,true);
+  assert.equal(backupAllowHttp.testSync,false);
+  assert.equal(backupAllowHttp.testCollaboration,false);
+  // Switching to manual sync while initialSyncPending must NOT run initial sync.
+  const switchManual=planSyncSave({
+    previous:base,
+    next:{...base,autoSync:false,liveSync:false},
+    section:"sync",
+    initialSyncPending:true,
+  });
+  assert.equal(switchManual.syncConnectionChanged,false);
+  assert.equal(switchManual.runInitialSync,false);
+  assert.equal(switchManual.needsRemoteJob,false);
+  // Onboarding create/join with changed URL runs testSync and initial sync when initialSyncPending is omitted or true.
+  const onboardOmitted=planSyncSave({
+    previous:{...syncDefaults,syncBackend:"selfhost"},
+    next:{...base,autoSync:false,liveSync:false},
+    section:"sync",
+    password:"secret",
+  });
+  assert.equal(onboardOmitted.syncConnectionChanged,true);
+  assert.equal(onboardOmitted.testSync,true);
+  assert.equal(onboardOmitted.runInitialSync,true);
+  assert.equal(onboardOmitted.needsRemoteJob,true);
+  const onboardDone=planSyncSave({
+    previous:{...syncDefaults,syncBackend:"selfhost"},
+    next:{...base,autoSync:false,liveSync:false},
+    section:"sync",
+    password:"secret",
+    initialSyncPending:false,
+  });
+  assert.equal(onboardDone.runInitialSync,false);
+  // Changing collaboration server URL tests collaboration only.
+  const changeCollab=planSyncSave({
+    previous:{...base,collaborationMode:"server",collaborationUrl:"https://old.example/vault/r/"},
+    next:{...base,collaborationMode:"server",collaborationUrl:"https://new.example/vault/r/"},
+    section:"sync",
+  });
+  assert.equal(changeCollab.testSync,false);
+  assert.equal(changeCollab.testCollaboration,true);
+  assert.equal(changeCollab.needsRemoteJob,true);
+});
+
+test("protectNote succeeds when job cancellation throws but fails when disposed",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"cw-protect-cancel-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const src=new MemorySource();
+  src.set("vault/note.md","hello world");
+  let jobCancelled=true,disposed=false;
+  const check=()=>{if(disposed||jobCancelled)throw Error("Job cancelled");};
+  const checkDisposed=()=>{if(disposed)throw Error("Job cancelled");};
+  const engine=new SyncEngine(src,new SnapshotRepository(new FileAdapter(dir),"store"),()=>{},check,undefined,checkDisposed);
+  await engine.protectNote("vault/note.md");
+  // Ordinary read without ignoreCancel still honors job cancellation.
+  await assert.rejects(src.read("vault/note.md").then(()=>{check();}),/Job cancelled/);
+  disposed=true;
+  await assert.rejects(engine.protectNote("vault/note.md"),/Job cancelled/);
+});
+

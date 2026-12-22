@@ -15,7 +15,7 @@ export interface Source {
    * is separate and strictly opt-in. No file contents are read here. */
   list(scope:Scope):Promise<FileStamp[]>;
   listChanges?(scope:Scope,paths:readonly string[]):Promise<FileStamp[]>;
-  read(path:string):Promise<{bytes:ArrayBuffer;mtime:number;size:number}>;
+  read(path:string,ignoreCancel?:boolean):Promise<{bytes:ArrayBuffer;mtime:number;size:number}>;
   move?(old:Entry,target:Entry,data:ArrayBuffer):Promise<boolean>;
   canApplyGroup?(paths:readonly string[]):boolean;
   apply(mutation:Mutation):Promise<boolean>; // false: defer (open or changed)
@@ -66,7 +66,7 @@ export class SyncEngine {
   private lastSafety?:Snapshot;
   private lastFullScan=0;
   private scannedScope="";
-  constructor(readonly source:Source,readonly storage:SnapshotRepository,readonly progress:Progress=()=>{},readonly check:()=>void=()=>{},readonly limits:()=>CapacityLimits=()=>defaultLimits){}
+  constructor(readonly source:Source,readonly storage:SnapshotRepository,readonly progress:Progress=()=>{},readonly check:()=>void=()=>{},readonly limits:()=>CapacityLimits=()=>defaultLimits,readonly checkDisposed:()=>void=check){}
   private get fileLimit(){return limitBytes(this.limits().maxFileMiB);}
   private assertSizes(entries:readonly Entry[]){for(const e of entries)if(e.size>this.fileLimit)throw Error("File exceeds configured limit: "+e.path);}
   get busy(){return this.running;}
@@ -277,9 +277,9 @@ export class SyncEngine {
   });}
   async protectNote(path:string){
     if(this.exclusiveStorage)throw Error("A sync or backup job is already running");
-    this.check();
+    this.checkDisposed();
     if(this.source.flushFile)await this.source.flushFile(path);else await this.source.flush();
-    const item=await this.source.read(path);
+    const item=await this.source.read(path,true);
     if(item.size>this.fileLimit)throw Error("File exceeds configured limit");
     const hash=await sha256(item.bytes);await this.storage.put(hash,item.bytes);
     await this.protectSync([{path,hash,size:item.size}]);

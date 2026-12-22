@@ -25,7 +25,7 @@ const manifest={id:fixture,name:"Sync test fixture",version:"1.0.0",minAppVersio
 const fixtureCode='module.exports=class extends require("obsidian").Plugin{async onload(){this.loadedData=await this.loadData()}}';
 const appPlugin='app.plugins.plugins["compressed-obsidian"]',controller=appPlugin+".syncController",store=appPlugin+".workspaceController.store";
 let server,count=0;
-async function step(name,fn){if(process.env.TOOLBAR_ONLY==="1"&&!name.startsWith("Registered toolbar commands")||process.env.MOBILE_SEARCH_ONLY==="1"&&!name.startsWith("Logical search and mobile tags")||process.env.WORKSPACE_HIERARCHY_ONLY==="1"&&!name.startsWith("Workspace hierarchy")||process.env.WORKSPACE_FIX_ONLY==="1"&&!name.startsWith("Workspace migration and IME")||process.env.AGENT_ONLY==="1"&&!name.startsWith("Agent collaboration")||process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
+async function step(name,fn){if(process.env.DISABLE_ONLY==="1"&&!name.startsWith("Disabling synchronization")||process.env.TOOLBAR_ONLY==="1"&&!name.startsWith("Registered toolbar commands")||process.env.MOBILE_SEARCH_ONLY==="1"&&!name.startsWith("Logical search and mobile tags")||process.env.WORKSPACE_HIERARCHY_ONLY==="1"&&!name.startsWith("Workspace hierarchy")||process.env.WORKSPACE_FIX_ONLY==="1"&&!name.startsWith("Workspace migration and IME")||process.env.AGENT_ONLY==="1"&&!name.startsWith("Agent collaboration")||process.env.OFFICE_RENDER_ONLY==="1"&&!name.startsWith("Continuous document reader")||process.env.ONBOARDING_ONLY==="1"&&!name.startsWith("First connection")||process.env.THEME_ONLY==="1"&&!name.startsWith("Theme compatibility")||process.env.ISSUES_ONLY==="1"&&!name.startsWith("Synchronization issues")||process.env.DRAFT_ONLY==="1"&&!name.startsWith("Early local edits")||process.env.EDITOR_RECOVERY_ONLY==="1"&&!name.startsWith("Mobile editor recovery")||process.env.FEATURE_ONLY==="1"&&!name.startsWith("Custom new tab")||process.env.PHYSICAL_ONLY==="1"&&!name.startsWith("Original directory")||process.env.DOCUMENT_ONLY==="1"&&!name.startsWith("Local Office")||process.env.OFFICIAL_ONLY==="1"&&!name.startsWith("Official community")||process.env.LIVE_ONLY==="1"&&!name.startsWith("Automatic near-real-time")||process.env.COLLAB_ONLY==="1"&&!name.startsWith("Rich-text")||process.env.PEER_ONLY==="1"&&!name.startsWith("Direct WebRTC"))return;await fn();console.log("PASS "+name);count++;}
 async function launch(name,mobile,initial=true,vaultName="vault"){
   const vault=join(root,name,vaultName),config=join(root,name,"config"),dir=join(vault,".obsidian","plugins",pid);let debug=await port();
   await mkdir(dir,{recursive:true});await mkdir(join(config,"obsidian"),{recursive:true});
@@ -594,6 +594,36 @@ try{
         await close(host,file);await close(host,passive);
         await settings(host,{collaborationMode:"off",autoSync:false,liveSync:false});
       }
+    }
+  });
+  await step("Rich-text collaboration recovers after sync cancel, works in server mode with initialSyncPending, and adopts on blur",async()=>{
+    const cancelFile="After cancel collab.md",serverFile="Server mode pending.md";
+    const cancelName=JSON.stringify(cancelFile),serverName=JSON.stringify(serverFile);
+    const cancelSession=controller+".collaborationFor("+cancelName+")";
+    const serverSession=controller+".collaborationFor("+serverName+")";
+    const rich='document.querySelector(".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content")';
+    try{
+      // 1) Sync job cancellation must reset cancelled and allow subsequent collab joins.
+      await settings(a,{syncBackend:"selfhost",url,allowHttp:true,username:"desktop",autoSync:false,liveSync:false,collaborationMode:"sync",collaborationName:"Cancel Recovery"});
+      await a.ev(expression("const p="+controller+".sync().catch(()=>'cancelled');"+controller+".cancel();await p;if(!app.vault.getFileByPath("+cancelName+"))await app.vault.create("+cancelName+",'After cancel body.\\n');const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+cancelName+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:true});"));
+      await wait(()=>a.ev(cancelSession+"?.editable"),"collab editable after sync cancel",20000);
+      assert.equal(await a.ev("!!"+controller+".cancelled"),false,"cancelled flag must reset after job finishes");
+      // Blur must adopt an already-reconciled staged surface cleanly.
+      await a.ev(expression("document.activeElement?.blur();"));
+      await wait(()=>a.ev(cancelSession+"?.adopted&&"+cancelSession+"?.status==='online'"),"staged collab adopted on blur",15000);
+      assert(await a.ev("!!("+rich+")?.isContentEditable"),"adopted editor is editable");
+      await close(a,cancelFile);
+      // 2) Independent collaborationMode:"server" must join even when sync URL has initialSyncPending===true.
+      await settings(a,{syncBackend:"selfhost",url:"http://127.0.0.1:1/vault/uninitialized/",initialSyncMode:"join",autoSync:false,liveSync:false,collaborationMode:"server",collaborationUrl:url,collaborationUsername:"desktop",allowHttp:true,collaborationName:"Server Mode"});
+      await a.ev(controller+".setCredentials('desktop-fixture',"+JSON.stringify(phrase)+",'collaboration')");
+      assert.equal(await a.ev(controller+".initialSyncPending"),true,"sync endpoint should still be initialSyncPending");
+      assert.equal(await a.ev(controller+".canCollaborate("+serverName+")"),true,"server collaboration mode must ignore sync initialSyncPending");
+      await a.ev(expression("if(!app.vault.getFileByPath("+serverName+"))await app.vault.create("+serverName+",'Server mode body.\\n');const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+serverName+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});document.activeElement?.blur();"));
+      await wait(()=>a.ev(serverSession+"?.adopted&&"+serverSession+"?.status==='online'"),"server mode collab online despite initialSyncPending",20000);
+      await close(a,serverFile);
+    }finally{
+      await close(a,cancelFile);await close(a,serverFile);
+      await settings(a,{url,initialSyncMode:"merge",collaborationMode:"off",autoSync:false,liveSync:false});
     }
   });
   await step("Encrypted off-device backup can be downloaded and restored independently of synchronized content",async()=>{
@@ -2400,6 +2430,79 @@ try{
     }finally{
       for(const h of [a,b])await h.ev("app.workspace.getLeavesOfType('compressed-agent-workspace').forEach(l=>l.detach())").catch(()=>{});
       await closeRunner();
+    }
+  });
+  await step("Disabling synchronization while busy or with unreachable separate collaboration saves immediately",async()=>{
+    const stallSockets=new Set();
+    const stall=createHttpServer((_req,res)=>{res.writeHead(200,{"Content-Type":"application/json"});});
+    stall.on("connection",sock=>{stallSockets.add(sock);sock.on("close",()=>stallSockets.delete(sock));});
+    await new Promise(r=>stall.listen(0,"127.0.0.1",r));
+    const stallPort=stall.address().port,deadPort=await port();
+    const stallUrl="http://127.0.0.1:"+stallPort+"/vault/slow/";
+    const deadCollabUrl="http://127.0.0.1:"+deadPort+"/vault/collab/";
+    const page="app.setting.tabContentContainer.querySelector('.compressed-sync-settings[data-section=sync]')";
+    const row=name=>"[...("+page+").querySelectorAll('.setting-item')].find(e=>e.querySelector('.setting-item-name')?.textContent==="+JSON.stringify(name)+")";
+    const button=name=>"[...("+page+").querySelectorAll('button')].find(e=>e.textContent==="+JSON.stringify(name)+")";
+    const openSync=async host=>{
+      await host.ev(expression("app.setting.open();await app.setting.openTabById('compressed-obsidian')"));
+      const entry="[...app.setting.tabContentContainer.querySelectorAll('.setting-item.mod-navigable')].find(e=>e.querySelector('.setting-item-name')?.textContent==='Synchronization')";
+      await wait(()=>host.ev("!!("+entry+")"),"disable-sync settings entry",15000);
+      await host.ev("("+entry+").click()");
+      await wait(()=>host.ev("!!"+page),"disable-sync settings page",15000);
+    };
+    const chooseOff=async host=>{
+      await host.ev(expression("const select=("+row("Synchronization method")+").querySelector('select');if(!select)throw Error('method selector missing');select.value='off';select.dispatchEvent(new Event('change',{bubbles:true}));"));
+    };
+    try{
+      const busyHost=await launch("disable-busy",false,false,"DisableBusy");
+      await settings(busyHost,{url:stallUrl,username:"desktop",syncBackend:"webdav",allowHttp:true,autoSync:true,liveSync:true,collaborationMode:"off"});
+      await busyHost.ev(expression("await "+controller+".setCredentials('secret-123456','secret-passphrase-123456','sync')"));
+      // Trigger a hung sync directly so controller.busy is true while the HTTP request stalls.
+      await busyHost.ev(expression("void "+controller+".sync().catch(()=>{});return true"));
+      await wait(()=>busyHost.ev(controller+".busy===true"),"sync enters busy state against stalled server");
+      await openSync(busyHost);
+      await chooseOff(busyHost);
+      await wait(()=>busyHost.ev("("+button("Save")+")?.disabled===false"),"Save stays enabled while sync is busy after selecting off");
+      assert.equal(await busyHost.ev("("+page+").innerText.includes('5. Save settings')"),true,"Save heading updates for disabling sync");
+      await busyHost.ev("("+button("Save")+").click()");
+      await wait(()=>busyHost.ev(controller+".settings.url===''&&!"+controller+".busy&&!"+controller+".error&&!"+controller+".fileSyncError"),"Save cancels stalled sync and clears state",10000);
+      const savedBusy=JSON.parse(await readFile(join(busyHost.vault,".obsidian","plugins",pid,"data.json"),"utf8"));
+      assert.equal(savedBusy.sync.url,"","url cleared on disk after disabling while busy");
+      assert.equal(savedBusy.sync.autoSync,false,"autoSync disabled on disk");
+      assert.equal(savedBusy.sync.liveSync,false,"liveSync disabled on disk");
+      assert.equal(savedBusy.sync.collaborationMode,"off","collaboration stays off");
+      await busyHost.ev("app.setting.close()");
+
+      // Switching from live to manual while initialSyncMode==='join' and initialSyncPending===true
+      // must save without running validation or launching initial sync.
+      const validUrl="http://127.0.0.1:"+server.address().port+"/vault/disable-collab/";
+      await settings(busyHost,{url:validUrl,username:"desktop",syncBackend:"selfhost",allowHttp:true,autoSync:true,liveSync:true,initialSyncMode:"join",collaborationMode:"off"});
+      assert.equal(await busyHost.ev(controller+".initialSyncPending"),true,"fixture has initialSyncPending");
+      await openSync(busyHost);
+      await busyHost.ev(expression("const select=("+row("When to sync")+").querySelector('select');if(!select)throw Error('schedule selector missing');select.value='manual';select.dispatchEvent(new Event('change',{bubbles:true}));"));
+      await busyHost.ev("("+button("Save")+").click()");
+      await wait(()=>busyHost.ev(controller+".settings.autoSync===false&&"+controller+".settings.liveSync===false&&!"+controller+".busy"),"Save switches live to manual without running initial sync",5000);
+      assert.equal(await busyHost.ev(controller+".settings.url"),validUrl,"url preserved when switching to manual");
+      assert.equal(await busyHost.ev(controller+".lastCompletedSync"),0,"initial sync did not run");
+      assert.equal(await busyHost.ev(controller+".error"),"","no error when switching to manual");
+      await busyHost.ev("app.setting.close()");
+
+      // Disabling sync while independent server collaboration points at an unreachable port
+      // must save immediately without calling testCollaboration or sync.
+      await settings(busyHost,{url:validUrl,username:"desktop",syncBackend:"selfhost",allowHttp:true,autoSync:false,liveSync:false,collaborationMode:"server",collaborationUrl:deadCollabUrl,collaborationUsername:"desktop"});
+      await openSync(busyHost);
+      await chooseOff(busyHost);
+      await wait(()=>busyHost.ev("("+page+").innerText.includes('Independent collaboration remains enabled')"),"copy notes independent collaboration remains enabled");
+      await busyHost.ev("("+button("Save")+").click()");
+      await wait(()=>busyHost.ev(controller+".settings.url===''&&!"+controller+".busy"),"Save disables sync without testing unreachable separate collab server",5000);
+      assert.equal(await busyHost.ev(controller+".error"),"","no validation error when disabling sync with separate collab server");
+      const savedCollab=JSON.parse(await readFile(join(busyHost.vault,".obsidian","plugins",pid,"data.json"),"utf8"));
+      assert.equal(savedCollab.sync.url,"","url cleared on disk");
+      assert.equal(savedCollab.sync.collaborationMode,"server","separate collaboration mode preserved");
+      await busyHost.ev("app.setting.close()");
+    }finally{
+      for(const sock of stallSockets)sock.destroy();
+      await new Promise(r=>stall.close(r));
     }
   });
   console.log("PASS "+count+" real-host synchronization checks (desktop and emulated phone).");

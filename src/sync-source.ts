@@ -16,7 +16,7 @@ const passiveViews=new Set(["backlink","outgoing-link","outline"]);
 export class ObsidianSyncSource implements Source{
   readonly profiles:PluginProfiles;
   constructor(readonly app:App,private workspace:()=>WorkspaceStore|undefined,private check:()=>void,approval:()=>{ids:string[];data:boolean},
-    private editOpen:(view:MarkdownView,previous:string,next:string)=>boolean,private fileLimit:()=>number=()=>limitBytes(defaultLimits.maxFileMiB)){
+    private editOpen:(view:MarkdownView,previous:string,next:string)=>boolean,private fileLimit:()=>number=()=>limitBytes(defaultLimits.maxFileMiB),private checkDisposed:()=>void=check){
     this.profiles=new PluginProfiles(app,approval,check);
   }
   private get adapter(){return this.app.vault.adapter;}
@@ -45,7 +45,7 @@ export class ObsidianSyncSource implements Source{
   async flushFile(key:string){
     const target=this.physical(key),views:MarkdownView[]=[];
     for(const leaf of this.app.workspace.getLeavesOfType("markdown"))if(leaf.view instanceof MarkdownView&&leaf.view.file?.path===target&&leaf.view.getMode()==="source")views.push(leaf.view);
-    for(const view of views){this.check();await view.save();}
+    for(const view of views){this.checkDisposed();await view.save();}
   }
   async listChanges(scope:Scope,paths:readonly string[]){
     const files=paths.filter(k=>k.startsWith("vault/")).map(k=>this.app.vault.getFileByPath(k.slice(6))).filter((f):f is TFile=>!!f);
@@ -95,11 +95,12 @@ export class ObsidianSyncSource implements Source{
     if(scope.profiles?.length)out.push(...await this.profiles.list(scope));
     return out;
   }
-  async read(key:string){
+  async read(key:string,ignoreCancel=false){
     if(pluginKey(key))return this.profiles.read(key);
     const path=this.physical(key);
     for(let attempt=0;attempt<3;attempt++){
-      this.check();const before=await this.adapter.stat(path);
+      if(ignoreCancel)this.checkDisposed();else this.check();
+      const before=await this.adapter.stat(path);
       if(before?.type!=="file")throw Error("File disappeared during scan: "+key);
       if(before.size>this.fileLimit())throw Error("File exceeds configured limit: "+key);
       const bytes=await this.adapter.readBinary(path),after=await this.adapter.stat(path);

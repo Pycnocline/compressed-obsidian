@@ -1,4 +1,5 @@
 import {observeDocuments} from "./workspace-documents";
+import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {Component,type App} from "obsidian";
 import type {Text} from "@codemirror/state";
 import type {NoteEditor} from "./obsidian-editor";
@@ -18,10 +19,13 @@ type Binding={counter:NativeCounter;original:NativeCounter["updateCount"];wrappe
 export class NoteCountBridge extends Component{
   private binding?:Binding;
   private frame?:number;
+  private recountTimer?:ReturnType<typeof scheduleTimeout>;
   private disposed=false;
   private lastRich?:NoteEditor;
   private lastDoc?:Text;
   private lastInput?:string;
+  private lastCharInput?:string;
+  private lastCharCount=0;
   private markdown?:string;
   private text="";
   constructor(private readonly app:App,private readonly active:()=>NoteEditor|undefined){super();}
@@ -40,8 +44,23 @@ export class NoteCountBridge extends Component{
   }
   readonly schedule=()=>{
     if(this.disposed||this.frame!==undefined)return;
-    this.frame=window.requestAnimationFrame(()=>{this.frame=undefined;this.refresh();});
+    this.frame=window.requestAnimationFrame(()=>{this.frame=undefined;this.refresh(false);});
   };
+  private scheduleRecount(delay=250){
+    if(this.disposed)return;
+    cancelTimeout(this.recountTimer);
+    this.recountTimer=scheduleTimeout(()=>{
+      this.recountTimer=undefined;
+      if(!this.disposed)this.refresh(true);
+    },delay);
+  }
+  private countChars(text:string):number{
+    if(text===this.lastCharInput)return this.lastCharCount;
+    const count=visibleCharacterCount(text);
+    this.lastCharInput=text;
+    this.lastCharCount=count;
+    return count;
+  }
   private source(editor:NoteEditor){
     const selected=editor.countSelection;
     if(selected)return selected;
@@ -57,19 +76,26 @@ export class NoteCountBridge extends Component{
     if(b.counter.updateCount===b.wrapper)b.counter.updateCount=b.original;
     this.binding=undefined;
   }
-  private refresh(){
+  private refresh(allowHeavy=false){
     const native=this.nativeCounter();
     if(native!==this.binding?.counter){
       this.restore();this.lastInput=undefined;
       if(native){
         const original=native.updateCount;
-        const update=(counter:NativeCounter,value:string)=>{
+        const update=(counter:NativeCounter,value:string,heavy:boolean)=>{
           const editor=this.active();
           if(!editor||this.disposed){this.lastRich=undefined;this.lastInput=undefined;return original.call(counter,value);}
-          const text=this.source(editor);this.lastRich=editor;this.lastInput=text;original.call(counter,text);counter.charCount=visibleCharacterCount(text);counter.updateDisplay();counter.updateMobileFileInfo?.();
+          const selected=editor.countSelection;
+          if(!selected&&!heavy&&editor===this.lastRich&&editor.countDoc!==this.lastDoc&&editor.countDoc.length>=2000){
+            this.scheduleRecount(250);
+            return;
+          }
+          cancelTimeout(this.recountTimer);this.recountTimer=undefined;
+          const text=selected||this.source(editor);
+          this.lastRich=editor;this.lastInput=text;original.call(counter,text);counter.charCount=this.countChars(text);counter.updateDisplay();counter.updateMobileFileInfo?.();
         };
         const wrapper=function(this:NativeCounter,value:string){
-          update(this,value);
+          update(this,value,false);
         };
         native.updateCount=wrapper;this.binding={counter:native,original,wrapper};
       }
@@ -77,15 +103,28 @@ export class NoteCountBridge extends Component{
     const editor=this.active();
     if(!native)return;
     if(editor){
-      const text=this.source(editor);
-      if(editor!==this.lastRich||text!==this.lastInput)native.updateCount(text);
+      const selected=editor.countSelection;
+      if(!selected&&!allowHeavy&&editor===this.lastRich&&editor.countDoc!==this.lastDoc&&editor.countDoc.length>=2000){
+        this.scheduleRecount(250);
+        return;
+      }
+      cancelTimeout(this.recountTimer);this.recountTimer=undefined;
+      const text=selected||this.source(editor);
+      if(editor!==this.lastRich||text!==this.lastInput){
+        const original=this.binding?.original;
+        if(original){
+          this.lastRich=editor;this.lastInput=text;original.call(native,text);native.charCount=this.countChars(text);native.updateDisplay();native.updateMobileFileInfo?.();
+        }else native.updateCount(text);
+      }
     }else if(this.lastRich){
+      cancelTimeout(this.recountTimer);this.recountTimer=undefined;
       this.lastRich=undefined;this.lastInput=undefined;
       void native.onFileOpen?.();
     }
   }
   onunload(){
     this.disposed=true;if(this.frame!==undefined)window.cancelAnimationFrame(this.frame);
+    cancelTimeout(this.recountTimer);this.recountTimer=undefined;
     const counter=this.binding?.counter;this.restore();void counter?.onFileOpen?.();
   }
 }

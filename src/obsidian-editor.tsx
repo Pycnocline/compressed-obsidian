@@ -50,6 +50,7 @@ interface RenderSurface {
   draftBase?:string;
   mirrorTimer?:ReturnType<typeof scheduleTimeout>;
   reconcileTimer?:ReturnType<typeof scheduleTimeout>;
+  adoptTimer?:ReturnType<typeof scheduleTimeout>;
   reconcileSince?:number;
   lastLocalMarkdown?:string;
   lastRoomMarkdown?:string;
@@ -139,6 +140,8 @@ export class NoteEditor {
     document.addEventListener("pointerdown", this.beginChoiceInteraction, true);
     document.addEventListener("pointerup", this.endToolbarInteraction, true);
     document.addEventListener("pointercancel", this.endToolbarInteraction, true);
+    document.addEventListener("focusin", this.checkStageAdoption, true);
+    document.defaultView?.addEventListener("blur", this.checkStageAdoption);
     this.toolbarSlot.addEventListener("focusin", this.activate);
     this.contentLabel = document.createElement("span");
     this.contentLabel.id = `compressed-note-content-${++labelCount}`;
@@ -336,6 +339,10 @@ export class NoteEditor {
     event.preventDefault();
   };
 
+  private readonly checkStageAdoption = (): void => {
+    if (this.stagedSurface?.snapshot.collaboration?.editable && !this.inputEngaged) this.schedule();
+  };
+
   private readonly endToolbarInteraction = (): void => {
     if (!this.toolbarInteracting) return;
     cancelTimeout(this.toolbarReleaseTimer);
@@ -343,6 +350,7 @@ export class NoteEditor {
     this.toolbarReleaseTimer = scheduleTimeout(() => {
       this.toolbarInteracting = false;
       this.syncKeyboardFocus();
+      if (this.stagedSurface) this.schedule();
       if (this.settings().format.trigger==="blur" && this.dirtyPath && !this.editorEngaged()) void this.format(false);
     }, 200);
   };
@@ -352,9 +360,20 @@ export class NoteEditor {
   };
 
   private readonly keyboardChanged = (): void => {
-    const win = this.host.ownerDocument.defaultView;
-    const height = Number.parseFloat(win?.getComputedStyle(this.host.ownerDocument.documentElement).getPropertyValue("--keyboard-height") || "0");
+    const doc = this.host.ownerDocument;
+    const mobile = Platform.isMobile || doc.body.classList.contains("is-mobile");
+    if (!mobile) {
+      if (this.keyboardWasVisible) {
+        this.keyboardWasVisible = false;
+        this.host.classList.remove("compressed-keyboard-inset");
+        this.syncKeyboardFocus();
+      }
+      return;
+    }
+    const win = doc.defaultView;
+    const height = Number.parseFloat(win?.getComputedStyle(doc.documentElement).getPropertyValue("--keyboard-height") || "0");
     const visible = height > 0;
+    if (visible === this.keyboardWasVisible) return;
     // Native dismissal may briefly report zero during resize/rotation.
     // Never blur an editor just because the reported keyboard inset changed.
     // Explicit dismissal and genuine focusout are handled separately.
@@ -621,11 +640,20 @@ export class NoteEditor {
     if(becameRich)this.richReady();
   }
   private destroySurface(surface:RenderSurface){
-    surface.observer?.disconnect();cancelTimeout(surface.mirrorTimer);cancelTimeout(surface.reconcileTimer);surface.reconcileTimer=undefined;surface.reconcileSince=undefined;
+    surface.observer?.disconnect();cancelTimeout(surface.mirrorTimer);cancelTimeout(surface.reconcileTimer);cancelTimeout(surface.adoptTimer);surface.reconcileTimer=undefined;surface.adoptTimer=undefined;surface.reconcileSince=undefined;
     surface.element.remove();surface.toolbar.remove();
     // Each React root owns a distinct container and portal. Delayed cleanup
     // of a previous mode/file can never clear the next editor's DOM.
     queueMicrotask(()=>surface.root.unmount());
+  }
+  private watchStageAdoption(staged:RenderSurface){
+    if(staged.adoptTimer!==undefined||this.destroyed||this.stagedSurface!==staged)return;
+    staged.adoptTimer=scheduleTimeout(()=>{
+      staged.adoptTimer=undefined;
+      if(this.destroyed||this.stagedSurface!==staged||!staged.snapshot.collaboration?.editable)return;
+      if(!this.inputEngaged)this.schedule();
+      else this.watchStageAdoption(staged);
+    },400);
   }
   private dropActive(){
     const active=this.activeSurface;this.activeSurface=undefined;
@@ -644,11 +672,17 @@ export class NoteEditor {
   private scheduleStageReconcile(active:RenderSurface,staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
     const session=staged.snapshot.collaboration,local=active.bridge,room=staged.bridge;
     if(!session?.editable||!local||!room||staged.draftBase===undefined)return;
+    if(!this.inputEngaged&&session.draftConnected&&this.syncedDoc===this.cm.state.doc&&local.markdown()===staged.lastLocalMarkdown&&room.markdown()===staged.lastRoomMarkdown){
+      cancelTimeout(staged.reconcileTimer);staged.reconcileTimer=undefined;staged.reconcileSince=undefined;
+      this.adoptStage(staged,view,settings);
+      return;
+    }
     if(!session.draftConnected||!this.inputEngaged){
       cancelTimeout(staged.reconcileTimer);staged.reconcileTimer=undefined;staged.reconcileSince=undefined;
       this.reconcileStage(active,staged,view,settings);
       return;
     }
+    if(session.draftConnected&&this.inputEngaged)this.watchStageAdoption(staged);
     const localMd=local.markdown(),roomMd=room.markdown();
     if(localMd===staged.lastLocalMarkdown&&roomMd===staged.lastRoomMarkdown)return;
     const remoteChanged=roomMd!==staged.lastRoomMarkdown;
@@ -710,6 +744,8 @@ export class NoteEditor {
       staged.lastRoomMarkdown=room.markdown();
       if(!this.inputEngaged&&this.syncedDoc===this.cm.state.doc){
         this.adoptStage(staged,view,settings);
+      }else if(session.draftConnected){
+        this.watchStageAdoption(staged);
       }
     }catch(error){
       session.abort(tr("Could not safely merge the local draft: ","无法安全合并本地修改：")+String(error),true);
@@ -719,7 +755,7 @@ export class NoteEditor {
   private adoptStage(staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
     const previous=this.activeSurface;
     const savedTop=this.scroller.scrollTop;
-    this.stagedSurface=undefined;staged.observer?.disconnect();cancelTimeout(staged.mirrorTimer);cancelTimeout(staged.reconcileTimer);staged.reconcileTimer=undefined;staged.reconcileSince=undefined;
+    this.stagedSurface=undefined;staged.observer?.disconnect();cancelTimeout(staged.mirrorTimer);cancelTimeout(staged.reconcileTimer);cancelTimeout(staged.adoptTimer);staged.reconcileTimer=undefined;staged.adoptTimer=undefined;staged.reconcileSince=undefined;
     staged.observer=new MutationObserver(()=>{if(this.activeSurface===staged&&!this.surfaceContent(staged))this.schedule();});
     staged.observer.observe(staged.element,{childList:true,subtree:true});
     // Reveal the staged surface BEFORE removing the previous one so the
@@ -906,6 +942,8 @@ export class NoteEditor {
     this.host.ownerDocument.removeEventListener("pointerdown", this.beginChoiceInteraction, true);
     this.host.ownerDocument.removeEventListener("pointerup", this.endToolbarInteraction, true);
     this.host.ownerDocument.removeEventListener("pointercancel", this.endToolbarInteraction, true);
+    this.host.ownerDocument.removeEventListener("focusin", this.checkStageAdoption, true);
+    this.host.ownerDocument.defaultView?.removeEventListener("blur", this.checkStageAdoption);
     this.deactivate();
     this.host.removeEventListener("focusin", this.activate);
     for (const surface of [this.host, this.toolbarSlot, this.cm.dom]) {

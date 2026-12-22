@@ -131,4 +131,36 @@ describe("client performance optimization invariants",()=>{
     assert.ok(adapterB.checkpointWrites<=1,`expected <=1 checkpoint write on single-file pull, got ${adapterB.checkpointWrites}`);
     assert.equal(decodeText(srcB.files.get("vault/note.md")!.bytes),"v2");
   });
+
+  it("matches Intl.Segmenter exactly across ASCII, CJK, emoji, accents, Hangul, and surrogate pairs",()=>{
+    const Seg=(Intl as typeof Intl&{Segmenter?:new(locale?:string,options?:{granularity:"grapheme"})=>{segment:(value:string)=>Iterable<unknown>}}).Segmenter;
+    const reference=(text:string)=>{
+      const seg=Seg?new Seg(undefined,{granularity:"grapheme"}):undefined;
+      let count=0;
+      for(const line of text.split(/\r\n|[\n\r\u2028\u2029]/)){
+        if(!line.trim())continue;
+        count+=seg?Array.from(seg.segment(line)).length:Array.from(line).length;
+      }
+      return count;
+    };
+    const samples=[
+      "Hello, world! 123\tfoo",
+      "中文测试，全角标点！（）",
+      "Mixed 中文 and ASCII 123.",
+      "Emoji: 👨‍👩‍👧‍👦 👍🏽 🇺🇸 😀",
+      "Combining: e\u0301 a\u0300\u0323",
+      "Hangul: 한글 테스트 안녕하세요",
+      "Surrogates: 𠜎 𝄞",
+      "Line 1\n\n   \nLine 2\r\n👨‍💻",
+    ];
+    for(const sample of samples){
+      assert.equal(visibleCharacterCount(sample),reference(sample),`mismatch for ${JSON.stringify(sample)}`);
+    }
+    const longText=Array.from({length:300},(_,i)=>`Paragraph ${i}: 中文测试 Lorem ipsum dolor sit amet, bold, italic, code_${i}.`).join("\n");
+    const t0=performance.now();
+    const fastCount=visibleCharacterCount(longText);
+    const elapsed=performance.now()-t0;
+    assert.equal(fastCount,reference(longText));
+    assert.ok(elapsed<50,`expected fast count <50ms for 300 paragraphs, got ${elapsed.toFixed(2)}ms`);
+  });
 });
