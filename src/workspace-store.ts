@@ -4,7 +4,7 @@ import {isStorageIdentifier,type SearchMode} from "./workspace-search-model";
 import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView, type WorkspaceLeaf } from "obsidian";
 import { ASSET_ROOT, INDEX_PATH, NOTE_ROOT, WORKSPACE_ROOT, collectionResources, contentHash, defaultProject, readProject, defaultQuery, defaultView, hasQuery, isManagedNote, isMetadata, isSyncRecovery, legacyId, managedAssetHash, managedId, matchesRule, mergeIndex, newId, readIndex, resourceKind, safeExtension, safeName, validTitle, visibleResources, wouldCycle, type Appearance, type CollectionKind, type CollectionRecord, type ProjectDetails, type ProjectTask, type Resource, type ResourceRecord, type ScopeRecord, type SessionState, type ViewConfig, type WorkspaceIndex } from "./workspace-model";
 import {dayKey} from "./dashboard-model";
-import {tagValues,editSourceTag} from "./workspace-tags";
+import {tagValues,editSourceTag,editSourceProperties} from "./workspace-tags";
 import { parseShortcut } from "./link/shortcut";
 import { defaults, tr, type EditorSettings } from "./settings";
 
@@ -806,11 +806,11 @@ export class WorkspaceStore extends Component {
     const next={...r,...patch,updated:this.tick()};this.setResource(next);this.saveResource(next);await this.flush();this.changed();
   }
   toggleShortcut(id:string){const list=this.view(ROOT_SCOPE).shortcutIds;this.setView(ROOT_SCOPE,{shortcutIds:list.includes(id)?list.filter(x=>x!==id):[...list,id]});}
-  tagMutation?:(file:TFile,edit:(source:string)=>string)=>Promise<void>;
+  propertyMutation?:(file:TFile,edit:(source:string)=>string)=>Promise<void>;
   private async updateTag(id:string,tag:string,remove:boolean){
     this.requireWritable();const file=this.fileFor(id);if(!file||file.extension!=="md")throw Error("Missing Markdown note");
     const edit=(source:string)=>editSourceTag(source,tag,remove);
-    if(this.tagMutation)await this.tagMutation(file,edit);
+    if(this.propertyMutation)await this.propertyMutation(file,edit);
     else{
       for(const leaf of this.app.workspace.getLeavesOfType("markdown")){const v=leaf.view as MarkdownView;if(v.file===file)await v.save();}
       await this.app.vault.process(file,edit);
@@ -1032,15 +1032,14 @@ export class WorkspaceStore extends Component {
     const r=this.resources.get(id),file=this.fileFor(id);if(!r||!file)throw Error("Resource unavailable");
     const value=title.trim();
     if(file.extension==="md"){
-      for(const leaf of this.app.workspace.getLeavesOfType("markdown")){
-        const view=leaf.view as MarkdownView;if(view.file===file)await view.save();
-      }
-      await this.app.fileManager.processFrontMatter(file,(frontmatter:DataRecord)=>{
+      const edit=(source:string)=>editSourceProperties(source,frontmatter=>{
         const old=typeof frontmatter.title==="string"?frontmatter.title:r.title;
         const aliases=isList(frontmatter.aliases)?frontmatter.aliases:typeof frontmatter.aliases==="string"?[frontmatter.aliases]:[];
         frontmatter.title=value;
         frontmatter.aliases=unique([...aliases.filter((x:unknown):x is string=>typeof x==="string"),...(old?[old]:[]),value]);
       });
+      if(this.propertyMutation)await this.propertyMutation(file,edit);
+      else await this.app.vault.process(file,edit);
     }
     const current=this.resources.get(id)||r;
     const updated={...current,title:value,updated:this.tick()};

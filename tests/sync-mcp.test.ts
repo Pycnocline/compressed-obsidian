@@ -397,7 +397,11 @@ describe("sync-server MCP Streamable HTTP & OAuth 2.1",()=>{
       assert.equal(plainCreate.json.result.isError,false);
 
       // Connect simulated Obsidian client over /vault/notes/realtime.
-      const rc=await deriveRoomCrypto(key,"notes","Collab/Doc.md");
+      // An explicit replacement keeps the path but isolates old room state.
+      const room=crypto.randomUUID().replaceAll("-","");
+      const beforeRoom=await repo.head();
+      await repo.commit(beforeRoom,beforeRoom.entries.map(e=>e.path==="vault/Collab/Doc.md"?{...e,room}:e));
+      const rc=await deriveRoomCrypto(key,"notes","Collab/Doc.md\n"+room);
       let ws:WebSocket|undefined;
       let aw:Awareness|undefined;
       let peerAw:Awareness|undefined;
@@ -511,6 +515,7 @@ describe("sync-server MCP Streamable HTTP & OAuth 2.1",()=>{
         const updatedEntry=newHead.entries.find(e=>e.path==="vault/Collab/Doc.md")!;
         const updatedMd=Buffer.from(await repo.getBlob(updatedEntry,newHead.salt)).toString("utf8");
         assert.match(updatedMd,/Dormant note line/);
+        assert.equal(updatedEntry.room,room);
 
         // Replaying room log contains updatedMd's projectionHash (zero sourceMismatch!).
         const logRaw=await readFile(join(root,"notes",".realtime",rc.room+".jsonl"),"utf8");

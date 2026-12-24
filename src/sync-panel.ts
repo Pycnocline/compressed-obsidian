@@ -556,6 +556,17 @@ export class SyncSettingsView {
           }else if(state.protected){
             row.descEl.createDiv({text:tr("Collaboration was interrupted. Resume it or back up and sync.","协作已中断，可继续协作或备份并同步。")});
             if(state.exists&&c.settings.collaborationMode!=="off")row.addButton(b=>b.setButtonText(tr("Continue collaboration","继续协作")).setDisabled(c.busy||this.unsaved).onClick(()=>void this.run(()=>c.resumeProtectedCollaboration(owner),()=>{(this.app as App&{setting?:{close():void}}).setting?.close();})));
+            const choice=protection?.choice;
+            if(choice&&!r.joining&&state.exists&&path===protectedKey){
+              row.descEl.createDiv({text:tr("Local ","本地 ")+fmt(choice.local!.size)+" · "+tr("Cloud file ","云端文件 ")+fmt(choice.remote!.size)});
+              for(const keep of ["local","remote"] as const){
+                const local=keep==="local";
+                const label=local?tr("Replace cloud with local","用本地替换云端"):tr("Replace local with cloud","用云端替换本地");
+                const detail=local?tr("Upload this device’s note over the synced cloud file.","将本机这篇笔记覆盖到云端同步文件。"):tr("Overwrite this device’s note with the synced cloud file.","使用云端同步文件覆盖本机这篇笔记。");
+                const room=local&&c.settings.syncBackend==="selfhost"&&c.settings.collaborationMode!=="server"?tr(" A new collaboration room will start. Finish editing on other devices and sync them before reopening."," 将启用新协作房间。请先结束其他设备上的协作，再同步并重新打开。"):"";
+                row.addButton(b=>b.setButtonText(label).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,label,owner+" · "+detail+tr(" Both file versions will be backed up locally and this note’s tabs closed."," 操作会在本机备份两个文件版本并关闭此笔记的标签页。")+room,()=>c.replaceProtectedNote(choice,keep))));
+              }
+            }
             row.addButton(b=>b.setButtonText(state.exists?tr("Back up and sync","备份并同步"):tr("Recover missing file","恢复缺失文件")).setDisabled(c.busy||this.unsaved).onClick(()=>confirm(this.app,tr("Resume normal file synchronization","恢复普通文件同步"),state.exists?tr("Back up local edits and resume file sync.","备份本地修改后继续同步。"):tr("Restore the missing file from the remote repository.","从远端恢复缺失文件。"),async()=>{await c.releaseProtectedNote(owner);await c.sync();})));
           }
         }
@@ -653,7 +664,7 @@ export class SyncSettingsView {
   private renderBackups(){
     this.backupEl.empty();if(!this.rows.length)this.backupEl.createEl("p",{text:tr("No backups yet.","尚无备份。")});
     for(const s of this.rows.slice(0,this.backupLimit)){
-      const reason:Record<string,string>={manual:tr("Manual","手动"),scheduled:tr("Scheduled","定时"),"before-sync":tr("Before sync","同步前"),"conflict-local":tr("Conflict — local version","冲突保护 · 本地版本"),"conflict-remote":tr("Conflict — remote version","冲突保护 · 远端版本"),"before-restore":tr("Before restore","恢复前"),"remote-history":tr("Remote version","远端版本"),"remote-backup":tr("Off-device backup","异地备份"),imported:tr("Imported","导入")};
+      const reason:Record<string,string>={manual:tr("Manual","手动"),scheduled:tr("Scheduled","定时"),"before-sync":tr("Before sync","同步前"),"collaboration-room":tr("Collaboration room at interruption","协作中断时的房间版本"),"conflict-local":tr("Conflict — local version","冲突保护 · 本地版本"),"conflict-remote":tr("Conflict — remote version","冲突保护 · 远端版本"),"before-restore":tr("Before restore","恢复前"),"remote-history":tr("Remote version","远端版本"),"remote-backup":tr("Off-device backup","异地备份"),imported:tr("Imported","导入")};
       const row=new Setting(this.backupEl).setName(date(s.created)+" · "+(reason[s.reason]??s.reason)).setDesc(s.count+tr(" files · "," 个文件 · ")+fmt(s.bytes));
       this.button(row,tr("Verify","校验"),()=>void this.run(()=>this.controller.verify(s.id),()=>{new Notice(tr("Backup verified.","备份完整性验证通过。"));}));
       this.button(row,tr("Browse / restore","浏览 / 恢复"),()=>void this.run(()=>this.controller.snapshotInfo(s.id),snapshot=>this.browse(snapshot)));

@@ -21,7 +21,7 @@ export function realtimeUrl(value:string,allowHttp:boolean){
   if(!/^\/vault\/[a-zA-Z0-9_-]{1,80}\/$/.test(url.pathname))throw Error("Real-time service must be a dedicated /vault/<name>/ URL");
   url.protocol=url.protocol==="https:"?"wss:":"ws:";url.pathname+="realtime";return url.href;
 }
-export type RealtimeConfig={url:string;allowHttp:boolean;username:string;password:string;passphrase:string;document:string;displayName:string};
+export type RealtimeConfig={url:string;allowHttp:boolean;username:string;password:string;passphrase:string;document:string;displayName:string;publishedHash?:string};
 export interface CollabCache{read():Promise<string|undefined>;write(data:string):Promise<void>;}
 const ROOM_CRYPTO_CACHE_LIMIT=64;
 const roomCryptoCache=new Map<string,RoomCrypto>();
@@ -110,6 +110,7 @@ export class CollaborationSession {
   private currentMarkdown?:()=>string;
   private acceptedSource=false;
   sourceMismatch=false;
+  onSourceMismatch?:(markdown:string)=>Promise<void>;
   private latestProjection?:string;
   private recordedProjection?:string;
   private projectionTimer?:ReturnType<typeof scheduleTimeout>;
@@ -230,13 +231,25 @@ export class CollaborationSession {
   /** A known historical Markdown projection can safely be replaced by the
    * newer CRDT state. A separately edited file is not a CRDT operation.
    * Never silently import an old room over that unrecognized local text. */
-  private async verifySource(socket?:WSLike){
+  // A long-lived room can evict the very revision still published in file
+  // sync. Yjs keeps the deleted map key across GC and compaction. Only trust
+  // a tombstone from the server replay, for the exact acknowledged file.
+  private async retiredPublishedRevision(){
+    if(!this.config.publishedHash||this.projections.has(this.initialHash))return false;
+    const item=this.projections._map?.get(this.initialHash);
+    return !!item?.deleted&&item.parent===this.projections&&item.parentSub===this.initialHash&&
+      await sha256(textBytes(this.initialSource))===this.config.publishedHash;
+  }
+  private async verifySource(socket?:WSLike,retired=false){
     if(this.acceptedSource)return;
     // Give the Lexical projection/export transaction a microtask turn.
     await Promise.resolve();
     if(this.closed||socket&&!this.current(socket))return;
-    if(!this.projections.has(this.initialHash)&&normalizeProjection(this.currentMarkdown?.()??"")!==normalizeProjection(this.initialSource)){
+    const known=retired||this.projections.has(this.initialHash);
+    const projection=known?undefined:this.currentMarkdown?.();
+    if(!known&&normalizeProjection(projection??"")!==normalizeProjection(this.initialSource)){
       this.sourceMismatch=true;
+      if(projection?.trim())await this.onSourceMismatch?.(projection);
       throw Error("The local Markdown does not match a recorded collaboration revision. The local file has been preserved; reconcile the file and room before joining.");
     }
     this.acceptedSource=true;
@@ -367,6 +380,8 @@ export class CollaborationSession {
         for(const frame of this.replayFrames)Y.applyUpdate(this.doc,frame,REMOTE);
       },REMOTE);
       this.replayFrames=[];
+      const retired=!this.acceptedSource&&await this.retiredPublishedRevision();
+      if(!this.current(socket))return;
       if(this.cached){
         if(!received||received.length!==this.cached.length||!this.cached.every((byte,i)=>byte===received[i])){
           Y.applyUpdate(this.doc,this.cached,CACHE);this.dirty=true;
@@ -374,7 +389,7 @@ export class CollaborationSession {
         this.cached=undefined;
       }
       if(!this.doc.get("root",Y.XmlText).length)throw Error("Collaboration replay contains no document root");
-      await this.verifySource(socket);
+      await this.verifySource(socket,retired);
       if(!this.current(socket))return;
       this.clearWatchdog();this.retry=this.timing.retry;this.connectionFailure=undefined;this.phase="online";
       this.ready=true;this.initialized=true;this.provisionalSeed=undefined;

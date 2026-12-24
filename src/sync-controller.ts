@@ -16,7 +16,7 @@ import {cloudTransport,cloudFolder,initializeCloud,recoverCloudGc,type CloudKind
 import {webdavMaintenance} from "./sync-webdav";
 import {s3Transport,s3Maintenance} from "./sync-s3";
 import {pluginKey} from "./sync-plugin-model";
-import {INDEX_KEY,archiveUrl,normalizeRemoteUrl,selfHostBase,limitBytes,sha256,textBytes,validKey,readSyncConfig,type SyncConfig,type Change} from "./sync-model";
+import {INDEX_KEY,archiveUrl,normalizeRemoteUrl,selfHostBase,limitBytes,sha256,textBytes,validKey,readSyncConfig,type SyncConfig,type Change,type ConflictChoice} from "./sync-model";
 import {isSyncRecovery} from "./workspace-model";
 import type {WorkspaceStore} from "./workspace-store";
 import {tr} from "./settings";
@@ -260,7 +260,9 @@ export class SyncController extends Component{
       const purpose=custom?"collaboration":"sync",url=custom?config.collaborationUrl:config.url,username=custom?config.collaborationUsername:config.username;
       realtimeUrl(url,config.allowHttp);
       const credentials=await this.credentials(config,purpose,false,false);
-      const document=this.paused.get(path)||path;
+      const published=custom?undefined:this.engine.publishedEntry(this.syncBaselineUrl(config),"vault/"+path);
+      const room=published?.room;
+      const document=this.paused.get(path)||(room?path+"\n"+room:path);
       const valid=()=>!this.disposed&&generation===this.collaborationGeneration&&this.editingViews(path).length===1&&this.editingViews(path)[0]===view&&!!this.editor(view)?.richActive&&(!automatic||this.app.workspace.getActiveViewOfType(MarkdownView)===view);
       if(!valid())return false;
       if(this.storageExclusiveRunning){if(automatic)return false;throw Error(tr("A job is already running.","已有任务正在运行。"));}
@@ -272,10 +274,14 @@ export class SyncController extends Component{
         if(!hadProtection){this.paused.delete(path);await this.persistPaused();}
         return false;
       }
-      const session=new CollaborationSession({url,allowHttp:config.allowHttp,username,password:credentials.password,passphrase:credentials.passphrase,document,displayName:config.collaborationName||username},room=>{
+      const session=new CollaborationSession({url,allowHttp:config.allowHttp,username,password:credentials.password,passphrase:credentials.passphrase,document,publishedHash:published?.hash,displayName:config.collaborationName||username},room=>{
         const cache=this.collaborationDir+"/"+room+".state",a=this.app.vault.adapter;
         return {read:async()=>await a.exists(cache)?a.read(cache):undefined,write:async data=>{await this.ensureCollaborationDir();await a.write(cache,data);}};
       });
+      session.onSourceMismatch=async markdown=>{
+        try{await this.engine.protectRoomProjection("vault/"+path,markdown);}
+        catch(error){this.reportCollaborationError(tr("Could not back up the collaboration version: ","无法备份协作版本：")+String(error));}
+      };
       const previousAttempt=this.autoJoinFailures.get(path)?.attempt??0;
       this.autoJoinFailures.delete(path);
       session.onDispose=confirmed=>{
@@ -283,17 +289,34 @@ export class SyncController extends Component{
         this.collaboration.delete(path);
         if(session.sourceMismatch||session.suspendOnFailure){
           this.suspended.add(path);
-          this.reportCollaborationError(session.sourceMismatch?tr("Local Markdown differs from the recorded collaboration revisions. The local note was retained; automatic collaboration is paused for this note.","本地 Markdown 与协作房间的已记录版本不一致。已保留本地笔记，并暂停该笔记的自动协作。"):tr("The local editor remains available. Collaboration paused: ","本地编辑器仍可使用，协作已暂停：")+session.failure);
+          this.reportCollaborationError(session.sourceMismatch?tr("Local Markdown differs from the recorded collaboration revisions. The local note was retained; automatic collaboration is paused for this note.","本地笔记与协作记录不一致，已暂停协作并保留本地笔记。请同步后在「同步问题」中选择版本。"):tr("The local editor remains available. Collaboration paused: ","本地编辑器仍可使用，协作已暂停：")+session.failure);
         }else if(session.failure){
           const attempt=(session.initialized?0:previousAttempt)+1,delay=Math.min(60000,2000*2**Math.min(5,attempt-1));
           this.autoJoinFailures.set(path,{until:Date.now()+delay,attempt,reason:session.failure});
           if(attempt===1)this.reportCollaborationError(tr("The local editor remains available. Collaboration connection failed: ","本地编辑器仍可使用，协作连接失败：")+session.failure);
         }else this.autoJoinFailures.delete(path);
-        if(confirmed||!session.adopted&&!session.hasMergedDraft&&!hadProtection){this.paused.delete(path);void this.persistPaused().catch(e=>this.reportCollaborationError(e));}
+        if(confirmed||!session.adopted&&!session.hasMergedDraft&&!hadProtection&&(!session.sourceMismatch||custom)){this.paused.delete(path);void this.persistPaused().catch(e=>this.reportCollaborationError(e));}
         this.engine.mark("vault/"+path);this.queueChange();this.collaborationChanged();this.emit();this.scheduleAutoCollaboration();
       };
       this.collaboration.set(path,session);this.collaborationChanged();this.emit();return true;
     }finally{this.joining.delete(path);this.emit();}
+  }
+  async replaceProtectedNote(choice:ConflictChoice,keep:"local"|"remote"){
+    const path=choice.path.slice(6);
+    const valid=()=>this.report?.deferredDetails?.some(d=>d.choice===choice)&&this.paused.has(path)&&!this.collaboration.has(path)&&!this.joining.has(path);
+    await this.job(tr("Recovering protected note","正在恢复受保护笔记"),async()=>{
+      if(!valid())throw Error(tr("The issue changed. Sync again.","问题状态已变化，请重新同步。"));
+      await this.closeSyncNote(path);
+      const remote=await this.remote();
+      if(!valid())throw Error(tr("The issue changed. Sync again.","问题状态已变化，请重新同步。"));
+      const document=this.paused.get(path)!;
+      await this.engine.replaceProtected(remote,choice,keep,this.config.syncBackend==="selfhost"&&this.config.collaborationMode!=="server");
+      this.paused.delete(path);
+      try{await this.persistPaused();}catch(error){this.paused.set(path,document);throw error;}
+      this.suspended.delete(path);this.autoJoinFailures.delete(path);
+      this.engine.mark(choice.path);this.queueChange();
+    },true,true);
+    return this.sync();
   }
   async releaseProtectedNote(path:string){
     await this.loadPaused();
@@ -894,7 +917,7 @@ export class SyncController extends Component{
       const scope={config:config.syncConfig,plugins:false,profiles:config.profilePlugins,profileData:config.profileData};
       const run=async(selected?:Resolution,full=false,delta=false)=>{
         for(let retry=0;;retry++){
-          try{return await this.engine.sync(remote,scope,selected,full,delta,config.mergeNotes,()=>false,key=>key.startsWith("vault/")&&(this.paused.has(key.slice(6))||this.joining.has(key.slice(6))),config.initialSyncMode);}
+          try{return await this.engine.sync(remote,scope,selected,full,delta,config.mergeNotes,()=>false,key=>key.startsWith("vault/")&&(this.paused.has(key.slice(6))||this.joining.has(key.slice(6))),config.initialSyncMode,key=>this.paused.has(key.slice(6))&&!this.collaboration.has(key.slice(6))&&!this.joining.has(key.slice(6)));}
           catch(error){if(selected||!(error instanceof RemoteChanged)||retry>=2)throw error;this.checkCancelled();delta=true;full=false;}
         }
       };

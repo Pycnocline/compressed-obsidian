@@ -794,7 +794,7 @@ export class NoteEditor {
     if (next === previous) return;
     this.writing = true;
     try {
-      this.cm.dispatch({ changes: textChange(previous, next), userEvent: "input.type" });
+      this.cm.dispatch({ changes: textChange(previous, next), userEvent: "input.type", ...(snapshot.collaboration?{filter:false}:{}) });
     } finally {
       this.writing = false;
     }

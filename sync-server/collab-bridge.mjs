@@ -626,6 +626,13 @@ function commonPrefixSuffixDiff(previous,next){
   return {index:start,delLen:oldEnd-start,insert:next.slice(start,newEnd)};
 }
 
+// Only called with a hash computed from the authenticated file head.
+function knowsPublishedProjection(map,hash){
+  if(map.has(hash))return true;
+  const item=map._map?.get(hash);
+  return !!item?.deleted&&item.parent===map&&item.parentSub===hash;
+}
+
 function recordProjectionInDoc(doc,markdown){
   const map=doc.getMap(PROJECTION_MAP);
   const hash=projectionHash(markdown);
@@ -998,10 +1005,15 @@ export function createCollabBridge({realtime,vaultStore}){
     map.set(roomId,notePath);
   }
 
+  function roomDocument(head,path){
+    const room=head.entries?.find(e=>e.path==="vault/"+path)?.room;
+    return room?path+"\n"+room:path;
+  }
+
   async function resolveRoom(namespace,head,notePath){
     const clean=normalizeNotePath(notePath);
     if(!head?.key)throw Object.assign(Error("Vault has no server-side repository key"),{status:409});
-    const roomCrypto=await deriveRoomCrypto(head.key,namespace,clean);
+    const roomCrypto=await deriveRoomCrypto(head.key,namespace,roomDocument(head,clean));
     cacheRoomPath(namespace,roomCrypto.room,clean);
     return {notePath:clean,roomCrypto};
   }
@@ -1015,7 +1027,7 @@ export function createCollabBridge({realtime,vaultStore}){
       for(const entry of head.entries){
         if(!entry.path.startsWith("vault/")||!/\.md$/i.test(entry.path))continue;
         const notePath=entry.path.slice(6);
-        const rc=await deriveRoomCrypto(head.key,namespace,notePath);
+        const rc=await deriveRoomCrypto(head.key,namespace,entry.room?notePath+"\n"+entry.room:notePath);
         cacheRoomPath(namespace,rc.room,notePath);
         if(rc.room===roomId)return notePath;
       }
@@ -1055,7 +1067,7 @@ export function createCollabBridge({realtime,vaultStore}){
             sha256:sha256Hex(roomMd),
           };
         }
-        if(projections.has(headHash)&&projectionHash(roomMd)!==headHash){
+        if(knowsPublishedProjection(projections,headHash)&&projectionHash(roomMd)!==headHash){
           return {
             vault:namespace,
             path:notePath,
@@ -1152,7 +1164,7 @@ export function createCollabBridge({realtime,vaultStore}){
         try{
           const projections=doc.getMap(PROJECTION_MAP);
           const headHash=projectionHash(headMarkdown);
-          matchesHead=projections.has(headHash)||projectionHash(yDocToMarkdown(doc))===headHash;
+          matchesHead=knowsPublishedProjection(projections,headHash)||projectionHash(yDocToMarkdown(doc))===headHash;
           if(matchesHead)result=applyEditToYDoc(doc,editOp);
         }finally{
           doc.destroy();
@@ -1244,7 +1256,7 @@ export function createCollabBridge({realtime,vaultStore}){
       try{
         const head=await vaultStore.readHead(r.namespace);
         if(notePath&&head.key){
-          const rc=await deriveRoomCrypto(head.key,r.namespace,notePath);
+          const rc=await deriveRoomCrypto(head.key,r.namespace,roomDocument(head,notePath));
           participants=decodeAwarenessFrames(rc,r.awareness);
           const wsIndex=await vaultStore.readWorkspaceIndex(r.namespace,head);
           const meta=wsIndex?.byPath.get(notePath);

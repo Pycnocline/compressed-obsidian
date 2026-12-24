@@ -74,18 +74,18 @@ export default class CompressedObsidian extends Plugin {
 
     const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
     const store=this.workspaceController.store;
-    store.tagMutation=async(file,edit)=>{
+    store.propertyMutation=async(file,edit)=>{
       const mode=await syncController.agentEditAccess(file.path);
       const views=this.app.workspace.getLeavesOfType("markdown").map(l=>l.view).filter((v):v is MarkdownView=>v instanceof MarkdownView&&v.file===file&&v.getMode()==="source");
-      if(mode==="protected"||views.length>1)throw Error(tr("Finish the interrupted collaboration or close duplicate editing panes before changing tags.","请先恢复中断协作或关闭重复编辑窗格，再修改标签。"));
+      if(mode==="protected"||views.length>1)throw Error(tr("Finish the interrupted collaboration or close duplicate editing panes before changing properties.","请先恢复中断协作或关闭重复编辑窗格，再修改属性。"));
       if(mode==="collaboration"||views.length===1){
-        const view=views[0];if(!view)throw Error(tr("Open the note before editing live tags.","请先打开正在协作的笔记。"));
+        const view=views[0];if(!view)throw Error(tr("Open the note before editing live properties.","请先打开正在协作的笔记。"));
         const before=view.editor.getValue(),after=edit(before);if(before===after)return;
         const editor=[...this.editors].find(e=>e.owner===view);
-        if(!editor?.applyAgentEdit(before,after,true))throw Error(tr("Finish typing and retry the tag edit.","请先结束正文输入，再重试标签编辑。"));
+        if(!editor?.applyAgentEdit(before,after,true))throw Error(tr("Finish typing and retry the property edit.","请先结束正文输入，再重试属性编辑。"));
         await view.save();return;
       }
-      let applied=false;await this.app.vault.process(file,raw=>{applied=true;return edit(raw);});if(!applied)throw Error("Could not save tags");
+      let applied=false;await this.app.vault.process(file,raw=>{applied=true;return edit(raw);});if(!applied)throw Error("Could not save properties");
     };
     const openTags=(file:TFile)=>new NoteTagsPanel(store,file).open();
     this.addCommand({id:"edit-note-tags",name:tr("Edit note tags","编辑笔记标签"),checkCallback:checking=>{

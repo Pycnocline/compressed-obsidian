@@ -24,13 +24,13 @@ export interface Source {
 }
 export type Progress=(message:string,done?:number,total?:number)=>void;
 export type DeferredReason="collaboration"|"related-collaboration"|"rename"|"index"|"profile"|"open-or-changed";
-export type DeferredDetail={path:string;reason:DeferredReason;direction:"upload"|"download"|"conflict";related?:string;structural:boolean};
+export type DeferredDetail={path:string;reason:DeferredReason;direction:"upload"|"download"|"conflict";related?:string;structural:boolean;choice?:ConflictChoice};
 export type SyncReport={joining?:boolean;pushed:number;pulled:number;conflicts:Change[];deferred:string[];deferredDetails?:DeferredDetail[];errors:string[];merged:number;followup:boolean};
 const structuralChange=(c:Change)=>!!c.local!==!!c.remote||!!c.local&&!!c.remote&&!!c.local.id&&!!c.remote.id&&c.local.id!==c.remote.id;
 const defer=(report:SyncReport,c:Change,reason:DeferredReason,related?:string)=>{
   if(report.deferred.includes(c.path))return;
   report.deferred.push(c.path);
-  (report.deferredDetails??=[]).push({path:c.path,reason,direction:c.action==="push"?"upload":c.action==="pull"?"download":"conflict",related,structural:structuralChange(c)});
+  (report.deferredDetails??=[]).push({path:c.path,reason,direction:c.action==="push"?"upload":c.action==="pull"?"download":"conflict",related,structural:structuralChange(c),...(reason==="collaboration"&&c.local&&c.remote&&!structuralChange(c)?{choice:{path:c.path,local:c.local,remote:c.remote}}:{})});
 };
 export type ArchiveRow={id:string;created:number};
 const archivePath=/^vault\/snapshot-(\d{1,16})-([0-9a-f-]{36})\.json$/;
@@ -52,7 +52,7 @@ export const included=(key:string,scope:Scope)=>{
 const applyOrder=(path:string)=>path===INDEX_KEY?3:pluginKey(path)?.kind==="settings"?1:pluginKey(path)?.kind==="metadata"?2:0;
 const pause=()=>new Promise<void>(r=>scheduleTimeout(r,0));
 const sameStamp=(a:Stamp|undefined,b:Stamp)=>!!a&&a.hash===b.hash&&a.size===b.size&&a.mtime===b.mtime&&a.id===b.id;
-const sameEntries=(a:readonly Entry[],b:readonly Entry[])=>a.length===b.length&&a.every((e,i)=>e.path===b[i]?.path&&sameEntry(e,b[i])&&e.id===b[i]?.id);
+const sameEntries=(a:readonly Entry[],b:readonly Entry[])=>a.length===b.length&&a.every((e,i)=>e.path===b[i]?.path&&sameVersion(e,b[i]));
 export class SyncEngine {
   private state?:Checkpoint;
   private loading?:Promise<Checkpoint>;
@@ -78,6 +78,9 @@ export class SyncEngine {
     if(!entries)return false;
     if(this.publishedCache?.entries!==entries)this.publishedCache={entries,paths:new Set(entries.map(e=>e.path))};
     return this.publishedCache.paths.has(path);
+  }
+  publishedEntry(url:string,path:string){
+    return this.state?.baselines.find(b=>b.url===url)?.entries.find(e=>e.path===path);
   }
   get pendingChanges(){return this.dirty.size>0||this.invalidated;}
   get lastBackup(){return this.state?.lastBackup??0;}
@@ -120,6 +123,9 @@ export class SyncEngine {
       for(const key of paths)next.delete(key);
       for(const key of next.keys())if(!key.startsWith("vault/")&&included(key,scope))next.delete(key);
     }
+    // A rename and a subsequent create at the old path can be coalesced
+    // into one scan. Reserve the original identity for the moved file.
+    const movedFrom=new Set(movesBefore.values());
     const verified=new Set<string>();
     const seen=new Set<string>();let hashed=0;
     for(let i=0;i<listed.length;i++){
@@ -147,7 +153,9 @@ export class SyncEngine {
         }
         verified.add(stamp.hash);
       }
-      const id=original?.id??old?.id??file.id??(isVaultNote(file.path)?
+      const reused=!original&&movedFrom.has(file.path)&&!!old?.id;
+      const id=reused?(file.id&&file.id!==old.id?file.id:crypto.randomUUID()):
+        original?.id??old?.id??file.id??(isVaultNote(file.path)?
         await legacyIdentity(original?origin!:file.path,original?.hash??stamp.hash):undefined);
       stamp={...stamp,id};next.set(file.path,stamp);entries.push({path:file.path,hash:stamp.hash,size:stamp.size,...(id?{id}:{})});
       if(i%32===0){this.progress("Scanning files ("+hashed+" hashed)",i,listed.length);await pause();}
@@ -275,6 +283,13 @@ export class SyncEngine {
     return {restored,unchanged:targets.length-planned.length,deferred,errors};
     }finally{this.exclusiveStorage=false;}
   });}
+  async protectRoomProjection(path:string,markdown:string){
+    if(this.exclusiveStorage||!isVaultNote(path)||!validKey(path))throw Error("Cannot save collaboration backup");
+    this.checkDisposed();
+    const data=textBytes(markdown),hash=await sha256(data);
+    await this.storage.put(hash,data);
+    await this.storage.snapshot([{path,hash,size:data.byteLength}],"collaboration-room");
+  }
   async protectNote(path:string){
     if(this.exclusiveStorage)throw Error("A sync or backup job is already running");
     this.checkDisposed();
@@ -395,7 +410,7 @@ export class SyncEngine {
     }
     return report;
   }
-  async sync(remote:WebDavRepository,scope:Scope,resolution?:Resolution,force=false,incremental=false,mergeNotes=true,collaborative:(key:string)=>boolean=()=>false,paused:(key:string)=>boolean=()=>false,initialMode:InitialSyncMode="merge"):Promise<SyncReport>{return this.run(async()=>{
+  async sync(remote:WebDavRepository,scope:Scope,resolution?:Resolution,force=false,incremental=false,mergeNotes=true,collaborative:(key:string)=>boolean=()=>false,paused:(key:string)=>boolean=()=>false,initialMode:InitialSyncMode="merge",interrupted:(key:string)=>boolean=()=>false):Promise<SyncReport>{return this.run(async()=>{
     const local=await this.capture({...scope,plugins:false},!!resolution||force||initialMode==="join"&&this.initialPending(remote.url,initialMode),incremental,true),state=this.state!;
     const localIndex=local.find(e=>e.path===INDEX_KEY);
     await remote.check();this.check();
@@ -410,6 +425,15 @@ export class SyncEngine {
     }
     const base=entriesByPath(baseline?.entries??[]),l=entriesByPath(local),target=entriesByPath(head.entries);
     const allActions=reconcile(local,head.entries,baseline?.entries??[],path=>included(path,scope));
+    // A file chosen over an old room starts an independent CRDT lineage.
+    // Preserve its generation on ordinary edits. A stale writer must never
+    // publish changes from the previous room over a recovered note.
+    for(const c of allActions){
+      if(c.local&&c.remote?.room&&c.local.id===c.remote.id)c.local.room=c.remote.room;
+      if(c.base&&c.remote&&c.remote.room!==c.base.room&&c.action==="push"){
+        c.action="conflict";c.reason="Collaboration room changed";
+      }
+    }
     const report:SyncReport={pushed:0,pulled:0,conflicts:[],deferred:[],errors:[],merged:0,followup:false};
     // A protected room may be associated with another path of the same
     // resource. Protect the whole identity, not every unrelated note.
@@ -452,7 +476,7 @@ export class SyncEngine {
     }
     for(const c of allActions){
       const owner=protectedPaths.get(c.path);
-      if(owner&&c.action!=="equal")defer(report,c,owner===c.path?"collaboration":"related-collaboration",owner===c.path?undefined:owner);
+      if(owner&&(c.action!=="equal"||interrupted(c.path)&&!!(c.local||c.remote)))defer(report,c,owner===c.path?"collaboration":"related-collaboration",owner===c.path?undefined:owner);
     }
     const protectedStructure=report.deferredDetails?.find(d=>d.structural);
     const protectedRename=report.deferredDetails?.find(d=>d.reason==="related-collaboration");
@@ -555,7 +579,7 @@ export class SyncEngine {
     const mergedNotes=new Map<string,{entry:Entry;data:ArrayBuffer}>();
     if(!resolution&&mergeNotes&&!actions.some(c=>c.related)){
       for(const c of actions){
-        if(c.action!=="conflict"||!c.base||!c.local||!c.remote||!!c.local.id&&!!c.remote.id&&c.local.id!==c.remote.id||!isVaultNote(c.path)||Math.max(c.base.size,c.local.size,c.remote.size)>1024*1024)continue;
+        if(c.action!=="conflict"||!c.base||!c.local||!c.remote||c.remote.room!==c.base.room||!!c.local.id&&!!c.remote.id&&c.local.id!==c.remote.id||!isVaultNote(c.path)||Math.max(c.base.size,c.local.size,c.remote.size)>1024*1024)continue;
         this.check();
         try{
           const ancestor=await this.storage.get(c.base),local=await this.storage.get(c.local),remoteData=await remote.getBlob(c.remote,head.salt);
@@ -705,6 +729,46 @@ export class SyncEngine {
     const p=pluginKey(entry.path);if(!p)return;
     if(p.kind==="metadata")readPluginProfile(decodeText(data),p.id);
     else JSON.parse(decodeText(data));
+  }
+  /** Resolve exactly the displayed note, without acknowledging or mutating
+   * unrelated pending files. This also handles a one-sided edit or equal
+   * files whose old CRDT projection was rejected. */
+  async replaceProtected(remote:WebDavRepository,choice:ConflictChoice,keep:"local"|"remote",newRoom:boolean){
+    return this.run(async()=>{
+      const {path,local,remote:incoming}=choice;
+      if(!isVaultNote(path)||!local||!incoming||local.path!==path||incoming.path!==path||
+        local.id&&incoming.id&&local.id!==incoming.id)throw Error("Resolve the related rename or missing file first");
+      this.assertSizes([local,incoming]);
+      const state=this.state!,baseline=state.baselines.find(b=>b.url===remote.url);
+      const head=await remote.head();
+      if(!baseline||baseline.joining||!head.etag||head.salt!==baseline.salt)throw Error("Repository changed or initial sync incomplete");
+      if(!sameVersion(head.entries.find(e=>e.path===path),incoming))throw Error("Remote note changed. Synchronize again.");
+      const verifyLocal=async()=>{
+        if(this.renames.has(path)||[...this.renames.values()].includes(path))throw Error("Note moved. Synchronize again.");
+        await this.source.flushFile?.(path);
+        const file=await this.source.read(path);
+        if(file.size!==local.size||await sha256(file.bytes)!==local.hash)throw Error("Local note changed. Synchronize again.");
+        this.check();
+      };
+      await verifyLocal();
+      await this.protectConflict(remote,head,[{path,local,remote:incoming,action:"conflict"}]);
+      const selected=keep==="remote"?incoming:{...local,...(newRoom?{room:crypto.randomUUID().replace(/-/g,"")}:{})};
+      const entries=validateEntries([...baseline.entries.filter(e=>e.path!==path),selected]);
+      if(keep==="local"){
+        await remote.putBlob(selected,await this.storage.get(selected),head.salt);
+        await verifyLocal();
+        await remote.commit(head,validateEntries(head.entries.map(e=>e.path===path?selected:e)));
+      }else{
+        const data=await this.storage.get(incoming);
+        if((await remote.head()).etag!==head.etag)throw Error("Remote note changed. Synchronize again.");
+        await verifyLocal();
+        if(!sameEntry(local,incoming)&&!await this.source.apply({path,expected:local,target:incoming,data}))throw Error("Note open or changed. Synchronize again.");
+      }
+      const cache=new Map(state.cache);
+      cache.set(path,{mtime:-1,size:selected.size,hash:selected.hash,id:selected.id});
+      this.state={...state,cache:[...cache],baselines:state.baselines.map(b=>b===baseline?{...b,entries}:b)};
+      this.mark(path);await this.save();
+    });
   }
   private async protectConflict(remote:WebDavRepository,head:RemoteState,changes:readonly Change[],localSafety?:Entry[]){
     const local=localSafety??changes.flatMap(c=>c.local?[c.local]:[]);

@@ -999,3 +999,47 @@ test("protectNote succeeds when job cancellation throws but fails when disposed"
   await assert.rejects(engine.protectNote("vault/note.md"),/Job cancelled/);
 });
 
+
+test("recreating a path before the rename is scanned gives the new file its own identity",async t=>{
+  const {a,A,ra,b,B,rb}=(await conflictFixture(t))(),old="vault/Untitled.md",next="vault/Named.md";
+  a.set(old,"");const first=(await A.backup(scope)).entries[0]!;
+  await A.sync(ra,scope);await B.sync(rb,scope);
+  moveMemory(a,A,old,next);a.set(old,"");A.mark(old);
+  const entries=(await A.backup(scope)).entries;
+  assert.equal(entries.find(e=>e.path===next)?.id,first.id);
+  assert.notEqual(entries.find(e=>e.path===old)?.id,first.id);
+  assert.equal((await A.sync(ra,scope)).pushed,2);
+  assert.equal((await B.sync(rb,scope)).pulled,2);
+  assert.equal(b.text(old),"");assert.equal(b.text(next),"");
+  assert.equal((await B.sync(rb,scope)).conflicts.length,0);
+});
+
+test("protected replacement verifies both versions, snapshots both sides and isolates the chosen file",async t=>{
+  const fixture=await conflictFixture(t);
+  for(const keep of ["local","remote"] as const)await t.test(keep,async()=>{
+    const {a,b,A,B,ra,rb,sb}=fixture(),path="vault/recover.md";
+    a.set(path,"base");await A.sync(ra,scope);await B.sync(rb,scope);
+    b.set(path,"local");B.mark(path);
+    const report=async()=> (await B.sync(rb,scope,undefined,false,false,true,()=>false,k=>k===path)).deferredDetails![0]!.choice!;
+    const stale=await report();
+    a.set(path,"remote");A.mark(path);await A.sync(ra,scope);
+    await assert.rejects(B.replaceProtected(rb,stale,keep,true),/Remote note changed/);
+    const choice=await report();
+    b.set(path,"newer");await assert.rejects(B.replaceProtected(rb,choice,keep,true),/Local note changed/);
+    b.set(path,"local");b.set("vault/pending.md","unrelated");
+    const head=await rb.head();
+    await B.replaceProtected(rb,choice,keep,true);
+    await assertConflictBackups(sb,"local","remote",path);
+    const after=await rb.head();
+    assert.equal(after.entries.length,1);assert.equal(b.text(path),keep);
+    if(keep==="remote")assert.equal(head.etag,after.etag);
+    else{
+      const room=after.entries[0]!.room;assert(room);
+      assert.equal(B.publishedEntry(rb.url,path)?.room,room);
+      b.set(path,"edited again");B.mark(path);await B.sync(rb,scope);
+      assert.equal((await rb.head()).entries.find(e=>e.path===path)?.room,room);
+      assert.equal((await A.sync(ra,scope)).conflicts.length,0);
+      assert.equal(A.publishedEntry(ra.url,path)?.room,room);
+    }
+  });
+});

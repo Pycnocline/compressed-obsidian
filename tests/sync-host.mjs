@@ -189,6 +189,22 @@ try{
     await wait(()=>b.ev("!!app.vault.getFileByPath("+JSON.stringify(next)+")&&!app.vault.getFileByPath("+JSON.stringify(old)+")&&!"+controller+".busy"),"release and rename applied",30000);
     const postRelease=await b.ev(controller+".report");console.log("Post release",JSON.stringify(postRelease));assert.equal(postRelease.deferred.length,0,JSON.stringify(postRelease));
     await wait(()=>b.ev(page+".textContent.includes('No unresolved synchronization issues')"),"issues list cleared");
+    for(const keep of ["local","cloud"]){
+      const path=JSON.stringify(next);
+      await modify(b,next,"local candidate "+keep+"\n");
+      await b.ev(expression("const c="+controller+";c.paused.set("+path+","+path+");await c.persistPaused()"));
+      await modify(a,next,"cloud candidate "+keep+"\n");assertClean(await sync(a));
+      await sync(b);
+      const label=keep==="local"?"Replace cloud with local":"Replace local with cloud";
+      await wait(()=>b.ev(page+".textContent.includes("+JSON.stringify(label)+")"),"explicit replacement controls");
+      assert(await click(label));
+      const modal="[...document.querySelectorAll('.modal-container .modal')].find(e=>[...e.querySelectorAll('button')].some(b=>b.textContent==='Confirm'))";
+      await wait(()=>b.ev("!!"+modal),"replacement confirmation");
+      assert(await click("Confirm",modal));
+      await wait(()=>b.ev("!"+controller+".busy&&!"+controller+".paused.has("+path+")&&"+controller+".report.deferred.length===0"),"replacement acknowledged");
+      assertClean(await sync(a));assertClean(await sync(b));
+      for(const host of [a,b])assert.equal(await disk(host,next),keep+" candidate "+keep+"\n");
+    }
     // Create a true overlapping ordinary-sync conflict and resolve it via
     // the visible version-review and keep-remote controls.
     await modify(a,next,"remote conflicting replacement\n");await modify(b,next,"local conflicting replacement\n");
@@ -270,6 +286,10 @@ try{
     await sleep(200);
     const editingWidth=await b.ev("document.querySelector('.compressed-collab-indicator-phone').getBoundingClientRect().width");
     assert(Math.abs(readingWidth-editingWidth)<=2,"actual collaboration width changed between reading and editing: "+readingWidth+" -> "+editingWidth);
+    for(const host of [a,b])await host.ev("window.titleRoom="+room);
+    await a.ev(expression("const title=document.querySelector('.workspace-leaf.mod-active .inline-title.cw-logical-title');title.click();const field=title.querySelector('.cw-title-input');field.value='Renamed live title';field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))"));
+    await wait(async()=>[await disk(a,newRoom),await disk(b,newRoom)].every(md=>md.includes("Renamed live title")&&md.includes("first room body")&&md.includes("New active collaboration")),"live title and aliases reach both hosts",10000);
+    for(const host of [a,b])assert(await host.ev(room+"===window.titleRoom&&window.titleRoom.adopted&&window.titleRoom.members.length===2"),"same collaboration session after title change");
     for(const host of [a,b]){
       await close(host,newRoom);
       await wait(()=>host.ev("!"+room+"&&!"+controller+".paused.has("+JSON.stringify(newRoom)+")"),"new room safely closed");
@@ -458,7 +478,20 @@ try{
     await wait(()=>a.ev(controller+".suspended.has('Start.md')&&!"+controller+".isCollaborating('Start.md')"),"unrecognized ordinary edit safely suspends automatic collaboration",15000);
     assert.equal(await disk(a,file),external);
     await wait(()=>a.ev("("+rich+")?.textContent.includes('Ordinary modification outside')"),"original rich editor restored without overwriting local note");
-    assert(!await a.ev(controller+".paused.has('Start.md')"),"no new persistent protection for a rejected join");
+    assert(await a.ev(controller+".paused.has('Start.md')"),"rejected ordinary edit stays available for explicit recovery");
+    assert(await a.ev(expression("return (await "+controller+".list()).some(s=>s.reason==='collaboration-room')")),"retain a separate copy of the unmatched room");
+    const mismatch=await sync(a);
+    assert(mismatch.deferredDetails.some(d=>d.path==="vault/Start.md"&&d.choice),"even matching files can recover from a stale room");
+    await a.ev(expression("const c="+controller+";await c.replaceProtectedNote(c.report.deferredDetails.find(d=>d.path==='vault/Start.md').choice,'local')"));
+    assertClean(await sync(b));
+    for(const host of [a,b]){
+      await settings(host,{collaborationMode:"sync"});
+      await host.ev(expression("const l=app.workspace.getLeaf(false);await l.openFile(app.vault.getFileByPath('Start.md'),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(l,{focus:false})"));
+      await wait(()=>host.ev(session+"?.adopted&&"+session+"?.status==='online'"),"join after explicit replacement");
+    }
+    await wait(()=>a.ev(session+".members.length===2"),"both clients use the recovered room");
+    for(const host of [a,b])assert.equal((await disk(host,file)).trim(),external.trim());
+    await close(b,file);await settings(b,{collaborationMode:"off"});
     await close(a,file);await settings(a,{collaborationMode:"off"});
   });
   await step("Rich-text decorator CRDT merges code, same-cell text and concurrent row/column operations",async()=>{

@@ -33,7 +33,7 @@ export const MAX_ENTRIES=150000;
 export const MAX_GC_OBJECTS=200000;
 export const MAX_GC_BYTES=128*MIB;
 export const INDEX_KEY="vault/Compressed Workspace/index.json";
-export type Entry={path:string;hash:string;size:number;id?:string};
+export type Entry={path:string;hash:string;size:number;id?:string;room?:string};
 export type Manifest={version:1;entries:Entry[]};
 export type Snapshot={version:1;id:string;created:number;reason:string;entries:Entry[]};
 export type Stamp={mtime:number;size:number;hash:string;id?:string};
@@ -163,7 +163,7 @@ export function validateEntries(value:unknown,plugins=false):Entry[]{
   const seen=new Set<string>(),ids=new Set<string>(),files=new Set<string>(),folders=new Set<string>(),entries:Entry[]=[];
   for(const item of value){
     if(!isRecord(item))throw Error("Invalid manifest entry");
-    const {path,hash,size,id}=item;
+    const {path,hash,size,id,room}=item;
     if(typeof path!=="string"||!validKey(path,plugins)||!isHash(hash)||typeof size!=="number"||!Number.isSafeInteger(size)||size<0||size>MAX_FILE_BYTES)throw Error("Invalid manifest path or content size");
     const key=path.normalize("NFC").toLowerCase();
     if(seen.has(key)||folders.has(key))throw Error("Duplicate or incompatible manifest path: "+path);
@@ -171,7 +171,8 @@ export function validateEntries(value:unknown,plugins=false):Entry[]{
     for(let i=1;i<segments.length;i++){const parent=segments.slice(0,i).join("/");if(files.has(parent))throw Error("File/folder path collision: "+path);folders.add(parent);}
     seen.add(key);files.add(key);if(id!==undefined&&(typeof id!=="string"||!id||id.length>4096||(hasControlCharacters(id))))throw Error("Invalid resource identity");
     if(typeof id==="string"){if(ids.has(id))throw Error("Duplicate resource identity: "+id);ids.add(id);}
-    entries.push({path,hash,size,...(typeof id==="string"?{id}:{})});
+    if(room!==undefined&&(typeof room!=="string"||!/^[0-9a-f]{32}$/.test(room)||!/^vault\/.*\.md$/i.test(path)))throw Error("Invalid collaboration room generation");
+    entries.push({path,hash,size,...(typeof id==="string"?{id}:{}),...(typeof room==="string"?{room}:{})});
   }
   return entries.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
 }
@@ -189,7 +190,7 @@ export function readSnapshot(raw:string):Snapshot{
 export const entriesByPath=(entries:readonly Entry[])=>new Map(entries.map(e=>[e.path,e]));
 export const sameEntry=(a:Entry|undefined,b:Entry|undefined)=>a?.hash===b?.hash&&a?.size===b?.size;
 /** Content equality alone cannot authorize a destructive conflict choice. */
-export const sameVersion=(a:Entry|undefined,b:Entry|undefined)=>sameEntry(a,b)&&a?.id===b?.id;
+export const sameVersion=(a:Entry|undefined,b:Entry|undefined)=>sameEntry(a,b)&&a?.id===b?.id&&a?.room===b?.room;
 export type Change={path:string;local?:Entry;remote?:Entry;base?:Entry;action:"equal"|"push"|"pull"|"conflict";related?:string;group?:string;invalid?:("local"|"remote")[];reason?:string};
 export type ConflictChoice={path:string;local?:Entry;remote?:Entry};
 export const requiresVersion=(path:string)=>path===INDEX_KEY||pluginKey(path)?.kind==="metadata";

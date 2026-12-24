@@ -97,7 +97,7 @@ export function validateEntries(value,plugins=false){
   const seen=new Set(),ids=new Set(),files=new Set(),folders=new Set(),entries=[];
   for(const item of value){
     if(!item||typeof item!=="object"||Array.isArray(item))throw Error("Invalid manifest entry");
-    const {path,hash,size,id}=item;
+    const {path,hash,size,id,room}=item;
     if(typeof path!=="string"||!validKey(path,plugins)||typeof hash!=="string"||!VALID_HASH.test(hash)||typeof size!=="number"||!Number.isSafeInteger(size)||size<0||size>MAX_FILE_BYTES){
       throw Error("Invalid manifest path or content size");
     }
@@ -116,7 +116,8 @@ export function validateEntries(value,plugins=false){
       if(ids.has(id))throw Error("Duplicate resource identity: "+id);
       ids.add(id);
     }
-    entries.push({path,hash,size,...(typeof id==="string"?{id}:{})});
+    if(room!==undefined&&(typeof room!=="string"||!/^[0-9a-f]{32}$/.test(room)||!/^vault\/.*\.md$/i.test(path)))throw Error("Invalid collaboration room generation");
+    entries.push({path,hash,size,...(typeof id==="string"?{id}:{}),...(typeof room==="string"?{room}:{})});
   }
   return entries.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
 }

@@ -338,3 +338,26 @@ test("continuous typing defers full snapshots, flush and disposal share the late
   Y.applyUpdate(restored,await (await RoomCrypto.create(config)).open(writes[0],"cache"));
   assert.equal(restored.get("root",Y.XmlText).toString(),"seed++++++");
 });
+
+test("compacted projection history accepts only the acknowledged historical file, never a different local draft",async t=>{
+  const cipher=await RoomCrypto.create(config),doc=new Y.Doc();
+  t.after(()=>doc.destroy());
+  const map=doc.getMap("compressed-markdown-projections-v1");
+  const source="---\ntitle: Untitled\n---\n\n",hash=await sha256(textBytes(source.trimEnd()));
+  map.set(hash,1);doc.get("root",Y.XmlText).insert(0,"later collaborative text");
+  for(let i=0;i<512;i++)map.set("recent"+i,i+2);
+  map.delete(hash);
+  const frame=await cipher.seal(encodeCollaborationSnapshot(doc),"update");
+  for(const changed of [false,true]){
+    const socket=new Socket();
+    const s=new CollaborationSession({...config,publishedHash:await sha256(textBytes(source))},undefined,()=>socket as unknown as WebSocket);
+    t.after(()=>s.dispose());
+    await s.start(()=>assert.fail("must not bootstrap"),()=>{},changed?source+" ":source,()=>"later collaborative text");
+    socket.open();socket.frame({type:"hello",version:2});
+    socket.frame({type:"update",seq:1,data:frame});socket.frame({type:"ready",seq:1});
+    await wait(()=>s.editable||s.sourceMismatch,"historical projection decision");
+    assert.equal(s.sourceMismatch,changed);
+    assert.equal(s.editable,!changed);
+    if(!changed)assert(s.doc.getMap("compressed-markdown-projections-v1").has(hash));
+  }
+});
