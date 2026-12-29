@@ -14,9 +14,17 @@ import {newId,type Resource} from "./workspace-model";
 
 const labels:Record<CardKind,[string,string,string]>={
   new:["New note","新建笔记","file-plus"],daily:["Today's note","今日日记","calendar-days"],search:["Find a file","查找文件","search"],workspace:["Resource workspace","资源工作台","folders"],
+  gemini:["Gemini","Gemini 网页 AI","sparkles"],
   recent:["Recent files","最近打开","clock"],projects:["Projects","项目","briefcase-business"],shortcuts:["Shortcuts","快捷入口","bookmark"],
   command:["Command","命令","terminal"],resource:["Resource","资源","file"],collection:["Folder or project","文件夹或项目","folder"]
 };
+export interface DashboardOptions {
+  openGemini?:()=>Promise<void>|void;
+  isGeminiEnabled?:()=>boolean;
+  getSyncStatus?:()=>{phase:string;label:string;detail:string};
+  openSync?:()=>Promise<void>|void;
+}
+const syncPillIcon=(phase:string)=>phase==="synced"?"check-small":phase==="pending"?"clock":phase==="conflict"?"alert-circle":phase==="error"?"alert-triangle":"refresh-cw";
 type CommandHost={commands?:Record<string,Command>;executeCommandById?:(id:string)=>boolean};
 const commands=(app:App)=>(app as App&{commands?:CommandHost}).commands;
 const label=(kind:CardKind)=>tr(labels[kind][0],labels[kind][1]);
@@ -30,7 +38,7 @@ type Mounted={root:HTMLElement;native:HTMLElement;leaf:WorkspaceLeaf;edit:boolea
 export class Dashboard extends Component{
   private mounted=new Map<WorkspaceLeaf,Mounted>();
   private queued=false;private disposed=false;private unsubscribe?:()=>void;
-  constructor(private app:App,private workspace:WorkspaceController,private notes:NoteCreation,private settings:()=>EditorSettings,private save:(patch:Partial<EditorSettings>)=>Promise<void>){super();}
+  constructor(private app:App,private workspace:WorkspaceController,private notes:NoteCreation,private settings:()=>EditorSettings,private save:(patch:Partial<EditorSettings>)=>Promise<void>,private options?:DashboardOptions){super();}
   private get store(){return this.workspace.store;}
   onload(){
     this.registerEvent(this.app.workspace.on("layout-change",this.schedule));
@@ -70,7 +78,18 @@ export class Dashboard extends Component{
     const a=host.getBoundingClientRect(),b=header.getBoundingClientRect();
     if(a.height>0)entry.root.style.setProperty("--cwd-header-inset",Math.max(0,b.height>0?b.bottom-a.top:0)+"px");
   }
-  private signature(entry:Mounted){return JSON.stringify([this.settings().dashboardCards,this.store.enabled,this.store.revision,entry.edit]);}
+  private signature(entry:Mounted){
+    const sync=this.options?.getSyncStatus?.();
+    return JSON.stringify([
+      this.settings().dashboardCards,
+      this.store.enabled,
+      this.store.revision,
+      entry.edit,
+      Boolean(this.options?.isGeminiEnabled?.()),
+      sync?.phase??"off",
+      sync?.label??"",
+    ]);
+  }
   private refresh(){
     const enabled=this.settings().dashboardEnabled;
     const leaves=new Set(enabled?this.app.workspace.getLeavesOfType("empty"):[]);
@@ -118,6 +137,20 @@ export class Dashboard extends Component{
     const controls=header.createDiv({cls:"cwd-header-controls"});
     actionButton(controls,entry.edit?tr("Done","完成"):tr("Customize","自定义"),entry.edit?"check":"sliders-horizontal",()=>{entry.edit=!entry.edit;entry.signature="";this.render(entry);},"cwd-edit-toggle");
     if(entry.edit)actionButton(controls,tr("Add card","添加卡片"),"plus",()=>this.configureCard(entry),"mod-cta");
+    if(!entry.edit){
+      const quick=root.createDiv({cls:"cwd-quickbar"});
+      actionButton(quick,tr("New note","新建笔记"),"file-plus",()=>this.notes.create(leaf),"cwd-quick-pill");
+      actionButton(quick,tr("Today's note","今日日记"),"calendar-days",async()=>{const f=await this.notes.getDaily(new Date());await openDocumentResource(this.app,f,leaf);},"cwd-quick-pill");
+      if(this.options?.isGeminiEnabled?.()&&this.options.openGemini){
+        actionButton(quick,tr("Gemini","Gemini"),"sparkles",()=>this.options?.openGemini?.(),"cwd-quick-pill cwd-quick-gemini");
+      }
+      const sync=this.options?.getSyncStatus?.();
+      if(sync&&sync.phase!=="off"&&this.options?.openSync){
+        const pill=actionButton(quick,sync.label,syncPillIcon(sync.phase),()=>this.options?.openSync?.(),"cwd-quick-pill cwd-quick-sync");
+        pill.dataset.syncPhase=sync.phase;
+        if(sync.detail)pill.title=sync.label+"\n"+sync.detail;
+      }
+    }
     const grid=root.createDiv({cls:"cwd-grid"}),cards=this.settings().dashboardCards;
     for(const [index,card] of cards.entries()){
       const cell=grid.createDiv({cls:"cwd-card"+(card.wide?" is-wide":"")});cell.dataset.cardId=card.id;cell.dataset.cardKind=card.kind;
@@ -160,6 +193,7 @@ export class Dashboard extends Component{
       case "daily":action(tr("Open today","打开今日"),"calendar",async()=>{const f=await this.notes.getDaily(new Date());await openDocumentResource(this.app,f,leaf);});break;
       case "search":action(tr("Search","搜索"),"search",()=>this.command("switcher:open")).disabled=!commands(this.app)?.commands?.["switcher:open"];break;
       case "workspace":action(tr("Open workspace","打开工作台"),"folders",()=>this.workspace.open()).disabled=!this.store.enabled;break;
+      case "gemini":action(tr("Open Gemini","打开 Gemini"),"sparkles",()=>this.options?.openGemini?.()).disabled=!this.options?.isGeminiEnabled?.()||!this.options?.openGemini;break;
       case "recent":for(const r of this.store.recentResources().slice(0,8))resource(r);break;
       case "projects":collections(this.store.listCollections().filter(c=>c.kind==="project").slice(0,8).map(c=>c.id));break;
       case "shortcuts":for(const id of this.store.view(ROOT_SCOPE).shortcutIds.slice(0,12)){if(id.startsWith("resource:")){const r=this.store.resources.get(id.slice(9));if(r?.available&&!r.archived)resource(r);}else if(id.startsWith("collection:"))collections([id.slice(11)]);}break;

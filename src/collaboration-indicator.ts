@@ -1,3 +1,4 @@
+import {domInstance} from "./dom-types";
 import {MarkdownView,Menu,Notice,Platform,type App,type TFile} from "obsidian";
 import type {CollaborationSession} from "./collaboration-session";
 import type {SyncController} from "./sync-controller";
@@ -80,7 +81,7 @@ export class CollaborationIndicator {
     const view=this.view,file=view?.file,path=file?.path;
     if(!path)return;
     const state=this.controller.collaborationStatus(path,view);
-    const anchor=event?.currentTarget instanceof HTMLElement?event.currentTarget:(this.phone.hidden?this.desktop:this.phone);
+    const anchor=domInstance(event?.currentTarget,HTMLElement)?event.currentTarget:(this.phone.hidden?this.desktop:this.phone);
     const menu=new Menu();menu.setUseNativeMenu(false);
     menu.addItem(i=>i.setTitle(tr("Collaboration","实时协作")+" · "+state.label).setIsLabel(true));
     if(state.detail)menu.addItem(i=>i.setTitle(state.detail).setIsLabel(true));

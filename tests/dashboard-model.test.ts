@@ -16,3 +16,7 @@ test("Dashboard cards preserve order, custom labels and wide layout",()=>{
 test("Daily keys use local calendar dates rather than UTC dates",()=>{
   assert.equal(dayKey(new Date(2034,0,2,23,59)),"2034-01-02");
 });
+test("Dashboard accepts gemini card kind without requiring a target",()=>{
+  const cards=readCards([{id:"ai",kind:"gemini",title:"",target:"",wide:false}]);
+  assert.deepEqual(cards,[{id:"ai",kind:"gemini",title:"",target:"",wide:false}]);
+});

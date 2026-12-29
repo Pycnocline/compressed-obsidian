@@ -73,9 +73,19 @@ export default class CompressedObsidian extends Plugin {
     this.workspaceController.store.setLayoutSettings(this.editorSettings);
     this.workspaceSearch=this.addChild(new WorkspaceSearch(this,this.workspaceController.store,this.editorSettings.workspaceEnabled));
     const noteCreation=this.noteCreation=this.addChild(new NoteCreation(this.app,this.workspaceController.store));
-    this.dashboard=this.addChild(new Dashboard(this.app,this.workspaceController,noteCreation,()=>this.editorSettings,patch=>this.updateSettings({...this.editorSettings,...patch})));
+    let settingsTab!: EditorSettingsTab;
+    this.dashboard=this.addChild(new Dashboard(this.app,this.workspaceController,noteCreation,()=>this.editorSettings,patch=>this.updateSettings({...this.editorSettings,...patch}),{
+      openGemini:()=>this.geminiPanel?.open().catch(e=>{new Notice(String(e),8000);}),
+      isGeminiEnabled:()=>this.editorSettings.gemini.enabled,
+      getSyncStatus:()=>this.syncController?.fileSyncStatus??{phase:"off",label:"",detail:""},
+      openSync:()=>settingsTab.openSyncSettings(this.manifest.id,"sync"),
+    }));
 
     const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
+    this.register(syncController.subscribe(()=>{
+      this.geminiPanel?.settingsChanged();
+      this.dashboard?.schedule();
+    }));
     const store=this.workspaceController.store;
     store.propertyMutation=async(file,edit)=>{
       const mode=await syncController.agentEditAccess(file.path);
@@ -102,7 +112,6 @@ export default class CompressedObsidian extends Plugin {
     }});
     this.updateAgentRibbon();
     this.noteCount=this.addChild(new NoteCountBridge(this.app,()=>[...this.editors].find(editor=>editor.owner===this.app.workspace.getActiveViewOfType(MarkdownView)&&editor.richActive)));
-    let settingsTab!: EditorSettingsTab;
     this.collaborationIndicator=new CollaborationIndicator(this.app,this.addStatusBarItem(),()=>this.editorSettings,syncController,{
       openSyncSettings:()=>settingsTab.openSyncSettings(this.manifest.id,"sync"),
       openIssues:()=>settingsTab.openSyncSettings(this.manifest.id,"issues"),

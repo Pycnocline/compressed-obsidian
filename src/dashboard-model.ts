@@ -1,4 +1,4 @@
-export const cardKinds=["new","daily","search","workspace","recent","projects","shortcuts","command","resource","collection"] as const;
+export const cardKinds=["new","daily","search","workspace","gemini","recent","projects","shortcuts","command","resource","collection"] as const;
 export type CardKind=typeof cardKinds[number];
 export interface DashboardCard {id:string;kind:CardKind;title:string;target:string;wide:boolean}
 export const defaultCards:DashboardCard[]=[
