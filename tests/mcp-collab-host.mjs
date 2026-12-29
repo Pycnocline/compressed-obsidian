@@ -133,7 +133,7 @@ try{
     const md=r.json.result.structuredContent.markdown;
     return r.json.result.structuredContent.source==="live-room"&&md.includes("[live-from-obsidian]")&&md;
   },"MCP read_note sees unsynced Obsidian edit",15000);
-  assert.match(liveNote,/Intro paragraph \[live-from-obsidian\]/);
+  assert.match(liveNote,/Intro paragraph \\?\[live-from-obsidian\]/);
   console.log("PASS MCP read_note sees unsynced live edit");
 
   // 3. replace_text & append_note edit live room directly as Gemini!

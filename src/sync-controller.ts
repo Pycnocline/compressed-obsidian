@@ -171,7 +171,10 @@ export class SyncController extends Component{
 
   get paused(){return this.collab.paused;}
   get suspended(){return this.collab.suspended;}
+  loadPaused(){return this.collab.loadPaused();}
+  persistPaused(){return this.collab.persistPaused();}
   get autoJoinFailures(){return this.collab.autoJoinFailures;}
+  get graceUntil(){return this.scheduler.graceUntil;}
   get peers(){return this.transports.peers;}
   get settings(){return {...this.config};}
   get busy(){return this.jobRunning||this.engine.busy;}

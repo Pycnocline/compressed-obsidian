@@ -15,7 +15,7 @@ import { Notice, Platform, Setting, type App, type MarkdownView, type TFile } fr
 import { Component, createContext, useContext, useMemo, type ErrorInfo, type ReactNode, type FC } from "react";
 import { createPortal } from "react-dom";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
-import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, $createParagraphNode, $isLineBreakNode, HISTORY_PUSH_TAG, UNDO_COMMAND, REDO_COMMAND, FOCUS_COMMAND, BLUR_COMMAND, SELECTION_CHANGE_COMMAND, COMMAND_PRIORITY_BEFORE_CRITICAL, COMMAND_PRIORITY_LOW, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
+import { $getRoot, $getSelection, $getNodeByKey, $getNearestNodeFromDOMNode, $isRangeSelection, $setSelection, $createParagraphNode, $isLineBreakNode, HISTORIC_TAG, HISTORY_PUSH_TAG, UNDO_COMMAND, REDO_COMMAND, FOCUS_COMMAND, BLUR_COMMAND, SELECTION_CHANGE_COMMAND, COMMAND_PRIORITY_BEFORE_CRITICAL, COMMAND_PRIORITY_LOW, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
 import { $createHeadingNode, $createQuoteNode } from "@lexical/rich-text";
 import { $insertNodeToNearestRoot } from "@lexical/utils";
 import { $setBlocksType } from "@lexical/selection";
@@ -39,7 +39,7 @@ import {captureToolbarSelection,restoreToolbarSelection} from "./toolbar-selecti
 import {RegisteredToolbarCommands} from "./toolbar-commands";
 import {exportVisitors$,jsxIsAvailable$} from "@mdxeditor/editor";
 // Runtime exports of the pinned MDXEditor version, omitted from its API declarations.
-import {exportMarkdownFromLexical,toMarkdownExtensions$,toMarkdownOptions$} from "@mdxeditor/editor";
+import {exportLexicalTreeToMdast,exportMarkdownFromLexical,toMarkdownExtensions$,toMarkdownOptions$} from "@mdxeditor/editor";
 import type {CollaborationSession} from "./collaboration-session";
 
 const labels: Record<string, string> = {
@@ -140,6 +140,52 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
       ), [nestedEditor]);
       return null;
     };
+    const TableCellLiveSync: FC = () => {
+      const [cellEditor] = useLexicalComposerContext();
+      useEffect(() => cellEditor.registerUpdateListener(({ dirtyElements, dirtyLeaves, tags, editorState }) => {
+        if ((!dirtyElements.size && !dirtyLeaves.size) || tags.has(HISTORIC_TAG) || tags.has(SKIP_DOM_SELECTION_TAG) || cellEditor.isComposing()) return;
+        const rootEditor = realm.getValue(rootEditor$);
+        if (!rootEditor || !rootEditor.isEditable()) return;
+        const element = cellEditor.getRootElement()?.closest<HTMLTableCellElement>("td,th");
+        const row = element?.parentElement;
+        const body = row?.parentElement;
+        const table = body?.closest("table");
+        if (!element || !row || !body || !table || body.tagName !== "TBODY") return;
+        const y = Array.from(body.children).indexOf(row);
+        const x = Array.from(row.children).filter(cell => !cell.hasAttribute("data-tool-cell")).indexOf(element);
+        if (x < 0 || y < 0) return;
+        const nextContents = editorState.read(() => {
+          const mdast = exportLexicalTreeToMdast({
+            root: $getRoot(),
+            visitors: realm.getValue(exportVisitors$),
+            jsxComponentDescriptors: realm.getValue(jsxComponentDescriptors$),
+            jsxIsAvailable: realm.getValue(jsxIsAvailable$),
+            addImportStatements: false,
+          });
+          const paragraph = mdast.children.find(node => node.type === "paragraph");
+          return paragraph && "children" in paragraph ? paragraph.children : [];
+        }, { editor: cellEditor });
+        rootEditor.update(() => {
+          const node = $getNearestNodeFromDOMNode(table);
+          if (!node || node.getType() !== "table") return;
+          const tableNode = node as unknown as {
+            getRowCount?: () => number;
+            getColCount?: () => number;
+            updateCellContents?: (col: number, row: number, children: unknown[]) => void;
+          };
+          if (y >= (tableNode.getRowCount?.() ?? 0) || x >= (tableNode.getColCount?.() ?? 0)) return;
+          tableNode.updateCellContents?.(x, y, nextContents);
+          if ($getSelection() !== null) $setSelection(null);
+        }, { discrete: true, tag: SKIP_DOM_SELECTION_TAG });
+      }), [cellEditor]);
+      return null;
+    };
+    const TableCellEditorChild: FC = () => (
+      <>
+        <NestedSelectionGuard />
+        <TableCellLiveSync />
+      </>
+    );
     realm.pubIn({
       [createRootEditorSubscription$]: (editor: LexicalEditor) => {
         const unsubError = realm.sub(markdownProcessingError$, err => {
@@ -177,7 +223,7 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
         });
         return () => { unsubError(); unsubRoot(); };
       },
-      [addTableCellEditorChild$]: NestedSelectionGuard,
+      [addTableCellEditorChild$]: TableCellEditorChild,
       [addNestedEditorChild$]: NestedSelectionGuard,
       [addTopAreaChild$]: () => createPortal(
         <ToolbarRoot className="mdxeditor-toolbar compressed-toolbar" aria-labelledby={options.toolbarLabelId}>

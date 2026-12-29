@@ -372,6 +372,7 @@ export class GeminiPanel extends Component {
 class GeminiWebView extends ItemView {
   private unsubscribe?: () => void;
   private webview?: WebviewElement;
+  private webviewReady = false;
   private lastPartition = "";
   private lastHomeUrl = "";
   private progressEl!: HTMLElement;
@@ -417,6 +418,7 @@ class GeminiWebView extends ItemView {
   async onClose(): Promise<void> {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    this.webviewReady = false;
     this.webview?.remove();
     this.webview = undefined;
     this.lastPartition = "";
@@ -439,14 +441,23 @@ class GeminiWebView extends ItemView {
 
     const controls = nav.createDiv({ cls: "cw-gemini-nav-actions" });
     this.backBtn = makeIconButton(controls, "arrow-left", tr("Back", "后退"), () => {
-      if (this.webview?.canGoBack?.()) this.webview.goBack?.();
+      if (!this.webviewReady) return;
+      try {
+        if (this.webview?.canGoBack?.()) this.webview.goBack?.();
+      } catch {
+        // Ignore navigation errors before webContents is ready.
+      }
     });
     this.forwardBtn = makeIconButton(controls, "arrow-right", tr("Forward", "前进"), () => {
-      if (this.webview?.canGoForward?.()) this.webview.goForward?.();
+      if (!this.webviewReady) return;
+      try {
+        if (this.webview?.canGoForward?.()) this.webview.goForward?.();
+      } catch {
+        // Ignore navigation errors before webContents is ready.
+      }
     });
     makeIconButton(controls, "rotate-cw", tr("Reload", "刷新"), () => {
-      this.hideError();
-      this.webview?.reload?.();
+      this.reloadWebview();
     });
     makeIconButton(controls, "home", tr("Home", "主页"), () => {
       this.navigateHome();
@@ -510,8 +521,7 @@ class GeminiWebView extends ItemView {
     const errorActions = this.errorBanner.createDiv({ cls: "cw-gemini-error-actions" });
     const retryBtn = errorActions.createEl("button", { cls: "cw-gemini-pill", attr: { type: "button" }, text: tr("Retry", "重试") });
     retryBtn.addEventListener("click", () => {
-      this.hideError();
-      this.webview?.reload?.();
+      this.reloadWebview();
     });
     const dismissBtn = errorActions.createEl("button", { cls: "cw-gemini-pill", attr: { type: "button" }, text: tr("Dismiss", "关闭") });
     dismissBtn.addEventListener("click", () => this.hideError());
@@ -547,11 +557,13 @@ class GeminiWebView extends ItemView {
   }
 
   private currentUrl(): string {
-    const active = this.webview?.getURL?.();
-    if (active) {
+    if (this.webviewReady && this.webview) {
       try {
-        const validated = validateWebAiUrl(active);
-        if (validated) return validated;
+        const active = this.webview.getURL?.();
+        if (active) {
+          const validated = validateWebAiUrl(active);
+          if (validated) return validated;
+        }
       } catch {
         // Fall back to configured home URL.
       }
@@ -559,11 +571,25 @@ class GeminiWebView extends ItemView {
     return resolveGeminiUrl(this.panel.settings);
   }
 
+  private reloadWebview(): void {
+    this.hideError();
+    if (!this.webview) return;
+    if (this.webviewReady && typeof this.webview.reload === "function") {
+      try {
+        this.webview.reload();
+        return;
+      } catch {
+        // Fall through to resetting src.
+      }
+    }
+    this.webview.src = resolveGeminiUrl(this.panel.settings);
+  }
+
   private navigateHome(): void {
     const url = resolveGeminiUrl(this.panel.settings);
     this.hideError();
     if (!this.webview) return;
-    if (typeof this.webview.loadURL === "function") {
+    if (this.webviewReady && typeof this.webview.loadURL === "function") {
       void this.webview.loadURL(url).catch(() => {
         if (this.webview) this.webview.src = url;
       });
@@ -583,10 +609,13 @@ class GeminiWebView extends ItemView {
   }
 
   private mountWebview(url: string, partition: string): void {
+    this.webviewReady = false;
     this.webview?.remove();
     this.webview = undefined;
     this.stageEl.empty();
     this.hideError();
+    if (this.backBtn) this.backBtn.disabled = true;
+    if (this.forwardBtn) this.forwardBtn.disabled = true;
     const el = this.stageEl.createEl("webview" as keyof HTMLElementTagNameMap, {
       cls: "cw-gemini-webview",
       attr: { src: url, partition, allowpopups: "" },
@@ -596,10 +625,21 @@ class GeminiWebView extends ItemView {
     this.lastHomeUrl = url;
 
     const updateNav = () => {
-      if (this.backBtn) this.backBtn.disabled = !(el.canGoBack?.() ?? false);
-      if (this.forwardBtn) this.forwardBtn.disabled = !(el.canGoForward?.() ?? false);
+      if (!this.webviewReady || this.webview !== el) {
+        if (this.backBtn) this.backBtn.disabled = true;
+        if (this.forwardBtn) this.forwardBtn.disabled = true;
+        return;
+      }
+      try {
+        if (this.backBtn) this.backBtn.disabled = !(el.canGoBack?.() ?? false);
+        if (this.forwardBtn) this.forwardBtn.disabled = !(el.canGoForward?.() ?? false);
+      } catch {
+        if (this.backBtn) this.backBtn.disabled = true;
+        if (this.forwardBtn) this.forwardBtn.disabled = true;
+      }
     };
     const applyZoom = () => {
+      if (!this.webviewReady || this.webview !== el) return;
       try {
         el.setZoomFactor?.(clampZoomFactor(this.panel.settings.zoomFactor));
       } catch {
@@ -607,6 +647,12 @@ class GeminiWebView extends ItemView {
       }
     };
 
+    el.addEventListener("dom-ready", () => {
+      if (this.webview !== el) return;
+      this.webviewReady = true;
+      applyZoom();
+      updateNav();
+    });
     el.addEventListener("did-start-loading", () => {
       this.progressEl.hidden = false;
       this.hideError();
@@ -630,7 +676,6 @@ class GeminiWebView extends ItemView {
       const desc = fail.errorDescription || tr("Could not load page.", "页面加载失败。");
       this.showError(desc);
     });
-    updateNav();
   }
 
   private syncState(): void {
@@ -663,15 +708,17 @@ class GeminiWebView extends ItemView {
       this.lastHomeUrl = targetUrl;
       this.navigateHome();
     }
-    try {
-      this.webview?.setZoomFactor?.(clampZoomFactor(settings.zoomFactor));
-    } catch {
-      // Wait for did-finish-load to apply zoom.
+    if (this.webviewReady && this.webview) {
+      try {
+        this.webview.setZoomFactor?.(clampZoomFactor(settings.zoomFactor));
+      } catch {
+        // Wait for did-finish-load to apply zoom.
+      }
     }
   }
 
   async injectPrompt(prompt: string): Promise<boolean> {
-    if (!this.webview || typeof this.webview.executeJavaScript !== "function") return false;
+    if (!this.webviewReady || !this.webview || typeof this.webview.executeJavaScript !== "function") return false;
     try {
       const result = await this.webview.executeJavaScript(buildWebviewInjectScript(prompt), true);
       return result === true;

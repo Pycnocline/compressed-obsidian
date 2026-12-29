@@ -148,10 +148,7 @@ export type DraftBridge={
 export function makeDraftBridge(editor:LexicalEditor,markdown:()=>string,parse:(root:ElementNode,markdown:string)=>void):DraftBridge{
   return {
     markdown,
-    canMirror:()=>{
-      const root=editor.getRootElement(),active=root?.ownerDocument.activeElement;
-      return !editor.isComposing()&&(!root?.contains(active??null)||active===root);
-    },
+    canMirror:()=>!editor.isComposing(),
     patch(expected,next,mirror){
       if(canonicalDraft(markdown())!==canonicalDraft(expected)||editor.isComposing())return;
       if(canonicalDraft(expected)===canonicalDraft(next))return markdown();

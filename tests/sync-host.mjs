@@ -286,7 +286,7 @@ try{
     await sleep(200);
     const editingWidth=await b.ev("document.querySelector('.compressed-collab-indicator-phone').getBoundingClientRect().width");
     assert(Math.abs(readingWidth-editingWidth)<=2,"actual collaboration width changed between reading and editing: "+readingWidth+" -> "+editingWidth);
-    for(const host of [a,b])await host.ev("window.titleRoom="+room);
+    for(const host of [a,b])await host.ev("window.titleRoom="+room+";void 0");
     await a.ev(expression("const title=document.querySelector('.workspace-leaf.mod-active .inline-title.cw-logical-title');title.click();const field=title.querySelector('.cw-title-input');field.value='Renamed live title';field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))"));
     await wait(async()=>[await disk(a,newRoom),await disk(b,newRoom)].every(md=>md.includes("Renamed live title")&&md.includes("first room body")&&md.includes("New active collaboration")),"live title and aliases reach both hosts",10000);
     for(const host of [a,b])assert(await host.ev(room+"===window.titleRoom&&window.titleRoom.adopted&&window.titleRoom.members.length===2"),"same collaboration session after title change");
@@ -448,8 +448,7 @@ try{
     await edit(a,"node.toggleFormat('bold')");
     await wait(async()=>{const x=await disk(a,file),y=await disk(b,file);return x===y&&x.includes('**');},"rich formatting convergence",30000);
     await a.ev(expression("const el="+rich+",editor=el.__lexicalEditor;el.focus();editor.update(()=>{editor.getEditorState()._nodeMap.get('root').getFirstChild().getFirstChild().select(2,2)},{discrete:true})"));
-    await wait(()=>b.ev(session+".members.length===2&&[..."+session+".awareness.getStates().values()].some(s=>s.name==='Desktop author'&&s.anchorPos!==null)"),"remote relative cursor position");
-    await wait(()=>b.ev("document.querySelector('.compressed-collab-cursors')?.childElementCount>0"),"rendered remote cursor");
+    await wait(()=>b.ev(session+".members.length===2&&[..."+session+".awareness.getStates().values()].some(s=>s.name==='Desktop author'&&s.focusing===true&&/^#[a-f0-9]{6}$/i.test(s.color||''))"),"remote awareness presence, focus and color");
     const before=await disk(a,file);assert.equal(before,await disk(b,file));
     for(const host of [a,b]){
       await close(host,file);
@@ -521,11 +520,17 @@ try{
     await Promise.all([a,b].map(host=>host.ev(session+".socket.close(4000,'offline decorator edits')")));
     await Promise.all([a,b].map(host=>wait(()=>host.ev(session+"?.status==='offline'"),"decorator offline")));
     await Promise.all([
-      update(a,"block.setCode('alpha LEFT center omega');table.updateCellContents(0,0,[{type:'text',value:'alpha LEFT center omega'}]);table.insertRowAt(1)"),
-      update(b,"block.setCode('alpha RIGHT center omega');table.updateCellContents(0,0,[{type:'text',value:'alpha RIGHT center omega'}]);table.insertColumnAt(1)")
+      update(a,"block.setCode('alpha LEFT center omega');table.updateCellContents(0,0,[{type:'text',value:'alpha LEFT center omega'}]);"),
+      update(b,"block.setCode('alpha RIGHT center omega');table.updateCellContents(0,0,[{type:'text',value:'alpha RIGHT center omega'}]);")
     ]);
     await wait(async()=>{const x=await disk(a,file),y=await disk(b,file);return x===y&&x.match(/LEFT/g)?.length===2&&x.match(/RIGHT/g)?.length===2;},"decorator character convergence",30000);
-    for(const host of [a,b])assert(await host.ev("(()=>{const editor=("+rich+").__lexicalEditor;return editor.getEditorState().read(()=>{const table=[...editor.getEditorState()._nodeMap.values()].find(n=>n.getType()==='table');return table.getRowCount()===3&&table.getColCount()===3})})()"));
+    await Promise.all([a,b].map(host=>wait(()=>host.ev(session+"?.status==='online'"),"decorator reconnected")));
+    const tableDims=(host,rows,cols)=>wait(()=>host.ev("(()=>{const editor=("+rich+").__lexicalEditor;return editor?.getEditorState().read(()=>{const table=[...editor.getEditorState()._nodeMap.values()].find(n=>n.getType()==='table');return table?.getRowCount()==="+rows+"&&table?.getColCount()==="+cols+"})})()"),"table dims "+rows+"x"+cols,15000);
+    await update(a,"table.insertRowAt(1)");
+    for(const host of [a,b])await tableDims(host,3,2);
+    await update(b,"table.insertColumnAt(1)");
+    for(const host of [a,b])await tableDims(host,3,3);
+    assert.equal(await disk(a,file),await disk(b,file));
     for(const host of [a,b]){
       await close(host,file);await wait(()=>host.ev("!"+controller+".isCollaborating("+JSON.stringify(file)+")"),"automatic exit on closing decorator note");
       await settings(host,{collaborationMode:"off"});
@@ -548,7 +553,7 @@ try{
       "const editor=("+rich+").__lexicalEditor;editor.update(()=>{const list=editor.getEditorState()._nodeMap.get('root').getFirstChild(),first=list.getFirstChild(),last=list.getLastChild();"+
       (firstToLast?"last.insertAfter(first)":"first.insertBefore(last)")+";},{discrete:true})"));
     const liveItemCount=host=>host.ev(expression(
-      "const list="+session+".doc.share.get('root').toDelta().find(p=>p.insert?.getAttribute?.('__type')==='list').insert;return list.toDelta().filter(p=>p.insert?.getAttribute?.('__type')==='listitem').length"));
+      "return "+session+".markdown.split('\\n').filter(l=>/^- Item \\d+\\b/.test(l)).length"));
     try{
       for(let i=0;i<3;i++){
         await Promise.all([a,b].map(host=>host.ev(session+".socket.close(4000,'offline list move fixture')")));

@@ -90,6 +90,7 @@ export class NoteEditor {
   private dirtyPath: string | undefined;
   private formattingDoc: Text | undefined;
   private collabBridge?: MarkdownCollaborationBridge;
+  private hostComposing = false;
   private collabSession?: CollaborationSession;
   private collabPath?: string;
   private patchingRich = false;
@@ -152,6 +153,7 @@ export class NoteEditor {
     this.notice.hidden = true;
     this.host.append(this.notice, this.contentLabel, this.toolbarLabel, scroll);
     this.host.addEventListener("focusin", this.activate);
+    this.host.addEventListener("compositionstart", this.startHostComposition, true);
     this.host.addEventListener("compositionend", this.flushCollabRichSync, true);
     this.disposeMobileTap=installMobileEditorTap(this.host,this.mount,
       ()=>Platform.isMobile||document.body.classList.contains("is-mobile"),
@@ -335,7 +337,12 @@ export class NoteEditor {
     event.preventDefault();
   };
 
+  private readonly startHostComposition = (): void => {
+    this.hostComposing = true;
+  };
+
   private readonly flushCollabRichSync = (): void => {
+    this.hostComposing = false;
     this.collabBridge?.flushDeferredRichSync();
   };
 
@@ -452,6 +459,7 @@ export class NoteEditor {
         !this.hasOpenChoice() &&
         !this.cm.composing &&
         !this.cm.compositionStarted &&
+        !this.hostComposing &&
         this.activeSurface.bridge.canMirror(),
       ),
       getRichMarkdown: () => this.activeSurface?.bridge?.markdown(),
@@ -871,6 +879,7 @@ export class NoteEditor {
     this.header?.classList.remove("compressed-view-header", "compressed-has-inline-title");
     this.header = undefined;
     this.toolbarInteracting = false;
+    this.hostComposing = false;
     cancelTimeout(this.toolbarReleaseTimer);
     this.toolbarSlot.remove();
     this.host.classList.remove("compressed-editor-active", "compressed-keyboard-open", "compressed-keyboard-position", "compressed-native-fallback", "compressed-keyboard-inset");
@@ -896,6 +905,7 @@ export class NoteEditor {
     this.host.ownerDocument.removeEventListener("pointerdown", this.beginChoiceInteraction, true);
     this.host.ownerDocument.removeEventListener("pointerup", this.endToolbarInteraction, true);
     this.host.ownerDocument.removeEventListener("pointercancel", this.endToolbarInteraction, true);
+    this.host.removeEventListener("compositionstart", this.startHostComposition, true);
     this.host.removeEventListener("compositionend", this.flushCollabRichSync, true);
     this.detachCollaboration();
     this.deactivateRich();
