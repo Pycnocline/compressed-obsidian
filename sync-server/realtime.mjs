@@ -7,6 +7,7 @@ const LEGACY_CIPHER_LENGTH=Math.ceil((8*MIB+28)/3)*4;
 const MAX_CIPHER_LENGTH=Math.ceil((32*MIB+28)/3)*4;
 const MAX_FRAME=MAX_CIPHER_LENGTH+1024,MAX_LOG=96*MIB,MAX_CLIENTS=32;
 const COMPACT_LOG_GROWTH=16*MIB;
+export const COLLAB_PROTOCOL_VERSION=3;
 const REQUIRES_LARGE_UPDATES="Update the collaboration plugin to open this large collaboration room.";
 const token=/^[a-f0-9]{64}$/;
 const validCipher=(v,max=MAX_CIPHER_LENGTH)=>typeof v==="string"&&v.length>=40&&v.length<=max&&/^[A-Za-z0-9+/]+={0,2}$/.test(v);
@@ -28,19 +29,21 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
   const issueTurn=turnIssuer(turn);
   const wss=new WebSocketServer({noServer:true,maxPayload:MAX_FRAME,perMessageDeflate:false,maxFragments:4096});
   const rooms=new Map(),peers=new Map(),identities=new Map(),watchers=new Map(),largeUpdateClients=new WeakSet();
-  const headListeners=new Set(),roomListeners=new Set();
+  const headListeners=new Set(),roomListeners=new Set(),roomEmptyListeners=new Set(),roomHintListeners=new Set();
   const notifyHead=(namespace,etag)=>{
     for(const ws of watchers.get(namespace)??[])send(ws,{type:"head-changed",etag});
     for(const fn of headListeners){try{fn(namespace,etag);}catch{}}
   };
   const notifyRoom=(event)=>{for(const fn of roomListeners){try{fn(event);}catch{}}};
+  const notifyRoomEmpty=(event)=>{for(const fn of roomEmptyListeners){try{fn(event);}catch{}}};
+  const notifyRoomHint=(event)=>{for(const fn of roomHintListeners){try{fn(event);}catch{}}};
   function queue(room,fn){const p=room.queue.catch(()=>{}).then(fn);room.queue=p;return p;}
   function roomFor(namespace,id){
     const key=namespace+"/"+id;
     let room=rooms.get(key);
     if(!room){
       if(rooms.size>=128)throw Error("Too many active rooms");
-      const dir=join(root,namespace,".realtime"),file=join(dir,id+".jsonl");
+      const dir=join(root,namespace,".realtime","v3"),file=join(dir,id+".jsonl");
       room={key,namespace,id,dir,file,clients:new Set(),owner:null,seq:0,bytes:0,checkpointBytes:0,large:false,queue:Promise.resolve(),loaded:false,awareness:new Map(),virtualAwareness:new Map()};
       rooms.set(key,room);
     }
@@ -99,7 +102,10 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
         room.clients.delete(ws);room.awareness.delete(ws);broadcast(room,{type:"left",peer:id});
         if(room.owner===ws)room.owner=null;
         promote(room);
-        if(!room.clients.size)maybeEvict(room);
+        if(!room.clients.size){
+          if(room.seq>0)notifyRoomEmpty({namespace:room.namespace,roomId:room.id,seq:room.seq});
+          maybeEvict(room);
+        }
       });
       if(context==="watch"){const set=watchers.get(namespace);set?.delete(ws);if(!set?.size)watchers.delete(namespace);}
       if(peerRoom){
@@ -127,10 +133,11 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
             if(set.size>=MAX_CLIENTS)throw Error("Too many version watchers");
             set.add(ws);send(ws,{type:"watch-ready",version:2});return;
           }
-          if(msg.mode==="probe"){send(ws,{type:"probe-ok",version:2});return;}
+          if(msg.mode==="probe"){send(ws,{type:"probe-ok",version:COLLAB_PROTOCOL_VERSION});return;}
           if(msg.mode==="collab"&&token.test(msg.room)){
-            if(msg.version!==2)throw Error("Upgrade the collaboration plugin to protocol 2");
+            if(msg.version!==COLLAB_PROTOCOL_VERSION)throw Error("Upgrade the collaboration plugin to protocol 3");
             room=roomFor(namespace,msg.room);context="collab";
+            const hintPath=typeof msg.hintPath==="string"&&msg.hintPath.length>0&&msg.hintPath.length<=4096?msg.hintPath:undefined;
             if(msg.largeUpdates===true)largeUpdateClients.add(ws);
             await queue(room,async()=>{
               if(closed||!active(namespace))return;
@@ -138,7 +145,8 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
               await load(room);if(closed)return;
               if(room.large&&!largeUpdateClients.has(ws))throw Error(REQUIRES_LARGE_UPDATES);
               room.clients.add(ws);
-              send(ws,{type:"hello",peer:id,version:2,largeUpdates:largeUpdateClients.has(ws)});
+              if(hintPath)notifyRoomHint({namespace,roomId:msg.room,hintPath});
+              send(ws,{type:"hello",peer:id,version:COLLAB_PROTOCOL_VERSION,largeUpdates:largeUpdateClients.has(ws)});
               await replay(room,ws);
               if(room.seq){send(ws,{type:"ready",seq:room.seq});for(const a of room.awareness.values())send(ws,a);}
               else if(!room.owner){room.owner=ws;send(ws,{type:"bootstrap"});}
@@ -274,7 +282,7 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
         return out;
       });
     }
-    const file=join(root,namespace,".realtime",roomId+".jsonl");
+    const file=join(root,namespace,".realtime","v3",roomId+".jsonl");
     const result=await readFramesFromFile(file);
     return {...result,active:false,humanClients:0,awareness:[]};
   };
@@ -335,12 +343,14 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
   };
   const onHeadChanged=fn=>{headListeners.add(fn);return ()=>headListeners.delete(fn);};
   const onRoomActivity=fn=>{roomListeners.add(fn);return ()=>roomListeners.delete(fn);};
+  const onRoomEmpty=fn=>{roomEmptyListeners.add(fn);return ()=>roomEmptyListeners.delete(fn);};
+  const onRoomHint=fn=>{roomHintListeners.add(fn);return ()=>roomHintListeners.delete(fn);};
   const close=()=>{
     for(const room of rooms.values()){
       for(const entry of room.virtualAwareness.values())clearTimeout(entry.timer);
       room.virtualAwareness.clear();
     }
-    headListeners.clear();roomListeners.clear();
+    headListeners.clear();roomListeners.clear();roomEmptyListeners.clear();roomHintListeners.clear();
     for(const ws of wss.clients)ws.terminate();
     wss.close();
   };
@@ -355,6 +365,8 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
     clearVirtualAwareness,
     onHeadChanged,
     onRoomActivity,
+    onRoomEmpty,
+    onRoomHint,
     revoke:async(username,namespace,purge=false)=>{
       for(const [ws,identity] of identities)if((!username||identity.username===username)&&(!namespace||identity.namespace===namespace)){
         if(purge)ws.terminate();else ws.close(1008,"Access revoked");
