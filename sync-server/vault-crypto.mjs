@@ -333,12 +333,18 @@ export function createVaultStore({root,serialized,enter,notifyHead,maxFileBytes=
     if(!info)return {exists:false,entries:[],key};
     if(info.raw.length>MAX_MANIFEST_BYTES*2)throw Error("Remote manifest too large");
     const envelope=JSON.parse(info.raw.toString("utf8"));
+    if(typeof envelope?.version==="number"&&Number.isInteger(envelope.version)&&envelope.version>1){
+      throw Error("Remote repository requires a newer sync-server (schema v"+envelope.version+", supported v1)");
+    }
     if(envelope?.version!==1||!VALID_SALT.test(envelope.salt)||typeof envelope.data!=="string"){
       throw Error("Unsupported remote repository");
     }
     const cipher=await deriveVaultCipher(key,envelope.salt);
     const plain=cipher.open(Buffer.from(envelope.data,"base64"),"manifest:v1:"+envelope.salt).toString("utf8");
     const payload=JSON.parse(plain);
+    if(typeof payload?.version==="number"&&Number.isInteger(payload.version)&&payload.version>1){
+      throw Error("Remote repository requires a newer sync-server (schema v"+payload.version+", supported v1)");
+    }
     if(payload?.version!==1||(payload.kind??"sync")!=="sync"){
       throw Error("Repository is configured for a different purpose (sync or backup)");
     }

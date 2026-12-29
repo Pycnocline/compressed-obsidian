@@ -115,7 +115,7 @@ function menuAction(title,fn,danger=false){
 function actionList(...actions){const list=node("div",undefined,"ui-list");list.append(...actions);$("fields").append(list);}
 function showActions(v,metric){
  show(v.name,null);
- actionList(menuAction("编辑仓库",()=>editVault(v)),menuAction("存储统计",async()=>{$("editor").close();try{metric.hidden=false;metric.textContent="统计中…";const m=await api("vaults/"+encodeURIComponent(v.id)+"/stats");metric.textContent=format(m.bytes)+" · "+m.objects+" 个对象 · "+m.rooms+" 个协作日志"+(m.modified?" · "+new Date(m.modified).toLocaleString():"")+(m.truncated?"（部分统计）":"");}catch(e){metric.textContent=e.message;}}),menuAction("删除仓库",()=>deleteVault(v),true));
+ actionList(menuAction("编辑仓库",()=>editVault(v)),menuAction("存储统计",async()=>{$("editor").close();try{metric.hidden=false;metric.textContent="统计中…";const m=await api("vaults/"+encodeURIComponent(v.id)+"/stats");metric.textContent=format(m.bytes)+" · "+m.objects+" 个对象 · "+m.rooms+" 个协作日志"+(m.legacyRooms?"（含 "+m.legacyRooms+" 个旧版 v2 日志）":"")+(m.modified?" · "+new Date(m.modified).toLocaleString():"")+(m.truncated?"（部分统计）":"");}catch(e){metric.textContent=e.message;}}),menuAction("删除仓库",()=>deleteVault(v),true));
 }
 function accountActions(u){show(u.username,null);actionList(menuAction("编辑账户",()=>editAccount(u)),menuAction("删除账户",()=>{show("删除账户",()=>({route:"account-delete",data:{username:u.username}}),"删除账户","danger");$("fields").append(node("p","删除 "+u.username+" 的登录权限。"));},true));}
 function editVault(v){
@@ -220,7 +220,8 @@ function openVersionModal(){
  const info=state.server;
  const grid=node("div",undefined,"admin-version-grid");
  infoRow(grid,"当前版本",info?.version?"v"+info.version:"未知");
- infoRow(grid,"协议版本",info?.protocol?"v"+info.protocol:"未知");
+ infoRow(grid,"同步协议",info?.protocol?"v"+info.protocol:"未知");
+ infoRow(grid,"实时协作协议",info?.collabProtocol?"v"+info.collabProtocol:"未知");
  infoRow(grid,"运行时",(info?.node||"-")+" ("+(info?.platform||"-")+"/"+(info?.arch||"-")+")");
  infoRow(grid,"运行时长",formatUptime(info?.uptimeSec));
  if(info?.image)infoRow(grid,"镜像地址",info.image+":latest");

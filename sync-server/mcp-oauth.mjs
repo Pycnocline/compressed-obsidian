@@ -207,6 +207,8 @@ function consentHtml({csrf,params,clientLabel,redirectOrigin,defaultAgent,scopeR
 export function createMcpOAuth({root,management,publicUrl,trustProxy=true,onRevoke=()=>{}}){
   const file=join(root,OAUTH_FILE);
   let state={version:1,clients:[],grants:[]};
+  let schemaError=null;
+  let corruptBackupPending=false;
   const authCodes=new Map();
   let queue=Promise.resolve();
 
@@ -214,11 +216,22 @@ export function createMcpOAuth({root,management,publicUrl,trustProxy=true,onRevo
     try{
       const raw=await readFile(file,"utf8");
       const parsed=JSON.parse(raw);
+      if(typeof parsed?.version==="number"&&Number.isInteger(parsed.version)&&parsed.version>1){
+        schemaError=Object.assign(Error("MCP OAuth state requires a newer sync-server (schema v"+parsed.version+", supported v1)"),{status:503});
+        console.warn("Compressed Sync MCP OAuth:",schemaError.message);
+        return;
+      }
       if(parsed?.version===1&&Array.isArray(parsed.clients)&&Array.isArray(parsed.grants)){
         state={version:1,clients:parsed.clients,grants:parsed.grants};
+      }else{
+        corruptBackupPending=true;
+        console.warn("Compressed Sync MCP OAuth: unrecognized state schema; backing up before rewrite");
       }
     }catch(e){
-      if(!missing(e))console.warn("Compressed Sync MCP OAuth: could not load state",e.message);
+      if(!missing(e)){
+        corruptBackupPending=true;
+        console.warn("Compressed Sync MCP OAuth: could not load state",e.message);
+      }
     }
   })();
   void ready.catch(()=>{});
@@ -226,7 +239,17 @@ export function createMcpOAuth({root,management,publicUrl,trustProxy=true,onRevo
   const serialized=fn=>{const p=queue.catch(()=>{}).then(fn);queue=p;return p;};
 
   async function persist(next){
+    if(schemaError)throw schemaError;
     await mkdir(root,{recursive:true,mode:0o700});
+    if(corruptBackupPending){
+      try{
+        const raw=await readFile(file);
+        const backup=join(root,".mcp-oauth.corrupt-"+Date.now()+".json");
+        const bh=await open(backup,"wx",0o600);
+        try{await bh.writeFile(raw);await bh.sync();}finally{await bh.close();}
+      }catch(e){if(!missing(e))console.warn("Compressed Sync MCP OAuth: corrupt backup failed",e.message);}
+      corruptBackupPending=false;
+    }
     const tmp=file+".tmp-"+randomUUID();
     let h;
     try{

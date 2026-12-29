@@ -140,8 +140,38 @@ async function fileSha256(path){
   catch(e){if(e?.code==="ENOENT")return null;throw e;}
 }
 
+export function extractProtocolsFromText(versionText,realtimeText){
+  const parseConst=(text,name)=>{
+    if(typeof text!=="string")return null;
+    const match=new RegExp("export\\s+const\\s+"+name+"\\s*=\\s*(\\d+)").exec(text);
+    if(!match)return null;
+    const num=Number(match[1]);
+    return Number.isSafeInteger(num)&&num>=1?num:null;
+  };
+  const serverProtocol=parseConst(versionText,"SERVER_PROTOCOL");
+  const collabProtocol=parseConst(versionText,"COLLAB_PROTOCOL_VERSION")??parseConst(realtimeText,"COLLAB_PROTOCOL_VERSION");
+  return {serverProtocol,collabProtocol};
+}
+
+async function readProtocolsFromDir(dir){
+  const readText=async name=>{
+    try{return await readFile(join(dir,name),"utf8");}
+    catch(e){if(e?.code==="ENOENT")return null;throw e;}
+  };
+  const [versionText,realtimeText]=await Promise.all([readText("version.mjs"),readText("realtime.mjs")]);
+  return extractProtocolsFromText(versionText,realtimeText);
+}
+
 /** Apply an update from a sync-server.zip Buffer, creating a rollback backup first. */
-export async function applyUpdateFromZip({targetDir,zipBuffer,targetVersion,expectedSha256,allowUnverified=false}){
+export async function applyUpdateFromZip({
+  targetDir,
+  zipBuffer,
+  targetVersion,
+  expectedSha256,
+  allowUnverified=false,
+  allowProtocolDowngrade=false,
+  stateDir,
+}){
   const dir=resolve(targetDir);
   if(expectedSha256){
     verifySha256(zipBuffer,expectedSha256);
@@ -160,6 +190,20 @@ export async function applyUpdateFromZip({targetDir,zipBuffer,targetVersion,expe
     throw Error("Archive does not contain a valid sync-server bundle");
   }
 
+  const previousProtocols=await readProtocolsFromDir(dir);
+  const targetProtocols=extractProtocolsFromText(
+    updates.get("version.mjs")?.toString("utf8")??null,
+    updates.get("realtime.mjs")?.toString("utf8")??null,
+  );
+  if(!allowProtocolDowngrade){
+    if(previousProtocols.serverProtocol!==null&&targetProtocols.serverProtocol!==null&&targetProtocols.serverProtocol<previousProtocols.serverProtocol){
+      throw Error(`Refusing protocol downgrade without --force (sync protocol v${previousProtocols.serverProtocol} -> v${targetProtocols.serverProtocol})`);
+    }
+    if(previousProtocols.collabProtocol!==null&&targetProtocols.collabProtocol!==null&&targetProtocols.collabProtocol<previousProtocols.collabProtocol){
+      throw Error(`Refusing protocol downgrade without --force (collaboration protocol v${previousProtocols.collabProtocol} -> v${targetProtocols.collabProtocol})`);
+    }
+  }
+
   const previousVersion=await readLocalVersion(dir);
   const oldLockHash=await fileSha256(join(dir,"package-lock.json"));
   const newLockBytes=updates.get("package-lock.json");
@@ -171,6 +215,20 @@ export async function applyUpdateFromZip({targetDir,zipBuffer,targetVersion,expe
   const backupRoot=join(dir,BACKUP_DIR,backupName);
   const backupFilesDir=join(backupRoot,"files");
   await mkdir(backupFilesDir,{recursive:true});
+
+  const resolvedStateDir=resolve(stateDir||process.env.SYNC_ROOT||join(dir,"data"));
+  const stateSnapshotFiles=[];
+  for(const stateFile of [".admin-registry.json",".mcp-oauth.json"]){
+    const src=join(resolvedStateDir,stateFile);
+    const exists=await stat(src).then(s=>s.isFile()).catch(e=>{if(e?.code==="ENOENT")return false;throw e;});
+    if(!exists)continue;
+    const snapDir=join(backupRoot,"state-snapshot");
+    await mkdir(snapDir,{recursive:true});
+    const dest=join(snapDir,stateFile);
+    await copyFile(src,dest);
+    await chmod(dest,0o600).catch(()=>{});
+    stateSnapshotFiles.push(stateFile);
+  }
 
   const replaced=[],added=[];
   for(const rel of updates.keys()){
@@ -188,6 +246,11 @@ export async function applyUpdateFromZip({targetDir,zipBuffer,targetVersion,expe
   await writeFile(join(backupRoot,"manifest.json"),JSON.stringify({
     previousVersion,
     targetVersion:targetVersion||"unknown",
+    previousProtocol:previousProtocols.serverProtocol,
+    targetProtocol:targetProtocols.serverProtocol,
+    previousCollabProtocol:previousProtocols.collabProtocol,
+    targetCollabProtocol:targetProtocols.collabProtocol,
+    stateSnapshotFiles,
     createdAt:new Date().toISOString(),
     replaced,
     added,
@@ -211,7 +274,22 @@ export async function applyUpdateFromZip({targetDir,zipBuffer,targetVersion,expe
     throw error;
   }
 
-  return {previousVersion,targetVersion:targetVersion||await readLocalVersion(dir),backupName,updatedFiles:written.length,dependenciesChanged};
+  const protocolChanges={
+    serverProtocolChanged:
+      previousProtocols.serverProtocol!==null&&
+      targetProtocols.serverProtocol!==null&&
+      previousProtocols.serverProtocol!==targetProtocols.serverProtocol,
+    collabProtocolChanged:
+      previousProtocols.collabProtocol!==null&&
+      targetProtocols.collabProtocol!==null&&
+      previousProtocols.collabProtocol!==targetProtocols.collabProtocol,
+    previousProtocol:previousProtocols.serverProtocol,
+    targetProtocol:targetProtocols.serverProtocol,
+    previousCollabProtocol:previousProtocols.collabProtocol,
+    targetCollabProtocol:targetProtocols.collabProtocol,
+  };
+
+  return {previousVersion,targetVersion:targetVersion||await readLocalVersion(dir),backupName,updatedFiles:written.length,dependenciesChanged,stateSnapshotFiles,protocolChanges};
 }
 
 /** Restore files from a previous backup snapshot under .update-backups/. */
@@ -392,9 +470,19 @@ export async function runUpdateCli(argv=process.argv.slice(2),{fetchImpl=globalT
     targetVersion:latest.version,
     expectedSha256:expectedSha,
     allowUnverified:opts.allowUnverified,
+    allowProtocolDowngrade:opts.force,
   });
   log("Updated v"+applied.previousVersion+" -> v"+applied.targetVersion+" ("+applied.updatedFiles+" files).");
   log("Backup saved to "+join(BACKUP_DIR,applied.backupName));
+  if(applied.stateSnapshotFiles?.length){
+    log("State snapshot saved: "+applied.stateSnapshotFiles.join(", "));
+  }
+  if(applied.protocolChanges?.collabProtocolChanged){
+    log(`Note: collaboration protocol changed v${applied.protocolChanges.previousCollabProtocol} -> v${applied.protocolChanges.targetCollabProtocol}. Update Obsidian plugins for real-time collaboration; v1 file sync remains compatible.`);
+  }
+  if(applied.protocolChanges?.serverProtocolChanged){
+    log(`Warning: sync protocol changed v${applied.protocolChanges.previousProtocol} -> v${applied.protocolChanges.targetProtocol}. Update all Obsidian clients before syncing.`);
+  }
 
   if(opts.install&&applied.dependenciesChanged){
     log("Dependencies changed; running npm ci --omit=dev --ignore-scripts...");

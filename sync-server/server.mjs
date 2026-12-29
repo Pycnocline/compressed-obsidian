@@ -1,7 +1,7 @@
 import http from "node:http";
 import {attachRealtime} from "./realtime.mjs";
 import {createAdministration} from "./admin.mjs";
-import {SERVER_VERSION,SERVER_PROTOCOL} from "./version.mjs";
+import {SERVER_VERSION,SERVER_PROTOCOL,serverCapabilityHeaders} from "./version.mjs";
 import {createVaultStore} from "./vault-crypto.mjs";
 import {createCollabBridge} from "./collab-bridge.mjs";
 import {createMcpOAuth} from "./mcp-oauth.mjs";
@@ -62,7 +62,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
     try{return await task;}finally{if(queues.get(key)===task)queues.delete(key);}
   };
   const server=http.createServer(async(req,res)=>{
-    const end=(status,headers={})=>{if(!res.headersSent)res.writeHead(status,{"Cache-Control":"no-store",...headers});res.end();};
+    const end=(status,headers={})=>{if(!res.headersSent)res.writeHead(status,{"Cache-Control":"no-store",...serverCapabilityHeaders(),...headers});res.end();};
     let account;
     try{
       const route=new URL(req.url??"/","http://localhost").pathname;
@@ -71,7 +71,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
       if(mcpHandler&&await mcpHandler.handle(req,res,route))return;
       account=await management.authenticate(req.headers.authorization);
     }catch(error){
-      if(!res.headersSent){const body=JSON.stringify({error:error.status?String(error.message):"Administration or authentication operation failed"});res.writeHead(error.status||500,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(body);}else res.destroy();
+      if(!res.headersSent){const body=JSON.stringify({error:error.status?String(error.message):"Administration or authentication operation failed"});res.writeHead(error.status||500,{"Content-Type":"application/json","Cache-Control":"no-store",...serverCapabilityHeaders()});res.end(body);}else res.destroy();
       return;
     }
     if(!account){req.resume();end(401,{"WWW-Authenticate":'Basic realm="Compressed Sync"'});return;}
@@ -108,12 +108,12 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
           }
           if(!/^[a-f0-9]{64}$/.test(key))throw Error("Invalid repository key");
           const body=Buffer.from(JSON.stringify({version:1,key}));
-          res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"});res.end(body);
+          res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",...serverCapabilityHeaders()});res.end(body);
         });
       }catch{if(!res.headersSent)end(500);else res.destroy();}
       return;
     }
-    const json=(value)=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store"});res.end(body);};
+    const json=(value)=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store",...serverCapabilityHeaders()});res.end(body);};
     // Metadata-only coordinator: a durable CAS head plus opaque object
     // markers. File ciphertext is never uploaded to this endpoint.
     const deletable=async(object)=>{
@@ -151,7 +151,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
       }
       if(name==="gc"){
         if(!account.gc){req.resume();end(403);return;}
-        const json=(value)=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store"});res.end(body);};
+        const json=(value)=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(200,{"Content-Type":"application/json","Content-Length":body.length,"Cache-Control":"no-store",...serverCapabilityHeaders()});res.end(body);};
         if(method==="GET"){json({version:1,graceMs:gcGraceMs});return;}
         if(method!=="POST"){req.resume();end(405);return;}
         const expected=req.headers["if-match"];
@@ -208,7 +208,7 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
         await serialized(path,async()=>{
           const current=await tag(path,name);if(!current){end(404);return;}
           if(req.headers["if-none-match"]===current.tag){end(304,{ETag:current.tag});return;}
-          res.writeHead(200,{"Content-Type":"application/octet-stream","Content-Length":current.size,ETag:current.tag,"Cache-Control":"no-store"});
+          res.writeHead(200,{"Content-Type":"application/octet-stream","Content-Length":current.size,ETag:current.tag,"Cache-Control":"no-store",...serverCapabilityHeaders()});
           if(method==="HEAD"){res.end();return;}
           await pipeline(createReadStream(path),res);
         });return;

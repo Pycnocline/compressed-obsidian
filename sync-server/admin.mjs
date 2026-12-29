@@ -2,7 +2,7 @@ import {createHash,randomBytes,randomUUID,scrypt,timingSafeEqual} from "node:cry
 import {mkdir,open,readFile,readdir,rename,stat,unlink,rm} from "node:fs/promises";
 import {join} from "node:path";
 import {promisify} from "node:util";
-import {DEFAULT_UPDATE_REPO,createUpdateChecker,getServerInfo} from "./version.mjs";
+import {DEFAULT_UPDATE_REPO,createUpdateChecker,getServerInfo,serverCapabilityHeaders} from "./version.mjs";
 
 const derive=promisify(scrypt),validVault=id=>typeof id==="string"&&/^[a-zA-Z0-9_-]{1,80}$/.test(id);
 const validUser=id=>typeof id==="string"&&id.length>0&&id.length<=128&&!/[:\x00-\x1f]/.test(id);
@@ -16,7 +16,7 @@ const parseBasic=auth=>{
   const username=value.slice(0,i),password=value.slice(i+1);
   return validUser(username)&&password.length<=4096?{username,password}:null;
 };
-const json=(res,status,value)=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Content-Length":body.length,"X-Content-Type-Options":"nosniff"});res.end(body);};
+const json=(res,status,value,extra={})=>{const body=Buffer.from(JSON.stringify(value));res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","Content-Length":body.length,"X-Content-Type-Options":"nosniff",...extra});res.end(body);};
 const sameOrigin=(origin,host)=>{try{return new URL(origin).host===host&&["http:","https:"].includes(new URL(origin).protocol);}catch{return false;}};
 const fail=(message,status=400)=>Object.assign(Error(message),{status});
 const empty=()=>({version:1,vaults:[],users:[]});
@@ -24,6 +24,9 @@ const validLabel=v=>typeof v==="string"&&v.trim().length>0&&v.length<=160&&!/[\x
 const validPassword=v=>typeof v==="string"&&v.length>0&&v.length<=1024&&!/[\x00-\x1f]/.test(v);
 const validHash=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 function validate(data,staticUsers){
+  if(typeof data?.version==="number"&&Number.isInteger(data.version)&&data.version>1){
+    throw Error("Administration registry requires a newer sync-server (schema v"+data.version+", supported v1)");
+  }
   if(data?.version!==1||!Array.isArray(data.vaults)||data.vaults.length>256||!Array.isArray(data.users)||data.users.length>256)throw Error("Invalid administration registry");
   const deleted=data.deleted??[];
   if(!Array.isArray(deleted)||deleted.length>100000||deleted.some(id=>!validVault(id))||new Set(deleted).size!==deleted.length)throw Error("Invalid deleted repository registry");
@@ -56,20 +59,28 @@ async function readBody(req){
   try{return JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{throw fail("Invalid JSON");}
 }
 async function stats(root,id){
-  let bytes=0,objects=0,rooms=0,modified=0,visited=0,truncated=false;
-  const scan=async(dir,depth=0)=>{
+  let bytes=0,objects=0,rooms=0,legacyRooms=0,modified=0,visited=0,truncated=false;
+  const scan=async(dir,depth=0,kind="")=>{
     const entries=await readdir(dir,{withFileTypes:true}).catch(e=>{if(e.code==="ENOENT")return [];throw e;});
     for(const item of entries){
       if(++visited>200000){truncated=true;return;}
       const full=join(dir,item.name);
-      if(item.isDirectory()&&depth===0&&[".peer-meta",".realtime"].includes(item.name))await scan(full,1);
+      if(item.isDirectory()&&depth===0&&[".peer-meta",".realtime"].includes(item.name))await scan(full,1,item.name);
+      else if(item.isDirectory()&&depth===1&&kind===".realtime"&&item.name==="v3")await scan(full,2,".realtime/v3");
       else if(item.isFile()&&!item.name.startsWith(".tmp-")&&!item.name.endsWith(".tmp")){
         const s=await stat(full).catch(e=>{if(e.code==="ENOENT")return null;throw e;});
-        if(s?.isFile()){bytes+=s.size;objects++;modified=Math.max(modified,s.mtimeMs);if(item.name.endsWith(".jsonl"))rooms++;}
+        if(s?.isFile()){
+          bytes+=s.size;objects++;modified=Math.max(modified,s.mtimeMs);
+          if(item.name.endsWith(".jsonl")){
+            if(kind===".realtime/v3")rooms++;
+            else if(kind===".realtime")legacyRooms++;
+            else rooms++;
+          }
+        }
       }
     }
   };
-  await scan(join(root,id));return {bytes,objects,rooms,modified,truncated};
+  await scan(join(root,id));return {bytes,objects,rooms,legacyRooms,modified,truncated};
 }
 /** Separate administration trust domain. Existing environment accounts remain
  * readable but are not silently modified; managed accounts store scrypt hashes.
@@ -178,16 +189,16 @@ export function createAdministration({root,staticUsers,admin,enableGc,drain=asyn
   }
   async function handle(req,res,route){
     if(route==="/v1/vaults"){
-      if(req.method!=="GET"){json(res,405,{error:"GET required"});return true;}
+      if(req.method!=="GET"){json(res,405,{error:"GET required"},serverCapabilityHeaders());return true;}
       const account=await authenticate(req.headers.authorization);
-      if(!account){json(res,401,{error:"Authentication required"});return true;}
-      json(res,200,{vaults:await listActiveVaults(account)});return true;
+      if(!account){json(res,401,{error:"Authentication required"},serverCapabilityHeaders());return true;}
+      json(res,200,{vaults:await listActiveVaults(account)},serverCapabilityHeaders());return true;
     }
     if(route==="/v1/version"){
-      if(req.method!=="GET"){json(res,405,{error:"GET required"});return true;}
+      if(req.method!=="GET"){json(res,405,{error:"GET required"},serverCapabilityHeaders());return true;}
       const account=await authenticate(req.headers.authorization);
-      if(!account&&!await isAdminAuth(req.headers.authorization)){json(res,401,{error:"Authentication required"});return true;}
-      json(res,200,serverInfo());return true;
+      if(!account&&!await isAdminAuth(req.headers.authorization)){json(res,401,{error:"Authentication required"},serverCapabilityHeaders());return true;}
+      json(res,200,serverInfo(),serverCapabilityHeaders());return true;
     }
     if(route!=="/admin"&&!route.startsWith("/admin/"))return false;
     if(!enabled){json(res,404,{error:"Administration is disabled"});return true;}

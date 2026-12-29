@@ -2,12 +2,13 @@ import {WebSocketServer} from "ws";
 import {mkdir,readFile,open,rename,stat,unlink} from "node:fs/promises";
 import {join} from "node:path";
 import {randomUUID,createHmac} from "node:crypto";
+import {COLLAB_PROTOCOL_VERSION,SERVER_PROTOCOL,SERVER_VERSION,WATCH_PROTOCOL_VERSION} from "./version.mjs";
 const MIB=1024*1024;
 const LEGACY_CIPHER_LENGTH=Math.ceil((8*MIB+28)/3)*4;
 const MAX_CIPHER_LENGTH=Math.ceil((32*MIB+28)/3)*4;
 const MAX_FRAME=MAX_CIPHER_LENGTH+1024,MAX_LOG=96*MIB,MAX_CLIENTS=32;
 const COMPACT_LOG_GROWTH=16*MIB;
-export const COLLAB_PROTOCOL_VERSION=3;
+export {COLLAB_PROTOCOL_VERSION};
 const REQUIRES_LARGE_UPDATES="Update the collaboration plugin to open this large collaboration room.";
 const token=/^[a-f0-9]{64}$/;
 const validCipher=(v,max=MAX_CIPHER_LENGTH)=>typeof v==="string"&&v.length>=40&&v.length<=max&&/^[A-Za-z0-9+/]+={0,2}$/.test(v);
@@ -133,9 +134,26 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
             if(set.size>=MAX_CLIENTS)throw Error("Too many version watchers");
             set.add(ws);send(ws,{type:"watch-ready",version:2});return;
           }
-          if(msg.mode==="probe"){send(ws,{type:"probe-ok",version:COLLAB_PROTOCOL_VERSION});return;}
+          if(msg.mode==="probe"){
+            send(ws,{
+              type:"probe-ok",
+              version:COLLAB_PROTOCOL_VERSION,
+              minVersion:COLLAB_PROTOCOL_VERSION,
+              serverVersion:SERVER_VERSION,
+              serverProtocol:SERVER_PROTOCOL,
+              watchVersion:WATCH_PROTOCOL_VERSION,
+            });
+            return;
+          }
           if(msg.mode==="collab"&&token.test(msg.room)){
-            if(msg.version!==COLLAB_PROTOCOL_VERSION)throw Error("Upgrade the collaboration plugin to protocol 3");
+            if(msg.version!==COLLAB_PROTOCOL_VERSION){
+              throw Object.assign(Error("Upgrade the collaboration plugin to protocol 3"),{
+                code:"COLLAB_PROTOCOL_MISMATCH",
+                serverCollabProtocol:COLLAB_PROTOCOL_VERSION,
+                minCollabProtocol:COLLAB_PROTOCOL_VERSION,
+                serverVersion:SERVER_VERSION,
+              });
+            }
             room=roomFor(namespace,msg.room);context="collab";
             const hintPath=typeof msg.hintPath==="string"&&msg.hintPath.length>0&&msg.hintPath.length<=4096?msg.hintPath:undefined;
             if(msg.largeUpdates===true)largeUpdateClients.add(ws);
@@ -221,7 +239,15 @@ export function attachRealtime(server,{root,authenticate,turn,active=()=>true}){
           send(ws,{type:"ack",seq,id:msg.id,compactSoon:room.bytes-room.checkpointBytes>=COMPACT_LOG_GROWTH});
           if(first){room.owner=null;broadcast(room,{type:"ready",seq},null);}
         });
-      }).catch(e=>{send(ws,{type:"error",message:String(e.message??e).slice(0,200)});ws.close(1008,"Protocol rejected");}).finally(()=>{pending--;});
+      }).catch(e=>{
+        const payload={type:"error",message:String(e.message??e).slice(0,200)};
+        if(typeof e?.code==="string")payload.code=e.code;
+        if(typeof e?.serverCollabProtocol==="number")payload.serverCollabProtocol=e.serverCollabProtocol;
+        if(typeof e?.minCollabProtocol==="number")payload.minCollabProtocol=e.minCollabProtocol;
+        if(typeof e?.serverVersion==="string")payload.serverVersion=e.serverVersion;
+        send(ws,payload);
+        ws.close(1008,"Protocol rejected");
+      }).finally(()=>{pending--;});
     });
   });
   function clearVirtualEntry(room,peerId){

@@ -1,6 +1,9 @@
 import {readFileSync} from "node:fs";
 
 export const SERVER_PROTOCOL=1;
+export const COLLAB_PROTOCOL_VERSION=3;
+export const WATCH_PROTOCOL_VERSION=2;
+export const STORAGE_SCHEMA_VERSION=1;
 export const DEFAULT_UPDATE_REPO="Pycnocline/compressed-obsidian";
 
 let loadedVersion="0.0.0";
@@ -12,6 +15,15 @@ try{
 }
 
 export const SERVER_VERSION=loadedVersion;
+
+export function serverCapabilityHeaders(){
+  return {
+    "X-CW-Server-Version":SERVER_VERSION,
+    "X-CW-Server-Protocol":String(SERVER_PROTOCOL),
+    "X-CW-Collab-Protocol":String(COLLAB_PROTOCOL_VERSION),
+    "X-CW-Min-Collab-Protocol":String(COLLAB_PROTOCOL_VERSION),
+  };
+}
 
 const REPO_PATTERN=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SEMVER_PATTERN=/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -67,6 +79,11 @@ export function getServerInfo({startedAt=Date.now(),repo=DEFAULT_UPDATE_REPO,upd
     name:"compressed-sync-server",
     version,
     protocol:SERVER_PROTOCOL,
+    collabProtocol:COLLAB_PROTOCOL_VERSION,
+    minCollabProtocol:COLLAB_PROTOCOL_VERSION,
+    watchProtocol:WATCH_PROTOCOL_VERSION,
+    storageSchema:STORAGE_SCHEMA_VERSION,
+    capabilities:{collabV3:true,mcp:true,managedKey:true,gc:true},
     node:process.version,
     platform:process.platform,
     arch:process.arch,
