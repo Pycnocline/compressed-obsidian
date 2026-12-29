@@ -265,14 +265,17 @@ export function createSyncServer({root,username,password,accounts,maxFileMiB=128
   management.setRevoker(realtime.revoke);
   const mcpEnabled=mcp?.enabled!==false;
   const vaultStore=createVaultStore({root,serialized,enter,notifyHead:realtime.notifyHead,maxFileBytes:maxFileMiB*1024*1024});
-  const collabBridge=createCollabBridge({realtime,vaultStore});
+  const collabBridge=createCollabBridge({realtime,vaultStore,checkpointDebounceMs:mcp?.checkpointDebounceMs});
+  realtime.onRoomHint(({namespace,roomId,hintPath})=>{void collabBridge.registerRoomHint(namespace,roomId,hintPath).catch(()=>{});});
+  realtime.onRoomActivity(({namespace,roomId})=>{collabBridge.scheduleCheckpoint(namespace,roomId);});
+  realtime.onRoomEmpty(({namespace,roomId})=>{void collabBridge.checkpointRoom(namespace,roomId).catch(()=>{});});
   const oauth=createMcpOAuth({root,management,publicUrl:mcp?.publicUrl,trustProxy:mcp?.trustProxy!==false,onRevoke:(kind,id)=>{void mcpHandler?.dropSessions(kind,id);}});
   mcpHandler=createMcpHandler({enabled:mcpEnabled,management,oauth,vaultStore,collabBridge,realtime});
   management.setMcpHooks({
     revoke:(kind,id)=>mcpHandler.revoke(kind,id),
     status:()=>({enabled:mcpEnabled,oauthGrants:oauth.listGrants(),activeRooms:realtime.listActiveRooms().length}),
   });
-  server.on("close",()=>mcpHandler.close());
+  server.on("close",()=>{collabBridge.close();mcpHandler.close();});
   server.requestTimeout=300000;
   server.headersTimeout=15000;
   return server;

@@ -9,7 +9,7 @@ import * as Y from "yjs";
 import {Awareness,applyAwarenessUpdate,encodeAwarenessUpdate} from "y-protocols/awareness";
 import {createSyncServer} from "../sync-server/server.mjs";
 import {deriveRoomCrypto,sha256Hex} from "../sync-server/vault-crypto.mjs";
-import {applyEditToYDoc,projectionHash,yDocToMarkdown} from "../sync-server/collab-bridge.mjs";
+import {applyEditToYDoc,projectionHash,seedMarkdownDoc,yDocToMarkdown} from "../sync-server/collab-bridge.mjs";
 import {WebDavRepository} from "../src/sync-remote.ts";
 import {readIndex} from "../src/workspace-model.ts";
 import {sha256,textBytes} from "../src/sync-model.ts";
@@ -60,7 +60,7 @@ async function adminPost(origin:string,adminAuth:string,route:string,data:unknow
   return {status:res.status,json:await res.json().catch(()=>({}))};
 }
 
-async function withServer(fn:(ctx:{origin:string;root:string;adminAuth:string;userAuth:string;key:string})=>Promise<void>,opts?:{mcp?:{enabled?:boolean;publicUrl?:string}}){
+async function withServer(fn:(ctx:{origin:string;root:string;adminAuth:string;userAuth:string;key:string})=>Promise<void>,opts?:{mcp?:{enabled?:boolean;publicUrl?:string;checkpointDebounceMs?:number}}){
   const dir=await mkdtemp(join(tmpdir(),"cw-mcp-test-"));
   const admin={username:"admin",password:"admin-secret-123456"};
   const adminAuth=basic(admin.username,admin.password);
@@ -83,38 +83,9 @@ async function withServer(fn:(ctx:{origin:string;root:string;adminAuth:string;us
   }
 }
 
-function buildLexicalDoc(paragraphs:string[],code?:{lang:string;code:string}){
+function buildMarkdownDoc(markdown:string){
   const doc=new Y.Doc();
-  doc.transact(()=>{
-    const root=doc.get("root",Y.XmlText);
-    let idx=0;
-    for(const text of paragraphs){
-      const p=new Y.XmlText();
-      root.insertEmbed(idx++,p);
-      p.setAttribute("__type","paragraph");
-      p.setAttribute("__format",0);
-      p.setAttribute("__indent",0);
-      p.setAttribute("__dir",null);
-      const m=new Y.Map();
-      p.insertEmbed(0,m);
-      m.set("__type","text");
-      m.set("__format",0);
-      m.set("__detail",0);
-      m.set("__mode",0);
-      m.set("__style","");
-      p.insert(1,text);
-    }
-    if(code){
-      const el=new Y.XmlElement();
-      root.insertEmbed(idx++,el);
-      el.setAttribute("__type","codeblock");
-      el.setAttribute("__cw_decorator_base",JSON.stringify({__code:code.code,__language:code.lang,__meta:""}));
-      const rel=Y.createRelativePositionFromTypeIndex(el,0).type!;
-      el.setAttribute("__cw_decorator_id",rel.client+":"+rel.clock);
-    }
-    const md=yDocToMarkdown(doc);
-    doc.getMap("compressed-markdown-projections-v1").set(projectionHash(md),Date.now());
-  });
+  seedMarkdownDoc(doc,markdown);
   return doc;
 }
 
@@ -411,7 +382,7 @@ describe("sync-server MCP Streamable HTTP & OAuth 2.1",()=>{
         const frames:Array<Record<string,unknown>>=[];
         await new Promise<void>((resolve,reject)=>{ws!.once("open",()=>resolve());ws!.once("error",reject);});
         ws.on("message",raw=>{frames.push(JSON.parse(String(raw)));});
-        ws.send(JSON.stringify({type:"auth",mode:"collab",version:2,largeUpdates:true,room:rc.room,username:"alice",password:"alice-secret-123456"}));
+        ws.send(JSON.stringify({type:"auth",mode:"collab",version:3,largeUpdates:true,room:rc.room,username:"alice",password:"alice-secret-123456",hintPath:"Collab/Doc.md"}));
         const waitFrame=async(pred:(f:Record<string,unknown>)=>boolean,label:string)=>{
           const end=Date.now()+4000;
           while(Date.now()<end){const found=frames.find(pred);if(found)return found;await new Promise(r=>setTimeout(r,25));}
@@ -419,8 +390,8 @@ describe("sync-server MCP Streamable HTTP & OAuth 2.1",()=>{
         };
         await waitFrame(f=>f.type==="bootstrap","bootstrap");
 
-        // Seed live room with an unsynced human edit + a codeblock decorator!
-        clientDoc=buildLexicalDoc(["First paragraph (human unsynced)","Second paragraph"],{lang:"js",code:"const v = 1;"});
+        // Seed live room with an unsynced human edit + a codeblock!
+        clientDoc=buildMarkdownDoc("First paragraph (human unsynced)\n\nSecond paragraph\n\n```js\nconst v = 1;\n```\n");
         const seedEnc=rc.seal(Y.encodeStateAsUpdate(clientDoc),"update");
         ws.send(JSON.stringify({type:"update",id:"00000000-0000-4000-8000-000000000001",data:seedEnc}));
         await waitFrame(f=>f.type==="ready","ready");
@@ -441,19 +412,17 @@ describe("sync-server MCP Streamable HTTP & OAuth 2.1",()=>{
         assert.match(liveRead.json.result.structuredContent.markdown,/human unsynced/);
 
         // Ambiguous match spanning paragraph and codeblock must be rejected cleanly.
-        const dupDoc=new Y.Doc();
-        Y.applyUpdate(dupDoc,Y.encodeStateAsUpdate(clientDoc));
-        const ambTest=buildLexicalDoc(["token here"],{lang:"js",code:"const token = 1;"});
+        const ambTest=buildMarkdownDoc("token here\n\n```js\nconst token = 1;\n```\n");
         assert.throws(()=>applyEditToYDoc(ambTest,{mode:"replace",oldText:"token",newText:"item",replaceAll:false}),/Found 2 matches/);
-        ambTest.destroy();dupDoc.destroy();
+        ambTest.destroy();
 
-        // MCP replace_text edits live room directly (inline splice) AND broadcasts Gemini awareness!
+        // MCP replace_text edits live room directly (text-splice) AND broadcasts Gemini awareness!
         const editRes=await rpc(origin+"/vault/notes/mcp",userAuth,{
           jsonrpc:"2.0",id:7,method:"tools/call",
           params:{name:"replace_text",arguments:{path:"Collab/Doc.md",old_text:"human unsynced",new_text:"live Gemini",agent_name:"Gemini"}},
         });
         assert.equal(editRes.json.result.structuredContent.mode,"realtime-collab");
-        assert.equal(editRes.json.result.structuredContent.strategy,"inline-splice");
+        assert.equal(editRes.json.result.structuredContent.strategy,"text-splice");
 
         const awFrame=await waitFrame(f=>f.type==="awareness"&&typeof f.peer==="string"&&f.peer.startsWith("mcp-"),"agent awareness");
         peerAw=new Awareness(new Y.Doc());
@@ -464,21 +433,21 @@ describe("sync-server MCP Streamable HTTP & OAuth 2.1",()=>{
         const updateFrame=await waitFrame(f=>f.type==="update"&&f.seq===2,"mcp update");
         // Concurrent human edit in second paragraph survives CRDT merge!
         clientDoc.transact(()=>{
-          const root=clientDoc!.get("root",Y.XmlText);
-          const p2=root.toDelta()[1]!.insert as Y.XmlText;
-          p2.insert(p2.length," + concurrent");
+          const yText=clientDoc!.getText("markdown");
+          const idx=yText.toString().indexOf("Second paragraph")+"Second paragraph".length;
+          yText.insert(idx," + concurrent");
         });
         Y.applyUpdate(clientDoc,rc.open(String(updateFrame.data),"update"),"remote");
         const mergedMd=yDocToMarkdown(clientDoc);
         assert.match(mergedMd,/First paragraph \(live Gemini\)/);
         assert.match(mergedMd,/Second paragraph \+ concurrent/);
 
-        // Patch codeblock decorator field via MCP.
+        // Patch codeblock text via MCP.
         const codeRes=await rpc(origin+"/vault/notes/mcp",userAuth,{
           jsonrpc:"2.0",id:8,method:"tools/call",
           params:{name:"replace_text",arguments:{path:"Collab/Doc.md",old_text:"const v = 1;",new_text:"const v = 2;",agent_name:"Gemini"}},
         });
-        assert.equal(codeRes.json.result.structuredContent.strategy,"decorator-patch");
+        assert.equal(codeRes.json.result.structuredContent.strategy,"text-splice");
         const codeFrame=await waitFrame(f=>f.type==="update"&&f.seq===3,"mcp codeblock update");
         Y.applyUpdate(clientDoc,rc.open(String(codeFrame.data),"update"),"remote");
         assert.match(yDocToMarkdown(clientDoc),/const v = 2;/);
@@ -517,8 +486,8 @@ describe("sync-server MCP Streamable HTTP & OAuth 2.1",()=>{
         assert.match(updatedMd,/Dormant note line/);
         assert.equal(updatedEntry.room,room);
 
-        // Replaying room log contains updatedMd's projectionHash (zero sourceMismatch!).
-        const logRaw=await readFile(join(root,"notes",".realtime",rc.room+".jsonl"),"utf8");
+        // Replaying v3 room log contains updatedMd's projectionHash (zero sourceMismatch!).
+        const logRaw=await readFile(join(root,"notes",".realtime","v3",rc.room+".jsonl"),"utf8");
         const replayed=new Y.Doc();
         for(const line of logRaw.trim().split("\n")){
           const frame=JSON.parse(line) as {data:string};
@@ -534,6 +503,201 @@ describe("sync-server MCP Streamable HTTP & OAuth 2.1",()=>{
         ws?.close();
       }
     });
+  });
+
+  it("preserves complex Markdown byte-intact across live MCP replace_text, append_note, and update_note",async()=>{
+    await withServer(async({origin,userAuth,key})=>{
+      const complex=[
+        "---",
+        "title: Complex Note",
+        "tags: [alpha, beta]",
+        "---",
+        "",
+        "# Main",
+        "",
+        "Intro with [[Other Note|alias]] and ![Diagram](images/arch.png \"arch\").",
+        "",
+        "> [!note] Callout",
+        "> Body line with **bold** and *italic*.",
+        "",
+        "| Col A | Col B |",
+        "| :--- | ---: |",
+        "| 1 | 2 |",
+        "| 3 | 4 |",
+        "",
+        "- Parent",
+        "  - Child 1",
+        "  - [x] Done task",
+        "  - [ ] Open task",
+        "1. First",
+        "2. Second",
+        "",
+        "$$",
+        "E = mc^2",
+        "$$",
+        "",
+        "```ts",
+        "export const x = 42;",
+        "```",
+        "",
+      ].join("\n");
+      const repo=new WebDavRepository(origin+"/vault/notes/",true,"alice",{password:"alice-secret-123456",passphrase:key},makeFetchTransport(),"sync");
+      const created=await rpc(origin+"/vault/notes/mcp",userAuth,{
+        jsonrpc:"2.0",id:1,method:"tools/call",
+        params:{name:"create_note",arguments:{path:"Complex.md",content:complex}},
+      });
+      assert.equal(created.json.result.isError,false);
+      const rc=await deriveRoomCrypto(key,"notes","Complex.md");
+      const ws=new WebSocket(`ws://127.0.0.1:${new URL(origin).port}/vault/notes/realtime`);
+      const frames:Array<Record<string,unknown>>=[];
+      await new Promise<void>((res,rej)=>{ws.once("open",()=>res());ws.once("error",rej);});
+      ws.on("message",raw=>{frames.push(JSON.parse(String(raw)));});
+      const waitFrame=async(pred:(f:Record<string,unknown>)=>boolean,label:string)=>{
+        const end=Date.now()+4000;
+        while(Date.now()<end){const f=frames.find(pred);if(f)return f;await new Promise(r=>setTimeout(r,20));}
+        throw Error("Timed out waiting for "+label);
+      };
+      const doc=buildMarkdownDoc(complex);
+      try{
+        ws.send(JSON.stringify({type:"auth",mode:"collab",version:3,largeUpdates:true,room:rc.room,username:"alice",password:"alice-secret-123456",hintPath:"Complex.md"}));
+        await waitFrame(f=>f.type==="bootstrap","bootstrap");
+        ws.send(JSON.stringify({type:"update",id:"00000000-0000-4000-8000-000000000010",data:rc.seal(Y.encodeStateAsUpdate(doc),"update")}));
+        await waitFrame(f=>f.type==="ready","ready");
+
+        const rep=await rpc(origin+"/vault/notes/mcp",userAuth,{
+          jsonrpc:"2.0",id:2,method:"tools/call",
+          params:{name:"replace_text",arguments:{path:"Complex.md",old_text:"| 3 | 4 |",new_text:"| 3 | 400 |"}},
+        });
+        assert.equal(rep.json.result.structuredContent.strategy,"text-splice");
+        const f2=await waitFrame(f=>f.type==="update"&&f.seq===2,"seq 2");
+        Y.applyUpdate(doc,rc.open(String(f2.data),"update"),"remote");
+        const expectedAfterRep=complex.replace("| 3 | 4 |","| 3 | 400 |");
+        assert.equal(yDocToMarkdown(doc),expectedAfterRep);
+
+        const app=await rpc(origin+"/vault/notes/mcp",userAuth,{
+          jsonrpc:"2.0",id:3,method:"tools/call",
+          params:{name:"append_note",arguments:{path:"Complex.md",heading:"Main",content:"Appended note line."}},
+        });
+        assert.equal(app.json.result.structuredContent.strategy,"text-append");
+        const f3=await waitFrame(f=>f.type==="update"&&f.seq===3,"seq 3");
+        Y.applyUpdate(doc,rc.open(String(f3.data),"update"),"remote");
+        assert.match(yDocToMarkdown(doc),/!\[Diagram\]\(images\/arch\.png "arch"\)/);
+        assert.match(yDocToMarkdown(doc),/\[\[Other Note\|alias\]\]/);
+        assert.match(yDocToMarkdown(doc),/> \[!note\] Callout/);
+        assert.match(yDocToMarkdown(doc),/  - \[x\] Done task/);
+        assert.match(yDocToMarkdown(doc),/E = mc\^2/);
+        assert.match(yDocToMarkdown(doc),/Appended note line\./);
+
+        const afterAppend=yDocToMarkdown(doc);
+        const updatedText=afterAppend.replace("export const x = 42;","export const x = 99;");
+        const upd=await rpc(origin+"/vault/notes/mcp",userAuth,{
+          jsonrpc:"2.0",id:4,method:"tools/call",
+          params:{name:"update_note",arguments:{path:"Complex.md",content:updatedText}},
+        });
+        assert.equal(upd.json.result.structuredContent.strategy,"text-diff");
+        const f4=await waitFrame(f=>f.type==="update"&&f.seq===4,"seq 4");
+        Y.applyUpdate(doc,rc.open(String(f4.data),"update"),"remote");
+        assert.equal(yDocToMarkdown(doc),updatedText);
+
+        // Verify room closes and server checkpoints cleanly to head.json.
+        ws.close();
+        const deadline=Date.now()+4000;
+        let headMd="";
+        while(Date.now()<deadline){
+          const head=await repo.head();
+          const entry=head.entries.find(e=>e.path==="vault/Complex.md");
+          if(entry){
+            headMd=Buffer.from(await repo.getBlob(entry,head.salt)).toString("utf8");
+            if(headMd===updatedText)break;
+          }
+          await new Promise(r=>setTimeout(r,40));
+        }
+        assert.equal(headMd,updatedText);
+      }finally{
+        doc.destroy();
+        ws.close();
+      }
+    },{mcp:{checkpointDebounceMs:120}});
+  });
+
+  it("auto-checkpoints converged live rooms after debounce and refuses to overwrite diverged head.json",async()=>{
+    await withServer(async({origin,userAuth,key})=>{
+      const repo=new WebDavRepository(origin+"/vault/notes/",true,"alice",{password:"alice-secret-123456",passphrase:key},makeFetchTransport(),"sync");
+      const initial="Initial body\n";
+      await rpc(origin+"/vault/notes/mcp",userAuth,{
+        jsonrpc:"2.0",id:1,method:"tools/call",
+        params:{name:"create_note",arguments:{path:"AutoSave.md",content:initial}},
+      });
+      const rc=await deriveRoomCrypto(key,"notes","AutoSave.md");
+      const ws=new WebSocket(`ws://127.0.0.1:${new URL(origin).port}/vault/notes/realtime`);
+      const frames:Array<Record<string,unknown>>=[];
+      await new Promise<void>((res,rej)=>{ws.once("open",()=>res());ws.once("error",rej);});
+      ws.on("message",raw=>{frames.push(JSON.parse(String(raw)));});
+      const waitFrame=async(pred:(f:Record<string,unknown>)=>boolean,label:string)=>{
+        const end=Date.now()+4000;
+        while(Date.now()<end){const f=frames.find(pred);if(f)return f;await new Promise(r=>setTimeout(r,20));}
+        throw Error("Timed out waiting for "+label);
+      };
+      const doc=buildMarkdownDoc(initial);
+      try{
+        ws.send(JSON.stringify({type:"auth",mode:"collab",version:3,largeUpdates:true,room:rc.room,username:"alice",password:"alice-secret-123456",hintPath:"AutoSave.md"}));
+        await waitFrame(f=>f.type==="bootstrap","bootstrap");
+        ws.send(JSON.stringify({type:"update",id:"00000000-0000-4000-8000-000000000020",data:rc.seal(Y.encodeStateAsUpdate(doc),"update")}));
+        await waitFrame(f=>f.type==="ready","ready");
+
+        // Live MCP edit must auto-checkpoint to head.json after debounce WHILE client is still connected!
+        await rpc(origin+"/vault/notes/mcp",userAuth,{
+          jsonrpc:"2.0",id:2,method:"tools/call",
+          params:{name:"replace_text",arguments:{path:"AutoSave.md",old_text:"Initial body",new_text:"Debounced body"}},
+        });
+        const deadline=Date.now()+4000;
+        let synced="";
+        while(Date.now()<deadline){
+          const head=await repo.head();
+          const entry=head.entries.find(e=>e.path==="vault/AutoSave.md")!;
+          synced=Buffer.from(await repo.getBlob(entry,head.salt)).toString("utf8");
+          if(synced.includes("Debounced body"))break;
+          await new Promise(r=>setTimeout(r,40));
+        }
+        assert.equal(synced,"Debounced body\n");
+
+        // Independently overwrite head.json with an unrecognized external version.
+        const externalBytes=textBytes("External diverged edit\n");
+        const headBefore=await repo.head();
+        const extEntry={...headBefore.entries.find(e=>e.path==="vault/AutoSave.md")!,hash:await sha256(externalBytes),size:externalBytes.byteLength};
+        await repo.putBlob(extEntry,externalBytes,headBefore.salt);
+        await repo.commit(headBefore,headBefore.entries.map(e=>e.path==="vault/AutoSave.md"?extEntry:e));
+
+        // Client makes another room edit and closes — checkpoint MUST refuse to overwrite external head.json!
+        const v=Y.encodeStateVector(doc);
+        doc.getText("markdown").insert(doc.getText("markdown").length,"stale room edit\n");
+        ws.send(JSON.stringify({type:"update",id:"00000000-0000-4000-8000-000000000021",data:rc.seal(Y.encodeStateAsUpdate(doc,v),"update")}));
+        await waitFrame(f=>f.type==="ack"&&f.id==="00000000-0000-4000-8000-000000000021","ack");
+        ws.close();
+        await new Promise(r=>setTimeout(r,300));
+
+        const headAfter=await repo.head();
+        const keptEntry=headAfter.entries.find(e=>e.path==="vault/AutoSave.md")!;
+        assert.equal(Buffer.from(await repo.getBlob(keptEntry,headAfter.salt)).toString("utf8"),"External diverged edit\n");
+
+        // Dormant-room MCP edit on a diverged room edits head.json directly and rotates entry.room!
+        const rotated=await rpc(origin+"/vault/notes/mcp",userAuth,{
+          jsonrpc:"2.0",id:3,method:"tools/call",
+          params:{name:"append_note",arguments:{path:"AutoSave.md",content:"After divergence"}},
+        });
+        assert.equal(rotated.json.result.structuredContent.mode,"vault");
+        const headRotated=await repo.head();
+        const rotEntry=headRotated.entries.find(e=>e.path==="vault/AutoSave.md")!;
+        assert.match(rotEntry.room||"",/^[a-f0-9]{32}$/);
+        const finalMd=Buffer.from(await repo.getBlob(rotEntry,headRotated.salt)).toString("utf8");
+        assert.match(finalMd,/External diverged edit/);
+        assert.match(finalMd,/After divergence/);
+        assert.ok(!finalMd.includes("stale room edit"));
+      }finally{
+        doc.destroy();
+        ws.close();
+      }
+    },{mcp:{checkpointDebounceMs:120}});
   });
 
   it("disables MCP and OAuth routes cleanly when mcp.enabled is false",async()=>{
