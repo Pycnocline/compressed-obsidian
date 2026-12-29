@@ -1,12 +1,15 @@
 import {parseRecord,isList,isRecord,isString} from "./data-validation.ts";
 import {scheduleTimeout} from "./runtime-timers.ts";
-import {entriesByPath,INDEX_KEY,defaultLimits,limitBytes,zipInputLimit,type CapacityLimits,MAX_ENTRIES,planMoves,reconcile,sameEntry,sameVersion,groupStructuralConflicts,requiresVersion,sha256,validKey,allowedConfig,validateEntries,readSnapshot,textBytes,decodeText,isVaultNote,legacyIdentity,type Change,type ConflictChoice,type Entry,type Snapshot,type Stamp,type InitialSyncMode} from "./sync-model.ts";
+import {entriesByPath,INDEX_KEY,defaultLimits,limitBytes,zipInputLimit,type CapacityLimits,MAX_ENTRIES,sameEntry,sameVersion,requiresVersion,sha256,validKey,allowedConfig,validateEntries,readSnapshot,textBytes,decodeText,isVaultNote,legacyIdentity,type Change,type ConflictChoice,type Entry,type Snapshot,type Stamp,type InitialSyncMode} from "./sync-model.ts";
 import {emptyCheckpoint,SnapshotRepository,type Checkpoint,type Baseline} from "./sync-storage.ts";
 import {readIndex,emptyIndex} from "./workspace-model.ts";
 import {mergeWorkspaceIndex,validateWorkspaceIndex,retargetWorkspaceIndex} from "./sync-index.ts";
 import {pluginKey,readPluginProfile} from "./sync-plugin-model.ts";
 import {mergeNoteText} from "./sync-text.ts";
+import {validateNoteText} from "./note-integrity.ts";
+import {applyStructuralPostponements,defer,finalizeActionPlan,planSyncActions,structuralChange,type DeferredDetail,type DeferredReason,type PlannedMove,type SyncReport} from "./sync-plan.ts";
 import {RemoteChanged,RemoteThrottle,WebDavRepository,type RemoteState} from "./sync-remote.ts";
+export type {DeferredReason,DeferredDetail,SyncReport};
 export type Scope={config:boolean;plugins:boolean;profiles?:string[];profileData?:boolean};
 export type FileStamp={path:string;mtime:number;size:number;id?:string};
 export type Mutation={path:string;expected?:Entry;target?:Entry;data?:ArrayBuffer;indexBase?:ArrayBuffer;mergeIndex?:boolean;collaborate?:boolean;refreshOpen?:boolean;replaceEmptyFolder?:boolean};
@@ -23,15 +26,6 @@ export interface Source {
   flushFile?(path:string):Promise<void>;
 }
 export type Progress=(message:string,done?:number,total?:number)=>void;
-export type DeferredReason="collaboration"|"related-collaboration"|"rename"|"index"|"profile"|"open-or-changed";
-export type DeferredDetail={path:string;reason:DeferredReason;direction:"upload"|"download"|"conflict";related?:string;structural:boolean;choice?:ConflictChoice};
-export type SyncReport={joining?:boolean;pushed:number;pulled:number;conflicts:Change[];deferred:string[];deferredDetails?:DeferredDetail[];errors:string[];merged:number;followup:boolean};
-const structuralChange=(c:Change)=>!!c.local!==!!c.remote||!!c.local&&!!c.remote&&!!c.local.id&&!!c.remote.id&&c.local.id!==c.remote.id;
-const defer=(report:SyncReport,c:Change,reason:DeferredReason,related?:string)=>{
-  if(report.deferred.includes(c.path))return;
-  report.deferred.push(c.path);
-  (report.deferredDetails??=[]).push({path:c.path,reason,direction:c.action==="push"?"upload":c.action==="pull"?"download":"conflict",related,structural:structuralChange(c),...(reason==="collaboration"&&c.local&&c.remote&&!structuralChange(c)?{choice:{path:c.path,local:c.local,remote:c.remote}}:{})});
-};
 export type ArchiveRow={id:string;created:number};
 const archivePath=/^vault\/snapshot-(\d{1,16})-([0-9a-f-]{36})\.json$/;
 function readArchive(entries:Entry[]){
@@ -423,108 +417,18 @@ export class SyncEngine {
       if(localIndex)validateWorkspaceIndex(decodeText(await this.storage.get(localIndex)));
       return this.receiveInitial(remote,scope,head,local,baseline,paused);
     }
-    const base=entriesByPath(baseline?.entries??[]),l=entriesByPath(local),target=entriesByPath(head.entries);
-    const allActions=reconcile(local,head.entries,baseline?.entries??[],path=>included(path,scope));
-    // A file chosen over an old room starts an independent CRDT lineage.
-    // Preserve its generation on ordinary edits. A stale writer must never
-    // publish changes from the previous room over a recovered note.
-    for(const c of allActions){
-      if(c.local&&c.remote?.room&&c.local.id===c.remote.id)c.local.room=c.remote.room;
-      if(c.base&&c.remote&&c.remote.room!==c.base.room&&c.action==="push"){
-        c.action="conflict";c.reason="Collaboration room changed";
-      }
-    }
+    const base=entriesByPath(baseline?.entries??[]);
     const report:SyncReport={pushed:0,pulled:0,conflicts:[],deferred:[],errors:[],merged:0,followup:false};
-    // A protected room may be associated with another path of the same
-    // resource. Protect the whole identity, not every unrelated note.
-    const protectedById=new Map<string,string>();
-    const identities=(c:Change)=>[c.local?.id,c.remote?.id,c.base?.id].filter((x):x is string=>!!x);
-    for(const c of allActions)if(paused(c.path))for(const id of identities(c))protectedById.set(id,c.path);
-    const protectedPaths=new Map<string,string>();
-    for(const c of allActions){
-      const owner=paused(c.path)?c.path:identities(c).map(id=>protectedById.get(id)).find(Boolean);
-      if(owner)protectedPaths.set(c.path,owner);
-    }
-    // Also fence legacy hash-only moves and related rename conflicts.
-    if(protectedPaths.size){
-      const provisional=allActions.map(c=>({...c})),pairs=planMoves(provisional);groupStructuralConflicts(provisional,local,head.entries);
-      const edges=new Map<string,Set<string>>();
-      const connect=(a:string,b:string)=>{
-        const add=(x:string,y:string)=>{const neighbors=edges.get(x)??new Set<string>();neighbors.add(y);edges.set(x,neighbors);};
-        add(a,b);add(b,a);
-      };
-      for(const m of pairs)connect(m.old.path,m.next.path);
-      for(const c of provisional){if(c.related)connect(c.path,c.related);if(c.group&&c.group!==c.path)connect(c.path,c.group);}
-      const queue=[...protectedPaths.keys()];
-      for(let i=0;i<queue.length;i++){
-        const path=queue[i]!,owner=protectedPaths.get(path)!;
-        for(const other of edges.get(path)??[])if(!protectedPaths.has(other)){protectedPaths.set(other,owner);queue.push(other);}
-      }
-    }
-    // A room may be created immediately after a local managed note. Its
-    // first ordinary file publication is necessary for other clients to
-    // discover and open the room. Permit creation only: never overwrite a
-    // remote version, resurrect a known deletion, or split a renamed identity.
-    const knownIds=new Set([...head.entries,...(baseline?.entries??[])].flatMap(e=>e.id?[e.id]:[]));
-    const knownHashes=new Set([...(baseline?.entries??[])].filter(e=>!e.id&&!l.has(e.path)).map(e=>e.hash));
-    const relatedOwners=new Set([...protectedPaths].filter(([path,owner])=>path!==owner).map(([,owner])=>owner));
-    for(const c of allActions){
-      if(protectedPaths.get(c.path)===c.path&&c.action==="push"&&isVaultNote(c.path)&&c.local&&!c.remote&&!c.base&&
-        !!c.local.id&&!knownIds.has(c.local.id)&&!knownHashes.has(c.local.hash)&&!relatedOwners.has(c.path)){
-        protectedPaths.delete(c.path);
-      }
-    }
-    for(const c of allActions){
-      const owner=protectedPaths.get(c.path);
-      if(owner&&(c.action!=="equal"||interrupted(c.path)&&!!(c.local||c.remote)))defer(report,c,owner===c.path?"collaboration":"related-collaboration",owner===c.path?undefined:owner);
-    }
-    const protectedStructure=report.deferredDetails?.find(d=>d.structural);
-    const protectedRename=report.deferredDetails?.find(d=>d.reason==="related-collaboration");
-    const actions=allActions.filter(c=>{
-      if(protectedPaths.has(c.path))return false;
-      if(c.path===INDEX_KEY&&c.action!=="equal"&&protectedStructure){defer(report,c,"index",protectedStructure.path);return false;}
-      if(protectedRename&&c.action==="push"&&c.remote&&isVaultNote(c.path)){
-        defer(report,c,"rename",protectedRename.related??protectedRename.path);return false;
-      }
-      return true;
+    const {actions,byPath,moves}=await planSyncActions({
+      local,
+      remote:head.entries,
+      baseline:baseline?.entries??[],
+      include:path=>included(path,scope),
+      paused,
+      interrupted,
+      report,
     });
-    // Reconcile pre-identity checkpoints on the first explicit move.
-    const newIds=new Set<string>();
-    for(const c of actions){
-      if(c.base)continue;
-      if(c.local?.id)newIds.add(c.local.id);
-      if(c.remote?.id)newIds.add(c.remote.id);
-    }
-    for(const c of actions){
-      if(!c.base||c.base.id||!isVaultNote(c.path)||(c.local&&c.remote))continue;
-      const id=await legacyIdentity(c.path,c.base.hash);
-      if(newIds.has(id))c.base={...c.base,id};
-    }
-    const plannedMoves=planMoves(actions);
-    const groups=groupStructuralConflicts(actions,local,head.entries),byPath=new Map(actions.map(c=>[c.path,c]));
-    // A collision with a protected or excluded path must not be resolved
-    // by deleting the other side. Report the dependency and retry later.
-    for(const group of groups)if(group.some(path=>!byPath.has(path))){
-      const blocker=group.find(path=>!byPath.has(path));
-      for(const path of group){const c=byPath.get(path);if(c){defer(report,c,"rename",blocker);c.action="equal";c.reason="postponed-for-rename";c.group=undefined;c.related=undefined;}}
-    }
-    const moves=plannedMoves.filter(m=>m.old.action===m.direction&&m.next.action===m.direction);
-    // Deleting required metadata is a conflict even if only one side has
-    // changed or BOTH deleted it. Validate before accepting manual choices.
-    for(const c of actions){
-      if(c.reason==="postponed-for-rename")continue;
-      if(requiresVersion(c.path)&&c.base&&(!c.local||!c.remote)){c.action="conflict";c.reason="Required metadata is missing";}
-      if(!requiresVersion(c.path)&&!pluginKey(c.path))continue;
-      const invalid:("local"|"remote")[]=[];
-      for(const side of ["local","remote"] as const){
-        const e=c[side];if(!e)continue;
-        if(side==="remote"&&c.action==="equal"&&sameEntry(c.local,e)&&!invalid.includes("local"))continue;
-        const data=side==="local"?await this.storage.get(e):await remote.getBlob(e,head.salt);
-        try{this.validateMetadata(e,data);}catch{invalid.push(side);}
-        if(side==="remote")await this.storage.put(e.hash,data,true);
-      }
-      if(invalid.length){c.invalid=invalid;c.action="conflict";c.reason="Invalid metadata on "+invalid.join(" and ");}
-    }
+    await this.validateActionsMetadata(remote,head,actions);
     // Required metadata paths cannot participate in destructive group
     // selection. They must be restored from a valid version separately.
     if(resolution){
@@ -537,24 +441,7 @@ export class SyncEngine {
       if(resolution.group?.length)throw Error("Conflict group changed. Synchronize again before resolving.");
       if(chosen.invalid?.includes(resolution.keep)||requiresVersion(chosen.path)&&!chosen[resolution.keep])throw Error("Select an existing valid metadata version or restore a verified backup.");
     }
-    // Structural file conflicts must be settled before metadata referring
-    // to those paths. Do not push a stale index while a deletion/rename is
-    // unresolved. Plugin metadata/settings are similarly ordered.
-    const structuralBlocker=actions.find(c=>c.path!==INDEX_KEY&&c.path.startsWith("vault/")&&c.action==="conflict"&&(structuralChange(c)||!!c.group));
-    const deferredStructure=report.deferredDetails?.find(d=>d.path.startsWith("vault/")&&d.structural);
-    const blockIndex=structuralBlocker?.path??deferredStructure?.path;
-    if(blockIndex){const c=byPath.get(INDEX_KEY);if(c&&c.action!=="equal"&&!c.group&&resolution?.path!==INDEX_KEY&&!c.invalid?.length&&!(c.action==="conflict"&&(!c.local||!c.remote))){defer(report,c,"index",blockIndex);c.action="equal";c.reason="postponed-for-rename";}}
-    for(const c of actions){
-      const p=pluginKey(c.path);if(!p||c.action==="equal")continue;
-      const metadata=byPath.get("profiles/"+p.id+"/metadata.json"),settings=byPath.get("profiles/"+p.id+"/settings.json");
-      const chosen=resolution?.path===c.path;
-      if(!chosen&&((p.kind==="settings"&&metadata?.action==="conflict")||(p.kind==="metadata"&&c.action!=="conflict"&&settings?.action==="conflict"))){
-        defer(report,c,"profile",p.kind==="settings"?metadata?.path:settings?.path);c.action="equal";c.reason="postponed-for-rename";
-      }
-    }
-    for(const c of actions){
-      if(c.action==="equal"&&c.reason!=="postponed-for-rename"&&c.local?.id&&c.remote&&!c.remote.id)c.action="push";
-    }
+    applyStructuralPostponements(actions,byPath,report,resolution?.path);
     let mergeIndexBase:ArrayBuffer|undefined;
     const indexChange=actions.find(c=>c.path===INDEX_KEY);
     if(!resolution&&indexChange?.action==="conflict"&&indexChange.local&&indexChange.remote&&!indexChange.invalid?.length&&!actions.some(c=>c.related)){
@@ -576,65 +463,9 @@ export class SyncEngine {
       const latest=await remote.head();if(latest.etag!==head.etag||latest.salt!==head.salt)throw Error("Conflict changed. Synchronize again before resolving.");
       c.action=resolution.keep==="local"?"push":"pull";
     }
-    const mergedNotes=new Map<string,{entry:Entry;data:ArrayBuffer}>();
-    if(!resolution&&mergeNotes&&!actions.some(c=>c.related)){
-      for(const c of actions){
-        if(c.action!=="conflict"||!c.base||!c.local||!c.remote||c.remote.room!==c.base.room||!!c.local.id&&!!c.remote.id&&c.local.id!==c.remote.id||!isVaultNote(c.path)||Math.max(c.base.size,c.local.size,c.remote.size)>1024*1024)continue;
-        this.check();
-        try{
-          const ancestor=await this.storage.get(c.base),local=await this.storage.get(c.local),remoteData=await remote.getBlob(c.remote,head.salt);
-          const decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
-          const merged=mergeNoteText(decoder.decode(ancestor),decoder.decode(local),decoder.decode(remoteData),collaborative(c.path));
-          if(merged===undefined)continue;
-          const data=new TextEncoder().encode(merged).buffer,entry={...c.local,hash:await sha256(data),size:data.byteLength};
-          await this.storage.put(c.remote.hash,remoteData);await this.storage.put(entry.hash,data);
-          mergedNotes.set(c.path,{entry,data});c.action="pull";
-        }catch(error){if(error instanceof RemoteThrottle)throw error;c.reason=String(error);}
-      }
-    }
-    // A true coupled rename conflict must not hide unrelated first-time
-    // downloads. Keep every conflicting path, its index and possible backlink
-    // writes intact; only receive independent new vault files.
-    const coupledConflict=actions.find(c=>c.action==="conflict"&&c.related);
-    if(coupledConflict){
-      const moving=new Set(moves.flatMap(m=>[m.old.path,m.next.path])),localIds=new Set(local.flatMap(e=>e.id?[e.id]:[]));
-      for(const c of actions){
-        if(c.action!=="push"&&c.action!=="pull")continue;
-        if(c.action==="pull"&&!c.local&&!c.base&&c.remote&&c.path!==INDEX_KEY&&c.path.startsWith("vault/")&&!moving.has(c.path)&&(!c.remote.id||!localIds.has(c.remote.id)))continue;
-        defer(report,c,c.path===INDEX_KEY?"index":"rename",coupledConflict.path);
-        c.action="equal";c.reason="postponed-for-rename";
-      }
-    }
-    for(const c of actions){
-      // Deletion of the virtual-workspace index cannot be propagated
-      // automatically: it would invalidate the live organization model.
-      if(requiresVersion(c.path)&&((c.action==="push"&&!c.local)||(c.action==="pull"&&!c.remote)))c.action="conflict";
-      if(c.action==="conflict")report.conflicts.push(c);
-      else if(c.action==="push"){if(c.local)target.set(c.path,c.local);else target.delete(c.path);}
-    }
-    const hasRemoteMove=moves.some(m=>m.direction==="pull");
-    if(hasRemoteMove){
-      for(const c of actions.filter(c=>c.action==="push")){
-        c.action="equal"; // postpone without acknowledging the stale bytes
-        if(c.remote)target.set(c.path,c.remote);else target.delete(c.path);
-        c.reason="postponed-for-rename";report.followup=true;
-      }
-    }
-    const finalEntries=validateEntries([...target.values()]);
-    // Check the resulting local namespace too, including unmodified local
-    // paths. Reject case/folder collisions before any upload or write.
-    const resulting=new Map(l);
-    for(const c of actions)if(c.action==="pull"){if(c.remote)resulting.set(c.path,c.remote);else resulting.delete(c.path);}
-    validateEntries([...resulting.values()]);
-    const pushes=actions.filter(c=>c.action==="push"),pulls=actions.filter(c=>c.action==="pull");
-    let uploaded=0;const sent=new Set<string>();
-    for(const c of pushes){
-      this.check();if(c.local&&!sent.has(c.local.hash)){await remote.putBlob(c.local,await this.storage.get(c.local),head.salt);sent.add(c.local.hash);}
-      this.progress("Uploading changes",++uploaded,pushes.length);
-    }
-    this.check();
-    if(pushes.length||!head.etag)await remote.commit(head,finalEntries);
-    report.pushed=pushes.length;
+    const mergedNotes=await this.autoMergeNotes(remote,head,actions,resolution,mergeNotes,collaborative);
+    const {pushes,pulls,finalEntries,hasRemoteMove}=finalizeActionPlan(actions,moves,local,head.entries,report);
+    await this.publishPushes(remote,head,pushes,finalEntries,report);
     const cache=new Map(this.state!.cache);
     const acknowledge=(path:string,entry?:Entry)=>{
       if(entry){
@@ -663,6 +494,81 @@ export class SyncEngine {
     // Persist the remote commit acknowledgement before receiving files.
     // A crash can cause a redundant pull, never an unacknowledged deletion.
     if((pushes.length>0||!head.etag)&&pulls.length>0)await persistBase(false);
+    await this.applyPulls({remote,head,local,moves,pulls,mergedNotes,mergeIndexBase,resolution,collaborative,hasRemoteMove,report,cache,acknowledge,persistBase});
+    await persistBase(true);
+    return report;
+  });}
+  private async validateActionsMetadata(remote:WebDavRepository,head:RemoteState,actions:Change[]){
+    // Deleting required metadata is a conflict even if only one side has
+    // changed or BOTH deleted it. Validate before accepting manual choices.
+    for(const c of actions){
+      if(c.reason==="postponed-for-rename")continue;
+      if(requiresVersion(c.path)&&c.base&&(!c.local||!c.remote)){c.action="conflict";c.reason="Required metadata is missing";}
+      if(!requiresVersion(c.path)&&!pluginKey(c.path))continue;
+      const invalid:("local"|"remote")[]=[];
+      for(const side of ["local","remote"] as const){
+        const e=c[side];if(!e)continue;
+        if(side==="remote"&&c.action==="equal"&&sameEntry(c.local,e)&&!invalid.includes("local"))continue;
+        const data=side==="local"?await this.storage.get(e):await remote.getBlob(e,head.salt);
+        try{this.validateMetadata(e,data);}catch{invalid.push(side);}
+        if(side==="remote")await this.storage.put(e.hash,data,true);
+      }
+      if(invalid.length){c.invalid=invalid;c.action="conflict";c.reason="Invalid metadata on "+invalid.join(" and ");}
+    }
+  }
+  private async autoMergeNotes(
+    remote:WebDavRepository,
+    head:RemoteState,
+    actions:Change[],
+    resolution:Resolution|undefined,
+    mergeNotes:boolean,
+    collaborative:(key:string)=>boolean,
+  ){
+    const mergedNotes=new Map<string,{entry:Entry;data:ArrayBuffer}>();
+    if(resolution||!mergeNotes||actions.some(c=>c.related))return mergedNotes;
+    for(const c of actions){
+      if(c.action!=="conflict"||!c.base||!c.local||!c.remote||c.remote.room!==c.base.room||!!c.local.id&&!!c.remote.id&&c.local.id!==c.remote.id||!isVaultNote(c.path)||Math.max(c.base.size,c.local.size,c.remote.size)>1024*1024)continue;
+      this.check();
+      try{
+        const ancestor=await this.storage.get(c.base),local=await this.storage.get(c.local),remoteData=await remote.getBlob(c.remote,head.salt);
+        const decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
+        const merged=mergeNoteText(decoder.decode(ancestor),decoder.decode(local),decoder.decode(remoteData),collaborative(c.path));
+        if(merged===undefined)continue;
+        validateNoteText(merged);
+        const data=new TextEncoder().encode(merged).buffer,entry={...c.local,hash:await sha256(data),size:data.byteLength};
+        await this.storage.put(c.remote.hash,remoteData);await this.storage.put(entry.hash,data);
+        mergedNotes.set(c.path,{entry,data});c.action="pull";
+      }catch(error){if(error instanceof RemoteThrottle)throw error;c.reason=String(error);}
+    }
+    return mergedNotes;
+  }
+  private async publishPushes(remote:WebDavRepository,head:RemoteState,pushes:Change[],finalEntries:Entry[],report:SyncReport){
+    let uploaded=0;const sent=new Set<string>();
+    for(const c of pushes){
+      this.check();if(c.local&&!sent.has(c.local.hash)){await remote.putBlob(c.local,await this.storage.get(c.local),head.salt);sent.add(c.local.hash);}
+      this.progress("Uploading changes",++uploaded,pushes.length);
+    }
+    this.check();
+    if(pushes.length||!head.etag)await remote.commit(head,finalEntries);
+    report.pushed=pushes.length;
+  }
+  private async applyPulls(params:{
+    remote:WebDavRepository;
+    head:RemoteState;
+    local:Entry[];
+    moves:PlannedMove[];
+    pulls:Change[];
+    mergedNotes:Map<string,{entry:Entry;data:ArrayBuffer}>;
+    mergeIndexBase:ArrayBuffer|undefined;
+    resolution:Resolution|undefined;
+    collaborative:(key:string)=>boolean;
+    hasRemoteMove:boolean;
+    report:SyncReport;
+    cache:Map<string,Stamp>;
+    acknowledge:(path:string,entry?:Entry)=>void;
+    persistBase:(final?:boolean)=>Promise<void>;
+  }){
+    const {remote,head,local,moves,pulls,mergedNotes,mergeIndexBase,resolution,collaborative,hasRemoteMove,report,cache,acknowledge,persistBase}=params;
     const safety=hasRemoteMove?local:pulls.flatMap(change=>change.local?[change.local]:[]);
     if(safety.length)await this.protectSync(safety);
     const handled=new Set<string>();
@@ -721,9 +627,7 @@ export class SyncEngine {
       }catch(e){if(e instanceof RemoteThrottle){await persistBase();throw e;}report.errors.push(c.path+": "+String(e));}
       this.progress("Receiving changes",report.pulled+report.deferred.length+report.errors.length,pulls.length);
     }
-    await persistBase(true);
-    return report;
-  });}
+  }
   private validateMetadata(entry:Entry,data:ArrayBuffer){
     if(entry.path===INDEX_KEY){validateWorkspaceIndex(decodeText(data));return;}
     const p=pluginKey(entry.path);if(!p)return;
