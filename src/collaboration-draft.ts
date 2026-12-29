@@ -1,8 +1,55 @@
 import {diffArrays} from "diff";
-import {$getRoot,$createParagraphNode,$isElementNode,$isTextNode,$getSelection,$isRangeSelection,SKIP_SCROLL_INTO_VIEW_TAG,SKIP_DOM_SELECTION_TAG,HISTORIC_TAG,type ElementNode,type LexicalNode,type LexicalEditor,type SerializedLexicalNode} from "lexical";
+import {$getRoot,$createParagraphNode,$isDecoratorNode,$isElementNode,$isTextNode,$getSelection,$isRangeSelection,SKIP_SCROLL_INTO_VIEW_TAG,SKIP_DOM_SELECTION_TAG,HISTORIC_TAG,type ElementNode,type LexicalNode,type LexicalEditor,type SerializedLexicalNode} from "lexical";
 import {editorChanges,mergeNoteText} from "./sync-text.ts";
-import {normalizeField} from "./collaboration-fields.ts";
-import {patchDraftDecorator} from "./collaboration-decorators.ts";
+
+type Json=undefined|null|boolean|number|string|Json[]|{[key:string]:Json};
+type Dict={[key:string]:Json};
+function normalizeField(value:unknown):Json{
+  if(value===undefined||value===null||typeof value==="boolean"||typeof value==="string")return value;
+  if(typeof value==="number")return Number.isFinite(value)?value:null;
+  if(Array.isArray(value))return value.map(v=>normalizeField(v)??null);
+  if(typeof value!=="object")throw Error("Unsupported decorator field");
+  const result:Dict={};
+  for(const fieldKey of Object.keys(value).sort()){
+    if(["position","__cacheKey","__proto__","constructor","prototype"].includes(fieldKey))continue;
+    const normalized=normalizeField((value as Record<string,unknown>)[fieldKey]);
+    if(normalized!==undefined)result[fieldKey]=normalized;
+  }
+  return result;
+}
+const sameField=(a:unknown,b:unknown)=>JSON.stringify(normalizeField(a))===JSON.stringify(normalizeField(b));
+const decoratorFields:Record<string,string[]>={
+  table:["__mdastNode"],
+  codeblock:["__code","__language","__meta"],
+  frontmatter:["__yaml"],
+  image:["__src","__altText","__title","__width","__height","__rest"],
+  directive:["__mdastNode"],
+  "mdx-jsx":["__mdastNode"],
+  "compressed-wiki-link":["raw"],
+  "compressed-markdown-embed":["image"],
+};
+const readDecoratorProps=(node:LexicalNode,names:string[]):Dict=>{
+  const out:Dict={};
+  for(const name of names){
+    const value=normalizeField((node as unknown as Record<string,unknown>)[name]);
+    if(value!==undefined)out[name]=value;
+  }
+  return out;
+};
+function patchDraftDecorator(previous:LexicalNode,next:LexicalNode):boolean{
+  if(!$isDecoratorNode(previous)||!$isDecoratorNode(next)||previous.getType()!==next.getType())return false;
+  const names=decoratorFields[previous.getType()];
+  if(!names)return false;
+  const before=readDecoratorProps(previous,names),after=readDecoratorProps(next,names);
+  if(sameField(before,after))return true;
+  const writable=previous.getWritable() as unknown as Record<string,unknown>;
+  for(const name of names){
+    if(sameField(before[name],after[name]))continue;
+    const value=(next as unknown as Record<string,unknown>)[name];
+    writable[name]=value===undefined?undefined:structuredClone(value);
+  }
+  return true;
+}
 
 export const canonicalDraft=(markdown:string)=>markdown.replace(/\r\n?/g,"\n").trimEnd();
 /** Pending local changes are merged against the exact projection from which
