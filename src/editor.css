@@ -2,11 +2,11 @@
 @import "@mdxeditor/editor/style.css";
 @import "./workspace.css";
 
-.compressed-editor-active:has(.compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content) + .cm-editor {
+.compressed-editor-active:has(.compressed-editor-surface .compressed-note-content) + .cm-editor {
   display: none !important;
 }
 
-.compressed-editor-host.compressed-editor-active:not(:has(.compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content)),
+.compressed-editor-host.compressed-editor-active:not(:has(.compressed-editor-surface .compressed-note-content)),
 .compressed-editor-host:not(.compressed-editor-active):has(.compressed-editor-notice[hidden]) {
   display: none;
 }
@@ -986,20 +986,14 @@ body.is-mobile .compressed-collab-header:has(>.compressed-toolbar-slot:not([hidd
 .cdv-slide-paragraph[data-bullet]::before{content:attr(data-bullet) " ";user-select:none}
 
 
-/* A candidate CRDT editor is initialized in its own inert render surface.
- * The local note stays visible and editable until the room is verified. */
 .compressed-editor-surface {
   display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0;
   position:relative;
 }
-.compressed-editor-surface.compressed-editor-staging {
-  position:absolute!important; inset:0; visibility:hidden!important;
-  pointer-events:none!important; overflow:hidden!important;
-}
 .compressed-toolbar-surface { display:contents; }
 .compressed-toolbar-surface[hidden] { display:none!important; }
 
-.is-mobile .compressed-editor-surface:not(.compressed-editor-staging) .compressed-note-content[contenteditable=true] {
+.is-mobile .compressed-editor-surface .compressed-note-content[contenteditable=true] {
   -webkit-user-select:text; user-select:text; -webkit-touch-callout:default;
 }
 
@@ -1162,3 +1156,449 @@ body :is(.compressed-editor-host,.compressed-editor-surface,.mdxeditor-popup-con
 body :is(.compressed-editor-host,.compressed-editor-surface,.mdxeditor-popup-container) [class*="_tableColumnEditorToolbar_"]{display:flex!important;align-items:center!important;gap:2px!important;max-width:calc(100vw - 24px);}
 body.is-mobile :is(.compressed-editor-host,.compressed-editor-surface,.mdxeditor-popup-container) :is(table[class*="_tableEditor_"],[class*="_tableColumnEditorPopoverContent_"]) button{width:32px!important;min-width:32px!important;max-width:32px!important;height:32px!important;min-height:32px!important;max-height:32px!important;flex-basis:32px!important;}
 body.is-mobile :is(.compressed-editor-host,.compressed-editor-surface) table[class*="_tableEditor_"] th[class*="_tableToolsColumn_"]{width:36px!important;max-width:36px!important;}
+
+/* Phase 2: Cohesive UI polish for editor, status pills, and embedded Web Gemini. */
+@keyframes cw-sync-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes cw-gemini-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+.compressed-desktop-sync-pill[hidden] {
+  display: none !important;
+}
+
+.compressed-desktop-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: color-mix(in srgb, var(--background-secondary) 85%, transparent);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.compressed-desktop-sync-pill:hover,
+.compressed-desktop-sync-pill:focus-visible {
+  background: var(--background-modifier-hover);
+  border-color: var(--background-modifier-border-hover, var(--interactive-accent));
+  color: var(--text-normal);
+  outline: none;
+}
+
+.compressed-desktop-sync-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.compressed-desktop-sync-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.compressed-desktop-sync-pill.mod-success {
+  color: var(--color-green, var(--text-success, var(--text-normal)));
+  border-color: color-mix(in srgb, var(--color-green, var(--text-success, #2f9e44)) 35%, var(--background-modifier-border));
+}
+
+.compressed-desktop-sync-pill.mod-pending {
+  color: var(--color-orange, var(--text-warning, var(--text-normal)));
+  border-color: color-mix(in srgb, var(--color-orange, var(--text-warning, #d97706)) 35%, var(--background-modifier-border));
+}
+
+.compressed-desktop-sync-pill.mod-working {
+  color: var(--text-accent);
+  border-color: color-mix(in srgb, var(--interactive-accent) 42%, var(--background-modifier-border));
+}
+
+.compressed-desktop-sync-pill.mod-error {
+  color: var(--text-error);
+  border-color: color-mix(in srgb, var(--text-error) 45%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--text-error) 9%, var(--background-secondary));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .compressed-desktop-sync-pill.mod-working svg,
+  .compressed-file-sync-indicator.mod-working svg {
+    animation: cw-sync-spin 1s linear infinite;
+  }
+}
+
+.compressed-collab-indicator:not(.compressed-collab-indicator-phone) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.compressed-collab-indicator:not(.compressed-collab-indicator-phone):is(:hover, :focus-visible) {
+  background: var(--background-modifier-hover);
+  border-color: var(--background-modifier-border);
+  outline: none;
+}
+
+.compressed-editor-notice:not([hidden]) {
+  margin: 6px 12px 0;
+  padding: 7px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-inline-start: 3px solid var(--interactive-accent);
+  border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--interactive-accent) 7%, var(--background-secondary));
+  color: var(--text-muted);
+}
+
+.compressed-toolbar button {
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.compressed-toolbar button:is([data-state="on"], [aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
+  color: var(--text-accent);
+}
+
+.compressed-editor-host .compressed-note-content blockquote {
+  margin: 0.75em 0;
+  padding: 0.35em 1em;
+  border-inline-start: 3px solid var(--blockquote-border-color, var(--interactive-accent));
+  border-radius: 0 var(--radius-s) var(--radius-s) 0;
+  background: color-mix(in srgb, var(--background-secondary) 65%, transparent);
+  color: var(--blockquote-color, var(--text-muted));
+}
+
+.compressed-editor-host .compressed-note-content :not(pre) > code {
+  padding: 0.1em 0.38em;
+  border-radius: var(--radius-s);
+  background: var(--code-background);
+  color: var(--code-normal);
+  border: 1px solid color-mix(in srgb, var(--background-modifier-border) 70%, transparent);
+  font-size: 0.9em;
+}
+
+.compressed-editor-host .compressed-note-content pre,
+.compressed-editor-host .compressed-note-content [data-lexical-decorator="true"] .cm-editor {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  overflow: hidden;
+}
+
+.compressed-editor-host .compressed-note-content table[class*="_tableEditor_"] th:not([data-tool-cell="true"]):not([class*="_toolCell_"]) {
+  background: var(--table-header-background, var(--background-secondary));
+  font-weight: var(--font-semibold, 600);
+}
+
+.compressed-editor-host .compressed-note-content table[class*="_tableEditor_"] tr:nth-child(even) td:not([data-tool-cell="true"]):not([class*="_toolCell_"]) {
+  background: color-mix(in srgb, var(--background-secondary) 45%, transparent);
+}
+
+/* Embedded Web Gemini sidebar panel */
+.cw-gemini-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  padding: 0 !important;
+  overflow: hidden;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-small);
+}
+
+.cw-gemini-view [hidden] {
+  display: none !important;
+}
+
+.cw-gemini-nav {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+
+.cw-gemini-preset {
+  flex: 1 1 108px;
+  min-width: 0;
+}
+
+.cw-gemini-preset select {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  font-size: var(--font-ui-smaller);
+}
+
+.cw-gemini-nav-actions,
+.cw-gemini-zoom-group,
+.cw-gemini-nav-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.cw-gemini-zoom-group {
+  padding-inline: 2px;
+  border-inline: 1px solid var(--background-modifier-border);
+}
+
+.cw-gemini-icon-btn,
+.cw-gemini-zoom-reset {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  box-shadow: none;
+  color: var(--icon-color, var(--text-muted));
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.cw-gemini-icon-btn:not(:disabled):is(:hover, :focus-visible),
+.cw-gemini-zoom-reset:is(:hover, :focus-visible) {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+  outline: none;
+}
+
+.cw-gemini-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.cw-gemini-icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cw-gemini-zoom-reset {
+  min-width: 40px;
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
+.cw-gemini-progress {
+  flex: none;
+  height: 2px;
+  width: 100%;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
+}
+
+.cw-gemini-progress-bar {
+  width: 35%;
+  height: 100%;
+  background: var(--interactive-accent);
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cw-gemini-progress-bar {
+    animation: cw-gemini-slide 1.2s ease-in-out infinite;
+  }
+}
+
+.cw-gemini-context {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.cw-gemini-context-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 120px;
+}
+
+.cw-gemini-live-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.cw-gemini-live-dot[data-live="true"] {
+  background: var(--color-green, var(--text-success, #2f9e44));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-green, var(--text-success, #2f9e44)) 22%, transparent);
+}
+
+.cw-gemini-note-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.cw-gemini-context-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.cw-gemini-pill {
+  appearance: none;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.cw-gemini-pill:not(:disabled):is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-primary));
+  border-color: color-mix(in srgb, var(--interactive-accent) 45%, var(--background-modifier-border));
+  color: var(--text-accent);
+  outline: none;
+}
+
+.cw-gemini-pill:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.cw-gemini-error {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--text-error) 35%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--text-error) 10%, var(--background-primary));
+  color: var(--text-error);
+  font-size: var(--font-ui-smaller);
+}
+
+.cw-gemini-error-text {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cw-gemini-error-actions {
+  display: inline-flex;
+  gap: 4px;
+  flex: none;
+}
+
+.cw-gemini-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  background: var(--background-primary);
+}
+
+.cw-gemini-webview {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+}
+
+.cw-gemini-mobile-card {
+  margin: 16px;
+  padding: 20px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-l, 12px);
+  background: var(--background-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cw-gemini-mobile-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-m);
+  background: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+  color: var(--text-accent);
+}
+
+.cw-gemini-mobile-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.cw-gemini-mobile-card h3 {
+  margin: 0;
+  font-size: var(--font-ui-medium);
+}
+
+.cw-gemini-mobile-card p {
+  margin: 0;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.cw-gemini-mobile-note {
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cw-gemini-mobile-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cw-gemini-mobile-actions button {
+  width: 100%;
+  min-height: var(--input-height, 36px);
+}
+
