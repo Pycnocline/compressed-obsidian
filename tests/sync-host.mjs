@@ -1141,8 +1141,8 @@ try{
       assert(await b.ev("window.__slowSession==="+session+"&&window.__draftLocal===( "+rich+")&&document.activeElement===window.__draftLocal&&!"+session+".editable"),"slow connection retains the same session and focused draft");
       assert(await b.ev("![...document.querySelectorAll('.notice')].some(e=>e.textContent.includes('did not become ready'))"),"old timeout must not abort a progressing room");
       flush();
-      await wait(async()=> (await disk(a,file)).includes("EARLY-PHONE")&&(await disk(b,file)).includes("REMOTE-BEFORE-READY")&&await b.ev(session+"?.draftConnected&&"+session+".members.length===2"),"draft merged both ways without blur",20000);
-      assert(await b.ev("window.__draftLocal===("+rich+")&&document.activeElement===window.__draftLocal&&!"+session+".adopted"),"actual focused mobile root survives merge");
+      await wait(async()=> (await disk(a,file)).includes("EARLY-PHONE")&&(await disk(b,file)).includes("REMOTE-BEFORE-READY")&&await b.ev(session+"?.adopted&&"+session+".members.length===2"),"draft merged both ways without blur",20000);
+      assert(await b.ev("window.__draftLocal===("+rich+")&&document.activeElement===window.__draftLocal&&"+session+".adopted"),"actual focused mobile root survives merge");
       await wait(()=>b.ev("!!document.querySelector('.compressed-collab-indicator-phone:not([hidden])')"),"phone room information appears while editor is focused");
       await b.ev("app.commands.executeCommandById('compressed-obsidian:collaboration-status')");
       await wait(()=>b.ev("[...document.querySelectorAll('.notice')].some(e=>e.textContent.includes('Desktop draft test')&&e.textContent.includes('Phone draft test'))"),"explicit room information includes both names");
@@ -1182,13 +1182,13 @@ try{
       await host.ev("("+rich+").focus()");
       await host.ev(expression("const e=("+rich+").__lexicalEditor;e.update(()=>{e.getEditorState()._nodeMap.get('root').getFirstChild().getFirstChild().selectEnd()},{discrete:true})"));
       await settings(host,{collaborationMode:"sync"});
-      await wait(()=>host.ev(session+"?.editable&&"+session+"?.draftConnected"),"connected draft");
-      assert(await host.ev("!"+session+".adopted&&document.activeElement===("+rich+")"),"focus retains the local draft bridge");
+      await wait(()=>host.ev(session+"?.editable&&"+session+"?.adopted"),"connected single-surface session");
+      assert(await host.ev(session+".adopted&&document.activeElement===("+rich+")"),"focus stays on the single-surface editor");
       await host.ev("window.__projectionSession="+session+";window.__projectionRoot="+rich+";true");
     }
-    const debug=async()=>{for(const host of [a,b])console.log("DIAG",await host.ev("JSON.stringify({status:"+session+"?.status,error:"+session+"?.error,paused:"+controller+".paused.has("+name+"),suspended:"+controller+".suspended.has("+name+"),notice:[...document.querySelectorAll('.notice')].map(x=>x.textContent),active:("+rich+")?.textContent,staged:document.querySelector('.compressed-editor-staging .compressed-note-content')?.textContent})"),host.logs.slice(-8));};
+    const debug=async()=>{for(const host of [a,b])console.log("DIAG",await host.ev("JSON.stringify({status:"+session+"?.status,error:"+session+"?.error,paused:"+controller+".paused.has("+name+"),suspended:"+controller+".suspended.has("+name+"),notice:[...document.querySelectorAll('.notice')].map(x=>x.textContent),active:("+rich+")?.textContent})"),host.logs.slice(-8));};
     const select=async(host,index,which="end")=>host.ev(expression("const e=("+rich+").__lexicalEditor;("+rich+").focus();e.update(()=>{const n=e.getEditorState()._nodeMap.get('root').getChildAtIndex("+index+").getAllTextNodes().at("+ (which==="end"?"-1":"0")+");"+(which==="end"?"n.selectEnd()":"n.selectStart()")+"},{discrete:true})"));
-    const connected=host=>host.ev(session+"?.editable&&"+session+"?.draftConnected&&"+session+".status==='online'&&"+session+"===window.__projectionSession&&("+rich+")===window.__projectionRoot&&!"+controller+".suspended.has("+name+")");
+    const connected=host=>host.ev(session+"?.editable&&"+session+"?.adopted&&"+session+".status==='online'&&"+session+"===window.__projectionSession&&("+rich+")===window.__projectionRoot&&!"+controller+".suspended.has("+name+")");
     const settle=async(token)=>wait(async()=>{const x=await disk(a,file),y=await disk(b,file);return x===y&&x.includes(token)&&await connected(a)&&await connected(b);},"converged "+token,15000).catch(async e=>{await debug();throw e;});
     try{
       await select(a,0);await a.send("Input.insertText",{text:" 中文A "});await settle("中文");
@@ -1196,7 +1196,7 @@ try{
       await select(a,1,"start");await a.send("Input.insertText",{text:" START "});await settle("START");
       await select(b,0);await b.send("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});await b.send("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});await b.send("Input.insertText",{text:" NEW-PARAGRAPH "});await settle("NEW-PARAGRAPH");
       await select(a,3);await a.send("Input.insertText",{text:" NEXT "});await settle("NEXT");
-      // Each side has edited both while still using its focused local draft.
+      // Each side has edited both while keeping its focused single surface.
       // Nested hierarchy, numbering, task status and formatting must survive
       // mirroring unrelated text, not merely avoid the former exception.
       const result=await disk(a,file);
@@ -1209,7 +1209,7 @@ try{
       for(const token of ["PHONE1","START","NEW-PARAGRAPH","NEXT"])assert.equal(result.split(token).length,2,token+" retained exactly once");
       for(const host of [a,b]){
         await host.ev("document.activeElement?.blur()");
-        await wait(()=>host.ev(session+"?.adopted&&"+session+"?.confirmed&&"+session+"===window.__projectionSession"),"adopts same session after blur");
+        await wait(()=>host.ev(session+"?.adopted&&"+session+"?.confirmed&&"+session+"===window.__projectionSession"),"keeps same adopted session after blur");
       }
       // Continue editing the adopted CRDT, then reconnect without replacing
       // either session. The saved Markdown must remain identical.
@@ -1224,12 +1224,11 @@ try{
   });
   await step("Mobile editor recovery preserves the body, focus and toolbar through delayed and failed collaboration",async()=>{
     const host=b,file="Editor recovery fixture.md",original="Keep this original body visible.\n\nSecond paragraph.\n";
-    const activeSurface=".workspace-leaf.mod-active .compressed-editor-surface:not(.compressed-editor-staging)";
+    const activeSurface=".workspace-leaf.mod-active .compressed-editor-surface";
     const rich="document.querySelector("+JSON.stringify(activeSurface+" .compressed-note-content")+")";
     const activeToolbar="document.querySelector('.workspace-leaf.mod-active .compressed-toolbar-slot')";
     const session=controller+".collaborationFor("+JSON.stringify(file)+")";
-    const staged="!!document.querySelector('.workspace-leaf.mod-active .compressed-editor-staging')";
-    const state=()=>host.ev("(()=>{const r="+rich+",t="+activeToolbar+";return {text:r?.textContent,editable:r?.isContentEditable,visible:!!r&&r.getBoundingClientRect().height>0&&getComputedStyle(r).visibility==='visible',focused:document.activeElement===r,toolbar:!!t&&!t.hidden&&t.getBoundingClientRect().height>0,staged:"+staged+",session:"+session+"?.status}})()");
+    const state=()=>host.ev("(()=>{const r="+rich+",t="+activeToolbar+";return {text:r?.textContent,editable:r?.isContentEditable,visible:!!r&&r.getBoundingClientRect().height>0&&getComputedStyle(r).visibility==='visible',focused:document.activeElement===r,toolbar:!!t&&!t.hidden&&t.getBoundingClientRect().height>0,session:"+session+"?.status}})()");
     const open=()=>host.ev(expression("const leaf=app.workspace.getLeaf(false);await leaf.openFile(app.vault.getFileByPath("+JSON.stringify(file)+"),{state:{mode:'source',source:false}});app.workspace.setActiveLeaf(leaf,{focus:false});document.activeElement?.blur()"));
     const mode=async value=>{
       await host.ev(expression("const leaf=app.workspace.activeLeaf,s=leaf.getViewState();await leaf.setViewState({...s,state:{...s.state,mode:"+JSON.stringify(value)+",source:false}})"));
@@ -1257,10 +1256,9 @@ try{
       const endpoint="http://127.0.0.1:"+fixture.address().port+"/vault/editor-recovery/";
       await settings(host,{syncBackend:"selfhost",collaborationMode:"server",collaborationUrl:endpoint,collaborationUsername:"phone",collaborationName:"Recovery fixture",allowHttp:true});
       await host.ev(controller+".setCredentials('phone-fixture',"+JSON.stringify(phrase)+",'collaboration')");
-      // A real stalled socket formerly replaced the entire note with a
-      // permanently blank, read-only editor. Observe every sample, not just
-      // eventual recovery. The native CM buffer and file remain untouched.
-      await wait(()=>host.ev(staged),"stalled collaboration candidate");
+      // A real stalled socket must leave the single active rich editor visible,
+      // editable, and focused while the session retries in place.
+      await wait(()=>host.ev("!!"+session),"stalled collaboration session created");
       await wait(()=>connections>0,"fixture receives socket connection");
       await host.ev("window.__stalledSession="+session+";true");
       const deadline=Date.now()+14000;
@@ -1270,10 +1268,10 @@ try{
         await sleep(150);
       }
       assert.equal(await disk(host,file),original);
-      assert(await host.ev("window.__stalledSession==="+session+"&&"+staged),"past the old total deadline the same candidate remains");
+      assert(await host.ev("window.__stalledSession==="+session),"past the old total deadline the same session remains");
       await wait(()=>host.ev(session+"?.connectionFailure==='authenticate'"),"stalled authentication identified",25000);
       await wait(()=>connections>=2,"transport reconnects after missing authentication");
-      assert(await host.ev("window.__stalledSession==="+session+"&&"+staged+"&&!"+controller+".autoJoinFailures.has("+JSON.stringify(file)+")"),"retry must keep the same local draft and collaboration session");
+      assert(await host.ev("window.__stalledSession==="+session+"&&!"+controller+".autoJoinFailures.has("+JSON.stringify(file)+")"),"retry must keep the same single-surface editor and collaboration session");
       await wait(()=>host.ev("document.querySelector('.compressed-collab-indicator-phone')?.dataset.state==='offline'"),"network retry appears in the phone header");
       await tapBody();
       await host.ev("document.documentElement.style.setProperty('--keyboard-height','280px')");
@@ -1298,8 +1296,8 @@ try{
       await tapBody();
       await host.send("Input.insertText",{text:" RETRY-INPUT "});
       await wait(async()=> (await disk(host,file)).includes("RETRY-INPUT"),"editing remains available after rejected connection");
-      // Enable the real service again. Its verified candidate may become
-      // ready while the local editor is focused, but it cannot replace it.
+      // Enable the real service again. The single-surface editor adopts the
+      // verified room cleanly without replacing its DOM node or losing focus.
       await settings(host,{collaborationMode:"off"});
       await host.ev("document.activeElement?.blur()");
       await close(host,file);await open();
@@ -1308,10 +1306,8 @@ try{
       const localIdentity=rich;
       await host.ev("(window.__recoveryLocal="+localIdentity+",true)");
       await settings(host,{syncBackend:"selfhost",url,collaborationMode:"sync",collaborationName:"Recovery fixture"});
-      await wait(()=>host.ev(session+"?.editable&&"+staged),"real session verified while local input is focused");
-      assert(await host.ev("window.__recoveryLocal===("+rich+")&&document.activeElement===window.__recoveryLocal&&!"+session+".adopted"),"verified connection does not replace a focused editor");
-      await host.ev("document.activeElement?.blur()");
-      await wait(()=>host.ev(session+"?.adopted&&("+rich+").isContentEditable&&!"+staged),"ready room adopted only after focus leaves");
+      await wait(()=>host.ev(session+"?.editable&&"+session+"?.adopted"),"single-surface editor adopts verified room without replacing DOM");
+      assert(await host.ev("window.__recoveryLocal===("+rich+")&&document.activeElement===window.__recoveryLocal&&"+session+".adopted"),"verified connection preserves exact DOM node and focus");
       const final=await state();assert(final.visible&&final.editable&&final.text.includes("RECOVERY-INPUT")&&final.text.includes("RETRY-INPUT"),JSON.stringify(final));
       await tapBody();await host.send("Input.insertText",{text:" ROOM-INPUT "});
       await wait(async()=> (await disk(host,file)).includes("ROOM-INPUT")&&await host.ev(session+".confirmed"),"typing in the recovered collaborative editor");
