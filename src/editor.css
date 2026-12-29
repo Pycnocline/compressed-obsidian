@@ -923,7 +923,7 @@ body.is-mobile .compressed-image-resize-overlay .compressed-image-ratio-toggle{w
 .compressed-collab-indicator[hidden]{display:none!important;}
 .compressed-collab-indicator{color:var(--text-muted);font-size:var(--font-ui-smaller);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;pointer-events:auto;}
 .compressed-collab-indicator[data-state="online"]{color:var(--text-success,var(--text-normal));}
-.compressed-collab-indicator[data-state="error"],.compressed-collab-indicator[data-state="paused"]{color:var(--text-warning,var(--text-muted));}
+.compressed-collab-indicator[data-state="error"],.compressed-collab-indicator[data-state="paused"],.compressed-collab-indicator[data-state="incompatible"]{color:var(--text-warning,var(--text-muted));}
 .compressed-collab-indicator[data-state="connecting"],.compressed-collab-indicator[data-state="offline"]{color:var(--text-accent);}
 /* The status occupies the actual remaining header space, not a fixed
    128px cap. A visible header formatting strip shares the center slot;

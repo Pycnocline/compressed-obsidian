@@ -132,6 +132,17 @@ export class SyncScheduler {
     }
   }
 
+  pauseAutomaticSync():void{
+    this.nextSync=Infinity;
+    this.nextPoll=Infinity;
+    this.nextProfile=Infinity;
+    this.nextChange=Infinity;
+    this.nextRetry=Infinity;
+    this.retryDelay=5000;
+    this.traffic.consumeChange();
+    this.reschedule();
+  }
+
   scheduleBusyRetry():void{
     this.cancelFn(this.timer);
     if(this.disposed||!this.started)return;

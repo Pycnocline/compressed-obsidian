@@ -1,3 +1,4 @@
+import {SETTINGS_SCHEMA_VERSION,prepareSettingsMigration,serializeSettings,type SettingsPersistenceMeta} from "./data-migration";
 import {workspaceDocuments,observeDocuments} from "./workspace-documents";
 import {needsResolution,syncResultText} from "./sync-report";
 import {GeminiPanel} from "./gemini-panel";
@@ -27,6 +28,7 @@ import { registerInlinePanels } from "./inline-panel";
 export default class CompressedObsidian extends Plugin {
   private editorSettings = { ...defaults };
   private savedSettings = this.editorSettings;
+  private settingsMeta: SettingsPersistenceMeta = { schemaVersion: SETTINGS_SCHEMA_VERSION, pluginVersion: "", preservedUnknown: {} };
   private readonly editors = new Set<NoteEditor>();
   private settingsWrite = Promise.resolve();
   private workspaceController: WorkspaceController | undefined;
@@ -59,8 +61,39 @@ export default class CompressedObsidian extends Plugin {
     for(const doc of workspaceDocuments(this.app)){guard(doc);doc.body.classList.add("cw-title-initializing");}
     this.register(()=>{for(const [doc,sheet] of guards)doc.adoptedStyleSheets=doc.adoptedStyleSheets.filter(s=>s!==sheet);guards.clear();});
     this.register(()=>{for(const doc of workspaceDocuments(this.app))doc.body.classList.remove("cw-title-initializing","cw-workspace-disabled","cw-editor-disabled");});
-    try{this.editorSettings = this.savedSettings = loadSettings(await this.loadData());}
+    let rawData: unknown;
+    let migration: ReturnType<typeof prepareSettingsMigration>;
+    try{
+      rawData = await this.loadData();
+      migration = prepareSettingsMigration(rawData, this.manifest.version);
+      this.settingsMeta = migration.meta;
+      this.editorSettings = this.savedSettings = loadSettings(migration.rawForLoad);
+    }
     catch(error){for(const doc of workspaceDocuments(this.app))doc.body.classList.remove("cw-title-initializing");throw error;}
+    if(rawData!==null&&rawData!==undefined&&(migration.futureVersion!==undefined||migration.migrated)){
+      const pluginDir=this.app.vault.configDir+"/plugins/"+this.manifest.id;
+      const backupFile=migration.futureVersion!==undefined
+        ?`${pluginDir}/data.future-v${migration.futureVersion}.backup.json`
+        :`${pluginDir}/data.v${migration.fromVersion}-backup.json`;
+      const persistTask=this.settingsWrite.then(async()=>{
+        try{
+          if(!await this.app.vault.adapter.exists(backupFile)){
+            await this.app.vault.adapter.write(backupFile,JSON.stringify(rawData,null,2));
+          }
+        }catch(error){console.warn("Compressed Obsidian: settings backup failed",error);}
+        if(migration.futureVersion===undefined&&migration.migrated){
+          try{await this.saveData(serializeSettings(this.editorSettings,this.settingsMeta));}
+          catch(error){console.warn("Compressed Obsidian: settings migration save failed",error);}
+        }
+      });
+      this.settingsWrite=persistTask.catch(()=>undefined);
+      if(migration.futureVersion!==undefined){
+        new Notice(tr(
+          `Settings were saved by a newer plugin version (schema v${migration.futureVersion}). Unknown fields are preserved; please update the plugin.`,
+          `插件设置来自更新的版本（格式 v${migration.futureVersion}）。已保留未知字段，请尽快更新插件。`,
+        ),10000);
+      }
+    }
     observeDocuments(this,this.app,doc=>{
       if(!guards.has(doc))guard(doc);
       this.updateChromeFlags(doc);
@@ -81,7 +114,7 @@ export default class CompressedObsidian extends Plugin {
       openSync:()=>settingsTab.openSyncSettings(this.manifest.id,"sync"),
     }));
 
-    const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors));
+    const syncController=this.syncController=this.addChild(new SyncController(this.app,this.editorSettings.sync,()=>this.workspaceController?.store,view=>[...this.editors].find(editor=>editor.owner===view),this.refreshEditors,this.manifest.version));
     this.register(syncController.subscribe(()=>{
       this.geminiPanel?.settingsChanged();
       this.dashboard?.schedule();
@@ -348,7 +381,7 @@ export default class CompressedObsidian extends Plugin {
     this.geminiPanel?.setEnabled(settings.gemini.enabled);this.geminiPanel?.settingsChanged();this.updateGeminiRibbon();
     this.refreshEditors();
     const write = this.settingsWrite.then(async () => {
-      await this.saveData(settings);
+      await this.saveData(serializeSettings(settings, this.settingsMeta));
       this.savedSettings = settings;
     });
     this.settingsWrite = write.catch(() => undefined);

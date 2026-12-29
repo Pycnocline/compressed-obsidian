@@ -1,6 +1,7 @@
 import {requestUrl,type App} from "obsidian";
 import {isList,isRecord,parseRecord} from "./data-validation.ts";
 import {readDeviceSecret,writeDeviceSecret} from "./device-secrets";
+import {CLIENT_SERVER_PROTOCOL,IncompatibleProtocolError,parseServerCapabilityHeaders,parseServerVersionPayload,type ServerCapabilities} from "./protocol-compat.ts";
 import {cancelTimeout,scheduleTimeout} from "./runtime-timers.ts";
 import {cloudFolder,cloudTransport,initializeCloud,recoverCloudGc,type CloudKind} from "./sync-cloud";
 import {archiveUrl,INDEX_KEY,limitBytes,normalizeRemoteUrl,selfHostBase,sha256,textBytes,type SyncConfig} from "./sync-model";
@@ -32,7 +33,7 @@ export interface TransportHooks {
   isCancelled():boolean;
   isReady():boolean;
   getConfig():SyncConfig;
-  onServerVersion(version:string):void;
+  onServerCapabilities(caps:Partial<ServerCapabilities>):void;
   onCredentialsChanged(purpose:"sync"|"backup"|"collaboration"):void;
 }
 
@@ -145,8 +146,21 @@ export class SyncTransportRegistry {
           this.pendingCancelRejects.add(abort);
         }),
       ]):await request;
-      return {status:result.status,headers:result.headers,arrayBuffer:result.arrayBuffer};
+      const headers=result.headers??{};
+      const caps=parseServerCapabilityHeaders(headers);
+      if(caps){
+        this.hooks.onServerCapabilities(caps);
+        if(caps.serverProtocol!==undefined&&caps.serverProtocol!==CLIENT_SERVER_PROTOCOL){
+          throw new IncompatibleProtocolError(
+            caps.serverProtocol>CLIENT_SERVER_PROTOCOL?"upgrade-plugin":"upgrade-server",
+            "file-sync",
+            {expectedProtocol:CLIENT_SERVER_PROTOCOL,actualProtocol:caps.serverProtocol,serverVersion:caps.version},
+          );
+        }
+      }
+      return {status:result.status,headers,arrayBuffer:result.arrayBuffer};
     }catch(error){
+      if(error instanceof IncompatibleProtocolError)throw error;
       if(error instanceof Error&&(error.message==="Job cancelled"||error.message.includes("timed out")))throw error;
       throw Error("Remote network request failed");
     }finally{
@@ -162,10 +176,23 @@ export class SyncTransportRegistry {
         requestUrl({url:new URL("v1/version",base).href,method:"GET",headers:{Authorization:authHeader},throw:false}),
         8000,
       );
+      const headerCaps=parseServerCapabilityHeaders(response.headers??{});
+      if(headerCaps)this.hooks.onServerCapabilities(headerCaps);
       if(response.status!==200)return;
-      const raw=response.json as {version?:unknown};
-      if(typeof raw?.version==="string"&&raw.version.trim())this.hooks.onServerVersion(raw.version.trim());
+      const bodyCaps=parseServerVersionPayload(response.json);
+      if(bodyCaps)this.hooks.onServerCapabilities(bodyCaps);
     }catch{/* Best-effort for compatibility with older servers */}
+  }
+
+  async probeSelfHostVersion(config:SyncConfig):Promise<void>{
+    if(config.syncBackend!=="selfhost"||!config.url||!config.username)return;
+    try{
+      const base=selfHostBase(config.url,config.allowHttp);
+      const saved=await this.credentials(config,"sync",true);
+      if(!saved.password)return;
+      const token="Basic "+btoa(String.fromCharCode(...new Uint8Array(textBytes(config.username+":"+saved.password))));
+      await this.fetchServerVersion(base,token);
+    }catch{/* Best-effort compatibility probe */}
   }
 
   async listSelfHostRepositories(config:SyncConfig,purpose:"sync"|"backup",password=""){

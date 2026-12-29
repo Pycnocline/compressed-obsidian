@@ -1,4 +1,6 @@
-import {isList,isString,parseRecord} from "./data-validation.ts";
+import {LEGACY_V2_STATE_FILE,parsePausedRecords} from "./data-migration.ts";
+import {isString,parseRecord} from "./data-validation.ts";
+import {IncompatibleProtocolError,type ServerCapabilities} from "./protocol-compat.ts";
 import {cancelTimeout,scheduleTimeout} from "./runtime-timers.ts";
 import {validKey,type Entry,type SyncConfig} from "./sync-model.ts";
 import {
@@ -24,6 +26,8 @@ export interface CollaborationAdapter {
   mkdir(path:string):Promise<void>;
   read(path:string):Promise<string>;
   write(path:string,data:string):Promise<void>;
+  list?(path:string):Promise<{files:string[];folders:string[]}>;
+  rename?(from:string,to:string):Promise<void>;
 }
 
 export interface CollaborationHost {
@@ -42,6 +46,8 @@ export interface CollaborationHost {
   protectRoomProjection(key:string,markdown:string):Promise<void>;
   getCredentials(config:SyncConfig,purpose:"sync"|"collaboration"):Promise<{password:string;passphrase:string}>;
   resolveProbeCredentials(config:SyncConfig,password:string,passphrase:string,syncPassword:string,syncPhrase:string):Promise<{url:string;allowHttp:boolean;username:string;password:string;passphrase:string}>;
+  getServerCapabilities?():ServerCapabilities|undefined;
+  onServerCapabilities?(caps:Partial<ServerCapabilities>):void;
   adapter:CollaborationAdapter;
   getEditingViews(path:string):CollaborationViewInfo[];
   getActiveNote():CollaborationViewInfo|undefined;
@@ -64,6 +70,8 @@ export class SyncCollaborationManager {
   readonly joining=new Set<string>();
   readonly suspended=new Set<string>();
   readonly autoJoinFailures=new Map<string,{until:number;attempt:number;reason?:string}>();
+  incompatibleEndpoint?:{url:string;direction:"upgrade-server"|"upgrade-plugin";reason:string;serverCollabProtocol?:number};
+  private reportedIncompatibleUrl?:string;
   private pausedLoaded?:Promise<void>;
   private pausedWrites=Promise.resolve();
   private autoJoinTimer?:ReturnType<typeof scheduleTimeout>;
@@ -87,6 +95,59 @@ export class SyncCollaborationManager {
     return this.collaborationDir+"/v3";
   }
 
+  private get legacyDirV2(){
+    return this.collaborationDir+"/legacy-v2";
+  }
+
+  private endpointUrl(config=this.host.getConfig()):string|undefined{
+    if(config.collaborationMode==="off")return undefined;
+    const raw=config.collaborationMode==="server"?config.collaborationUrl:config.url;
+    if(!raw)return undefined;
+    try{return realtimeUrl(raw,config.allowHttp);}catch{return undefined;}
+  }
+
+  private incompatibilityReason(direction:"upgrade-server"|"upgrade-plugin",serverCollabProtocol?:number):string{
+    if(direction==="upgrade-server"){
+      const ver=serverCollabProtocol!==undefined?`v${serverCollabProtocol}`:this.tr("an older version","旧版本");
+      return this.tr(
+        `Server collaboration protocol (${ver}) is incompatible with this plugin (v${COLLAB_PROTOCOL_VERSION}). File sync still works; update the sync server to enable real-time collaboration.`,
+        `服务端实时协作协议（${ver}）与当前插件（v${COLLAB_PROTOCOL_VERSION}）不兼容。普通文件同步仍可正常使用；请更新同步服务端以启用实时协作。`,
+      );
+    }
+    const ver=serverCollabProtocol!==undefined?`v${serverCollabProtocol}`:this.tr("a newer version","新版本");
+    return this.tr(
+      `Server collaboration protocol (${ver}) is newer than this plugin (v${COLLAB_PROTOCOL_VERSION}). File sync still works; update the plugin to enable real-time collaboration.`,
+      `服务端实时协作协议（${ver}）高于当前插件（v${COLLAB_PROTOCOL_VERSION}）。普通文件同步仍可正常使用；请更新插件以启用实时协作。`,
+    );
+  }
+
+  getCompatibilityIssue(config=this.host.getConfig()):{url:string;direction:"upgrade-server"|"upgrade-plugin";reason:string;serverCollabProtocol?:number}|undefined{
+    const url=this.endpointUrl(config);
+    if(!url)return undefined;
+    if(this.incompatibleEndpoint?.url===url)return this.incompatibleEndpoint;
+    if(config.collaborationMode==="sync"){
+      const caps=this.host.getServerCapabilities?.();
+      if(caps){
+        if((caps.minCollabProtocol!==undefined&&caps.minCollabProtocol>COLLAB_PROTOCOL_VERSION)||(caps.collabProtocol!==undefined&&caps.collabProtocol>COLLAB_PROTOCOL_VERSION)){
+          const proto=caps.minCollabProtocol&&caps.minCollabProtocol>COLLAB_PROTOCOL_VERSION?caps.minCollabProtocol:caps.collabProtocol;
+          return {url,direction:"upgrade-plugin",serverCollabProtocol:proto,reason:this.incompatibilityReason("upgrade-plugin",proto)};
+        }
+        if(caps.collabProtocol!==undefined&&caps.collabProtocol<COLLAB_PROTOCOL_VERSION){
+          return {url,direction:"upgrade-server",serverCollabProtocol:caps.collabProtocol,reason:this.incompatibilityReason("upgrade-server",caps.collabProtocol)};
+        }
+      }
+    }
+    return undefined;
+  }
+
+  clearCompatibilityBlock():void{
+    this.incompatibleEndpoint=undefined;
+    this.reportedIncompatibleUrl=undefined;
+    this.autoJoinFailures.clear();
+    this.host.onEmit();
+    this.scheduleAutoCollaboration(0);
+  }
+
   private async ensureDir(dir:string):Promise<void>{
     const a=this.host.adapter;
     if(!await a.exists(dir)){
@@ -99,15 +160,58 @@ export class SyncCollaborationManager {
     await this.ensureDir(this.cacheDirV3);
   }
 
+  private async migrateLegacyV2Collaboration(pausedRaw:string|undefined):Promise<void>{
+    const a=this.host.adapter;
+    if(!await a.exists(this.collaborationDir))return;
+    const marker=this.cacheDirV3+"/migration.json";
+    if(await a.exists(marker))return;
+    let archivedV2Caches=0;
+    if(a.list){
+      const listing=await a.list(this.collaborationDir);
+      const legacyFiles=listing.files.filter(file=>{
+        const name=file.split("/").pop()??"";
+        return LEGACY_V2_STATE_FILE.test(name);
+      });
+      if(legacyFiles.length){
+        await this.ensureDir(this.legacyDirV2);
+        for(const src of legacyFiles){
+          const name=src.split("/").pop()!;
+          const dest=this.legacyDirV2+"/"+name;
+          if(await a.exists(dest))continue;
+          if(a.rename){
+            await a.rename(src,dest);
+          }else{
+            const content=await a.read(src);
+            await a.write(dest,content);
+          }
+          archivedV2Caches++;
+        }
+      }
+    }
+    const pausedBackup=this.legacyDirV2+"/paused.v2.json";
+    if(pausedRaw!==undefined&&(archivedV2Caches>0||this.paused.size>0)&&!await a.exists(pausedBackup)){
+      await this.ensureDir(this.legacyDirV2);
+      await a.write(pausedBackup,pausedRaw);
+    }
+    await this.ensureCollaborationDir();
+    await a.write(marker,JSON.stringify({
+      version:1,
+      migratedAt:Date.now(),
+      archivedV2Caches,
+      legacyPausedCount:this.paused.size,
+    }));
+  }
+
   loadPaused():Promise<void>{
     return this.pausedLoaded??=(async()=>{
       const a=this.host.adapter,path=this.collaborationDir+"/paused.json";
-      if(!await a.exists(path))return;
-      const raw:unknown=JSON.parse(await a.read(path));
-      if(!isList(raw)||raw.length>10000||!raw.every((x):x is [string,string]=>isList(x)&&x.length===2&&typeof x[0]==="string"&&validKey("vault/"+x[0])&&typeof x[1]==="string"&&x[1].length<=4096)){
-        throw Error("Invalid protected collaboration records");
+      let pausedRaw:string|undefined;
+      if(await a.exists(path)){
+        pausedRaw=await a.read(path);
+        const raw:unknown=JSON.parse(pausedRaw);
+        this.paused=new Map(parsePausedRecords(raw));
       }
-      this.paused=new Map(raw);
+      await this.migrateLegacyV2Collaboration(pausedRaw);
     })();
   }
 
@@ -187,6 +291,12 @@ export class SyncCollaborationManager {
       return {state:"connecting",label:this.tr("Joining collaboration","正在接入协作"),detail:diagnostic};
     }
     if(config.collaborationMode==="off")return {state:"off",label:this.tr("Collaboration off","协作未启用"),detail:this.tr("Enable real-time collaboration in synchronization settings.","在同步设置中启用实时协作。")};
+    const issue=this.getCompatibilityIssue(config);
+    if(issue)return {
+      state:"incompatible",
+      label:issue.direction==="upgrade-server"?this.tr("Server update needed","需更新服务端"):this.tr("Plugin update needed","需更新插件"),
+      detail:issue.reason,
+    };
     if(this.host.checkpointLoaded()&&this.blockedByInitialSync)return {state:"idle",label:this.tr("Waiting for initial sync","等待首次同步"),detail:this.tr("Complete the initial repository synchronization before joining collaboration.","请先完成仓库首次同步，再加入实时协作。")};
     if(this.joining.has(path))return {state:"connecting",label:this.tr("Joining collaboration","正在接入协作"),detail:""};
     if(this.suspended.has(path)||this.paused.has(path)&&view?.mode!=="source"){
@@ -205,7 +315,7 @@ export class SyncCollaborationManager {
 
   scheduleAutoCollaboration(delay=180):void{
     const config=this.host.getConfig();
-    if(this.host.isDisposed()||!this.host.isReady()||config.collaborationMode==="off")return;
+    if(this.host.isDisposed()||!this.host.isReady()||config.collaborationMode==="off"||this.getCompatibilityIssue(config))return;
     const target=Date.now()+Math.max(0,delay);
     if(this.autoJoinTimer!==undefined){
       if(target>=this.autoJoinAt)return;
@@ -221,7 +331,7 @@ export class SyncCollaborationManager {
 
   async autoJoinActive():Promise<void>{
     const config=this.host.getConfig();
-    if(this.host.isDisposed()||!this.host.isReady()||config.collaborationMode==="off")return;
+    if(this.host.isDisposed()||!this.host.isReady()||config.collaborationMode==="off"||this.getCompatibilityIssue(config))return;
     for(const path of this.suspended){
       if(!this.host.getEditingViews(path).length){
         this.suspended.delete(path);
@@ -242,9 +352,9 @@ export class SyncCollaborationManager {
     }
     try{
       const joined=await this.joinCollaboration(path,true);
-      if(!joined)this.scheduleAutoCollaboration(300);
+      if(!joined&&!this.getCompatibilityIssue(config))this.scheduleAutoCollaboration(300);
     }catch(error){
-      if(this.host.isDisposed()||!this.canCollaborate(path))return;
+      if(this.host.isDisposed()||!this.canCollaborate(path)||this.getCompatibilityIssue(config))return;
       const attempt=(failure?.attempt??0)+1,delay=Math.min(60000,2000*2**Math.min(5,attempt-1));
       this.autoJoinFailures.set(path,{until:Date.now()+delay,attempt,reason:String(error)});
       this.host.onEmit();
@@ -282,6 +392,16 @@ export class SyncCollaborationManager {
   async joinCollaboration(path:string,automatic:boolean):Promise<boolean>{
     if(this.sessions.has(path)||this.joining.has(path))return true;
     if(!this.configured(path))throw Error(this.tr("Configure a collaboration service first.","请先配置实时协作服务。"));
+    const precheckConfig=this.host.getConfig();
+    const issue=this.getCompatibilityIssue(precheckConfig);
+    if(issue){
+      if(this.reportedIncompatibleUrl!==issue.url){
+        this.reportedIncompatibleUrl=issue.url;
+        this.host.reportError(issue.reason);
+      }
+      this.host.onEmit();
+      return false;
+    }
     this.joining.add(path);
     this.host.onEmit();
     const generation=this.generation;
@@ -298,7 +418,7 @@ export class SyncCollaborationManager {
       const purpose=custom?"collaboration":"sync";
       const url=custom?config.collaborationUrl:config.url;
       const username=custom?config.collaborationUsername:config.username;
-      realtimeUrl(url,config.allowHttp);
+      const ep=realtimeUrl(url,config.allowHttp);
       const credentials=await this.host.getCredentials(config,purpose);
       const published=custom?undefined:this.host.publishedEntry(this.host.syncBaselineUrl(config),"vault/"+path);
       const room=published?.room;
@@ -357,7 +477,20 @@ export class SyncCollaborationManager {
       session.onDispose=confirmed=>{
         if(this.sessions.get(path)!==session)return;
         this.sessions.delete(path);
-        if(session.sourceMismatch||session.suspendOnFailure){
+        const incompatible=session.protocolIncompatible;
+        if(incompatible){
+          const serverProto=session.serverCollabProtocol??(incompatible==="upgrade-server"?2:COLLAB_PROTOCOL_VERSION+1);
+          const reason=this.incompatibilityReason(incompatible,serverProto);
+          this.incompatibleEndpoint={url:ep,direction:incompatible,reason,serverCollabProtocol:serverProto};
+          if(!custom){
+            this.host.onServerCapabilities?.({collabProtocol:serverProto,checkedAt:Date.now(),source:"ws-reject"});
+          }
+          if(this.reportedIncompatibleUrl!==ep){
+            this.reportedIncompatibleUrl=ep;
+            this.host.reportError(reason);
+          }
+          this.autoJoinFailures.delete(path);
+        }else if(session.sourceMismatch||session.suspendOnFailure){
           this.suspended.add(path);
           this.host.reportError(
             session.sourceMismatch
@@ -379,7 +512,7 @@ export class SyncCollaborationManager {
         this.host.queueChange();
         this.host.onChange();
         this.host.onEmit();
-        this.scheduleAutoCollaboration();
+        if(!incompatible)this.scheduleAutoCollaboration();
       };
       this.sessions.set(path,session);
       this.host.onChange();
@@ -409,6 +542,8 @@ export class SyncCollaborationManager {
     this.generation++;
     this.suspended.clear();
     this.autoJoinFailures.clear();
+    this.incompatibleEndpoint=undefined;
+    this.reportedIncompatibleUrl=undefined;
     for(const session of this.sessions.values())session.dispose();
     this.sessions.clear();
     this.host.onChange();
@@ -437,8 +572,42 @@ export class SyncCollaborationManager {
       ws.onmessage=e=>{
         try{
           const result=parseRecord(isString(e.data)?e.data:"");
-          if(result.type==="probe-ok"&&result.version===COLLAB_PROTOCOL_VERSION)finish();
-          else finish(Error(isString(result.message)?result.message:"Unsupported collaboration protocol"));
+          if(result.type==="probe-ok"){
+            const collabProtocol=typeof result.version==="number"&&Number.isInteger(result.version)?result.version:undefined;
+            const minCollabProtocol=typeof result.minVersion==="number"&&Number.isInteger(result.minVersion)?result.minVersion:undefined;
+            const serverVersion=typeof result.serverVersion==="string"&&result.serverVersion.trim()?result.serverVersion.trim():undefined;
+            const serverProtocol=typeof result.serverProtocol==="number"&&Number.isInteger(result.serverProtocol)?result.serverProtocol:undefined;
+            if(config.collaborationMode==="sync"){
+              this.host.onServerCapabilities?.({
+                ...(serverVersion!==undefined?{version:serverVersion}:{}),
+                ...(serverProtocol!==undefined?{serverProtocol}:{}),
+                ...(collabProtocol!==undefined?{collabProtocol}:{}),
+                ...(minCollabProtocol!==undefined?{minCollabProtocol}:{}),
+                checkedAt:Date.now(),
+                source:"ws-probe",
+              });
+            }
+            if(collabProtocol===COLLAB_PROTOCOL_VERSION&&(minCollabProtocol===undefined||minCollabProtocol<=COLLAB_PROTOCOL_VERSION)){
+              if(this.incompatibleEndpoint?.url===url){
+                this.incompatibleEndpoint=undefined;
+                this.reportedIncompatibleUrl=undefined;
+              }
+              finish();
+              return;
+            }
+            const direction=(collabProtocol!==undefined&&collabProtocol>COLLAB_PROTOCOL_VERSION)||(minCollabProtocol!==undefined&&minCollabProtocol>COLLAB_PROTOCOL_VERSION)
+              ?"upgrade-plugin"
+              :"upgrade-server";
+            const actual=minCollabProtocol!==undefined&&minCollabProtocol>COLLAB_PROTOCOL_VERSION?minCollabProtocol:collabProtocol;
+            finish(new IncompatibleProtocolError(direction,"collaboration",{
+              expectedProtocol:COLLAB_PROTOCOL_VERSION,
+              actualProtocol:actual,
+              serverVersion,
+              message:this.incompatibilityReason(direction,actual),
+            }));
+            return;
+          }
+          finish(Error(isString(result.message)?result.message:"Unsupported collaboration protocol"));
         }catch(err){finish(Error(String(err)));}
       };
       ws.onerror=()=>finish(Error(opened?authTimeout:unavailable));

@@ -7,6 +7,7 @@ import {archiveUrl,normalizeRemoteUrl,planSyncSave,readSyncConfig,zipInputLimit,
 import {cloudFolder} from "./sync-cloud";
 import {realtimeUrl} from "./collaboration-session";
 import {profileIds,validPluginId} from "./sync-plugin-model";
+import {CLIENT_COLLAB_PROTOCOL,CLIENT_SERVER_PROTOCOL,evaluateServerCompatibility} from "./protocol-compat";
 import {deliveryFile,prepareDelivery,type Delivery} from "./file-delivery";
 type BackupRow={id:string;created:number;reason:string;count:number;bytes:number};
 const fmt=(n:number)=>n<1024?n+" B":n<1024*1024?(n/1024).toFixed(1)+" KiB":(n/1024/1024).toFixed(1)+" MiB";
@@ -16,12 +17,6 @@ function confirm(app:App,title:string,body:string,action:()=>Promise<unknown>){
   const modal=new Modal(app);modal.setTitle(title);modal.contentEl.createEl("p",{text:body});
   new Setting(modal.contentEl).addButton(b=>b.setButtonText(tr("Cancel","取消")).onClick(()=>modal.close())).addButton(b=>b.setButtonText(tr("Confirm","确认")).setClass("mod-warning").onClick(()=>{modal.close();void action().catch(e=>new Notice(message(e),8000));}));
   modal.open();
-}
-function compareSemver(a:string,b:string){
-  const parse=(v:string)=>{const m=/^v?(\d+)\.(\d+)\.(\d+)/.exec(v.trim());return m?[Number(m[1]),Number(m[2]),Number(m[3])]:null;};
-  const pa=parse(a),pb=parse(b);if(!pa||!pb)return 0;
-  for(let i=0;i<3;i++)if(pa[i]!==pb[i])return pa[i]!>pb[i]!?1:-1;
-  return 0;
 }
 export class SyncSettingsView {
   private unsubscribe?:()=>void;
@@ -503,10 +498,46 @@ export class SyncSettingsView {
         metrics.createDiv({text:tr("Last remote check: ","上次远端检查：")+(c.lastRemoteCheck?date(c.lastRemoteCheck):tr("Not checked yet","尚未检查"))});
         metrics.createDiv({text:tr("Last completed sync: ","上次完成同步：")+(c.lastCompletedSync?date(c.lastCompletedSync):tr("Not synchronized yet","尚未同步"))});
       }
-      if(c.settings.syncBackend==="selfhost"&&c.serverVersion){
-        const outdated=this.pluginVersion&&compareSemver(c.serverVersion,this.pluginVersion)<0;
-        const text=tr("Server version: v","服务端版本：v")+c.serverVersion+(outdated?tr(" (older than plugin v","（低于插件版本 v")+this.pluginVersion+tr(", consider updating)", "，建议更新服务端）"):"");
-        metrics.createDiv({text,cls:outdated?"mod-warning":undefined});
+      if(c.settings.syncBackend==="selfhost"&&c.serverCapabilities){
+        const caps=c.serverCapabilities;
+        const compat=evaluateServerCompatibility(this.pluginVersion,caps);
+        const parts:string[]=[];
+        if(caps.version)parts.push("v"+caps.version);
+        if(caps.serverProtocol!==undefined)parts.push(tr("sync v","同步 v")+caps.serverProtocol);
+        if(caps.collabProtocol!==undefined)parts.push(tr("collab v","协作 v")+caps.collabProtocol);
+        if(compat.fileSyncBlocked){
+          const msg=compat.fileSync==="upgrade-plugin"
+            ?tr(
+              `Server sync protocol v${caps.serverProtocol} is newer than this plugin (v${CLIENT_SERVER_PROTOCOL}). Sync is paused; update the plugin.`,
+              `服务端同步协议 v${caps.serverProtocol} 高于当前插件（v${CLIENT_SERVER_PROTOCOL}）。已暂停同步，请更新插件。`,
+            )
+            :tr(
+              `Server sync protocol v${caps.serverProtocol} is older than this plugin (v${CLIENT_SERVER_PROTOCOL}). Update the sync server.`,
+              `服务端同步协议 v${caps.serverProtocol} 低于当前插件（v${CLIENT_SERVER_PROTOCOL}）。请更新同步服务端。`,
+            );
+          metrics.createDiv({text:msg,cls:"mod-warning"});
+        }else if(compat.collabBlocked){
+          const msg=compat.collaboration==="upgrade-server"
+            ?tr(
+              `Server collaboration protocol v${caps.collabProtocol??"older"} is incompatible with this plugin (v${CLIENT_COLLAB_PROTOCOL}). File sync still works; update the sync server to enable real-time collaboration.`,
+              `服务端实时协作协议 v${caps.collabProtocol??"旧版"} 与当前插件（v${CLIENT_COLLAB_PROTOCOL}）不兼容。普通文件同步仍可正常使用；请更新服务端以启用实时协作。`,
+            )
+            :tr(
+              `Server collaboration protocol v${caps.collabProtocol??"newer"} is newer than this plugin (v${CLIENT_COLLAB_PROTOCOL}). File sync still works; update the plugin to enable real-time collaboration.`,
+              `服务端实时协作协议 v${caps.collabProtocol??"新版"} 高于当前插件（v${CLIENT_COLLAB_PROTOCOL}）。普通文件同步仍可正常使用；请更新插件以启用实时协作。`,
+            );
+          metrics.createDiv({text:msg,cls:"mod-warning"});
+        }else if(parts.length){
+          const skew=compat.versionSkew==="server-older"
+            ?tr(" (older than plugin v"+this.pluginVersion+", consider updating)","（低于插件版本 v"+this.pluginVersion+"，建议更新服务端）")
+            :compat.versionSkew==="server-newer"
+              ?tr(" (newer than plugin v"+this.pluginVersion+", consider updating plugin)","（高于插件版本 v"+this.pluginVersion+"，建议更新插件）")
+              :"";
+          metrics.createDiv({
+            text:tr("Server: ","服务端：")+parts.join(" · ")+skew,
+            cls:compat.versionSkew==="server-older"||compat.versionSkew==="server-newer"?"mod-warning":undefined,
+          });
+        }
       }
     }else{
       metrics.createDiv({text:tr("Backup destination: ","备份目标：")+(c.settings.backupUrl?tr("Local and off-device","本地及异地"):tr("Local","本地"))});

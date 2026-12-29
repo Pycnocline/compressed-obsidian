@@ -7,7 +7,9 @@ import {normalizeRemoteUrl,sha256,textBytes} from "./sync-model.ts";
 import {applyTextDiffToYText,normalizeLineEndings,validateNoteText} from "./note-integrity.ts";
 import {mergeNoteText} from "./sync-text.ts";
 
-export const COLLAB_PROTOCOL_VERSION=3;
+import {CLIENT_COLLAB_PROTOCOL,IncompatibleProtocolError,classifyCollabRejection} from "./protocol-compat.ts";
+
+export const COLLAB_PROTOCOL_VERSION=CLIENT_COLLAB_PROTOCOL;
 const TEXT_KEY="markdown";
 const META_MAP="compressed-meta-v1";
 const PROJECTION_MAP="compressed-markdown-projections-v1";
@@ -123,6 +125,8 @@ export class CollaborationSession {
   private recordedDraft?:string;
   failure="";
   suspendOnFailure=false;
+  protocolIncompatible?:"upgrade-server"|"upgrade-plugin";
+  serverCollabProtocol?:number;
   private closed=false;
   closing=false;
   private batch:Uint8Array[]=[];
@@ -366,7 +370,14 @@ export class CollaborationSession {
   }
 
   private fail(error:unknown){
-    this.abort(error instanceof Error?error.message:String(error),this.sourceMismatch||this.adopted||this.hasMergedDraft);
+    if(error instanceof IncompatibleProtocolError&&!this.protocolIncompatible){
+      this.protocolIncompatible=error.direction;
+      this.serverCollabProtocol=error.actualProtocol;
+    }
+    this.abort(
+      error instanceof Error?error.message:String(error),
+      this.sourceMismatch||this.adopted||this.hasMergedDraft||!!this.protocolIncompatible,
+    );
   }
 
   abort(message:string,suspend:boolean){
@@ -414,7 +425,24 @@ export class CollaborationSession {
     socket.onclose=event=>{
       if(!this.current(socket))return;
       if(event.code===1008){
-        void this.receives.then(()=>{if(this.current(socket))this.fail(Error(event.reason||"Collaboration authentication or protocol rejected"));});
+        void this.receives.then(()=>{
+          if(!this.current(socket))return;
+          const reason=event.reason||"Collaboration authentication or protocol rejected";
+          if(!this.protocolIncompatible){
+            const hit=classifyCollabRejection(reason,event.code);
+            if(hit){
+              this.protocolIncompatible=hit.direction;
+              this.serverCollabProtocol=hit.serverCollabProtocol;
+              this.fail(new IncompatibleProtocolError(hit.direction,"collaboration",{
+                expectedProtocol:COLLAB_PROTOCOL_VERSION,
+                actualProtocol:hit.serverCollabProtocol,
+                message:reason,
+              }));
+              return;
+            }
+          }
+          this.fail(Error(reason));
+        });
         return;
       }
       this.retryConnection(socket,this.phase==="online"?"interrupted":this.phase==="prepare"?"connect":this.phase,"WebSocket closed before collaboration completed ("+event.code+")");
@@ -425,9 +453,37 @@ export class CollaborationSession {
 
   private async receive(message:DataRecord,socket:WSLike){
     if(!this.current(socket))return;
-    if(message.type==="error")throw Error(isString(message.message)?message.message:"Real-time server rejected request");
+    if(message.type==="error"){
+      const msg=isString(message.message)?message.message:"Real-time server rejected request";
+      const serverProto=typeof message.serverCollabProtocol==="number"?message.serverCollabProtocol:undefined;
+      const code=typeof message.code==="string"?message.code:undefined;
+      const hit=classifyCollabRejection(msg,1008,serverProto,code);
+      if(hit){
+        this.protocolIncompatible=hit.direction;
+        this.serverCollabProtocol=hit.serverCollabProtocol;
+        throw new IncompatibleProtocolError(hit.direction,"collaboration",{
+          expectedProtocol:COLLAB_PROTOCOL_VERSION,
+          actualProtocol:hit.serverCollabProtocol,
+          serverVersion:typeof message.serverVersion==="string"?message.serverVersion:undefined,
+          message:msg,
+        });
+      }
+      throw Error(msg);
+    }
     if(message.type==="hello"){
-      if(message.version!==COLLAB_PROTOCOL_VERSION)throw Error("Upgrade the collaboration service to protocol 3");
+      if(message.version!==COLLAB_PROTOCOL_VERSION){
+        const actual=typeof message.version==="number"?message.version:undefined;
+        const direction=actual!==undefined&&actual>COLLAB_PROTOCOL_VERSION?"upgrade-plugin":"upgrade-server";
+        this.protocolIncompatible=direction;
+        this.serverCollabProtocol=actual;
+        throw new IncompatibleProtocolError(direction,"collaboration",{
+          expectedProtocol:COLLAB_PROTOCOL_VERSION,
+          actualProtocol:actual,
+          message:direction==="upgrade-plugin"
+            ?"Update the plugin to collaboration protocol "+(actual??"newer")
+            :"Upgrade the collaboration service to protocol 3",
+        });
+      }
       if(message.largeUpdates===true)this.updateLimit=MAX_UPDATE;
       this.progress(socket,"replay");return;
     }

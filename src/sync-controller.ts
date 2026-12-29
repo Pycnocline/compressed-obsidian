@@ -18,6 +18,7 @@ import type {NoteEditor} from "./obsidian-editor";
 import {SyncScheduler} from "./sync-scheduler";
 import {SyncTransportRegistry,raceWithTimeout} from "./sync-transports";
 import {SyncCollaborationManager,type CollaborationViewInfo} from "./sync-collaboration";
+import {evaluateServerCompatibility,isPermanentVersionError,mergeServerCapabilities,type ServerCapabilities} from "./protocol-compat";
 
 export {raceWithTimeout};
 
@@ -43,6 +44,7 @@ export class SyncController extends Component{
   private watchEpoch=0;
   listeners=new Set<()=>void>();
   private syncConfigEpoch=0;
+  private versionProbedEpoch=-1;
 
   message="";
   done=0;total=0;
@@ -50,7 +52,7 @@ export class SyncController extends Component{
   error="";
   lastRemoteCheck=0;
   lastCompletedSync=0;
-  serverVersion:string|null=null;
+  serverCapabilities?:ServerCapabilities;
 
   constructor(
     private readonly app:App,
@@ -58,18 +60,25 @@ export class SyncController extends Component{
     private readonly workspaceStore:()=>WorkspaceStore|undefined,
     private readonly editor:(view:MarkdownView)=>NoteEditor|undefined,
     private readonly collaborationChanged:()=>void=()=>{},
+    private readonly pluginVersion="",
   ){
     super();
     this.config=readSyncConfig(initial);
     const check=()=>{if(this.disposed||this.cancelled)throw Error("Job cancelled");};
     const checkDisposed=()=>{if(this.disposed)throw Error("Job cancelled");};
+    const updateCapabilities=(caps:Partial<ServerCapabilities>)=>{
+      const next=mergeServerCapabilities(this.serverCapabilities,caps);
+      const changed=JSON.stringify(this.serverCapabilities)!==JSON.stringify(next);
+      this.serverCapabilities=next;
+      if(changed)this.emit();
+    };
     this.transports=new SyncTransportRegistry(app,{
       isDisposed:()=>this.disposed,
       isJobRunning:()=>this.jobRunning,
       isCancelled:()=>this.cancelled,
       isReady:()=>this.ready,
       getConfig:()=>this.settings,
-      onServerVersion:version=>{if(this.serverVersion!==version){this.serverVersion=version;this.emit();}},
+      onServerCapabilities:updateCapabilities,
       onCredentialsChanged:purpose=>{
         if(purpose==="sync")this.closeVersionWatch();
         clearRoomCryptoCache();
@@ -132,6 +141,8 @@ export class SyncController extends Component{
             passphrase:phrase,
           };
         },
+        getServerCapabilities:()=>this.serverCapabilities,
+        onServerCapabilities:updateCapabilities,
         adapter:app.vault.adapter,
         getEditingViews:path=>this.editingViews(path).map(toViewInfo),
         getActiveNote:()=>{
@@ -175,6 +186,9 @@ export class SyncController extends Component{
   persistPaused(){return this.collab.persistPaused();}
   get autoJoinFailures(){return this.collab.autoJoinFailures;}
   get graceUntil(){return this.scheduler.graceUntil;}
+  get serverVersion():string|null{return this.serverCapabilities?.version??null;}
+  get serverCompatibility(){return evaluateServerCompatibility(this.pluginVersion,this.serverCapabilities);}
+  retryCollaborationCompatibility(){this.collab.clearCompatibilityBlock();}
   get peers(){return this.transports.peers;}
   get settings(){return {...this.config};}
   get busy(){return this.jobRunning||this.engine.busy;}
@@ -372,7 +386,7 @@ export class SyncController extends Component{
       if(this.fileSyncRunning){this.cancelled=true;this.transports.abortPendingRequests();}
       else if(!this.jobRunning&&this.scheduling)this.transports.abortPendingRequests();
       if(syncEndpointChanged){this.transports.resetSyncEndpoint();clearRoomCryptoCache();}
-      this.report=undefined;this.lastRemoteCheck=0;this.lastCompletedSync=0;this.fileSyncError="";this.serverVersion=null;
+      this.report=undefined;this.lastRemoteCheck=0;this.lastCompletedSync=0;this.fileSyncError="";this.serverCapabilities=undefined;this.versionProbedEpoch=-1;
       if(syncDisabled&&(!this.jobRunning||this.fileSyncRunning))this.error="";
     }
     if(backupEndpointChanged)this.transports.resetBackupEndpoint();
@@ -395,7 +409,7 @@ export class SyncController extends Component{
   }
 
   private async ensureVersionWatch(){
-    if(this.disposed||!this.liveSync||this.config.syncBackend!=="selfhost"||this.versionWatch)return;
+    if(this.disposed||!this.liveSync||this.config.syncBackend!=="selfhost"||this.versionWatch||this.serverCompatibility.fileSyncBlocked)return;
     const config=this.settings,epoch=this.watchEpoch;
     try{
       const credentials=await this.transports.credentials(config,"sync");
@@ -440,7 +454,7 @@ export class SyncController extends Component{
       }
       now=Date.now();
       syncEpoch=this.syncConfigEpoch;
-      const syncStale=()=>this.disposed||syncEpoch!==this.syncConfigEpoch||!this.config.autoSync||!this.config.url;
+      const syncStale=()=>this.disposed||syncEpoch!==this.syncConfigEpoch||!this.config.autoSync||!this.config.url||this.serverCompatibility.fileSyncBlocked;
       if(!syncStale()){
         const interval=this.config.syncMinutes*60000;
         let due=now>=this.scheduler.nextSync;
@@ -496,7 +510,8 @@ export class SyncController extends Component{
           }catch(e){
             if(syncEpoch!==this.syncConfigEpoch)return;
             console.warn("Compressed sync:",String(e));
-            this.scheduler.recordFailure(e instanceof RemoteThrottle?e.retryAt:0);
+            if(isPermanentVersionError(e)){this.scheduler.pauseAutomaticSync();this.closeVersionWatch();}
+            else this.scheduler.recordFailure(e instanceof RemoteThrottle?e.retryAt:0);
           }
         }
       }
@@ -520,7 +535,8 @@ export class SyncController extends Component{
       const now=Date.now();
       if(this.config.autoBackup)this.scheduler.nextBackup=now+this.config.backupMinutes*60000;
       if(this.archiveAutomatically)this.scheduler.nextArchive=now+60000;
-      this.scheduler.recordFailure(e instanceof RemoteThrottle?e.retryAt:0);
+      if(isPermanentVersionError(e)){this.scheduler.pauseAutomaticSync();this.closeVersionWatch();}
+      else this.scheduler.recordFailure(e instanceof RemoteThrottle?e.retryAt:0);
     }finally{
       this.scheduling=false;
       this.scheduler.reschedule();
@@ -559,7 +575,11 @@ export class SyncController extends Component{
     try{const result=await run();this.message=tr("Finished","完成");return result;}
     catch(e){
       if(fileSync&&syncEpoch!==this.syncConfigEpoch){this.message="";}
-      else{this.error=e instanceof Error?e.message:String(e);if(fileSync)this.fileSyncError=this.error;this.message=tr("Stopped","已停止");}
+      else{
+        this.error=e instanceof Error?e.message:String(e);
+        if(fileSync){this.fileSyncError=this.error;if(isPermanentVersionError(e)){this.scheduler.pauseAutomaticSync();this.closeVersionWatch();}}
+        this.message=tr("Stopped","已停止");
+      }
       throw e;
     }
     finally{this.jobRunning=false;this.storageExclusiveRunning=false;this.fileSyncRunning=false;if(!this.disposed)this.cancelled=false;this.emit();this.scheduleAutoCollaboration(50);}
@@ -622,6 +642,10 @@ export class SyncController extends Component{
       this.lastRemoteCheck=Date.now();
       if(!report.joining&&!report.deferred.length&&!report.conflicts.length&&!report.errors.length&&!report.followup)this.lastCompletedSync=this.lastRemoteCheck;
       this.report=report;
+      if(config.syncBackend==="selfhost"&&!this.serverCapabilities&&this.versionProbedEpoch!==this.syncConfigEpoch){
+        this.versionProbedEpoch=this.syncConfigEpoch;
+        void this.transports.probeSelfHostVersion(config);
+      }
       return report;
     },true);
   }

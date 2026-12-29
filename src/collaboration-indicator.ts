@@ -111,6 +111,14 @@ export class CollaborationIndicator {
             .catch(e=>new Notice(String(e),8000));
         }));
     }
+    if(state.state==="incompatible"){
+      menu.addItem(i=>i.setTitle(tr("Retry compatibility check","重新检测兼容性"))
+        .setIcon("refresh-cw")
+        .onClick(()=>{
+          this.controller.retryCollaborationCompatibility();
+          this.options?.refreshEditors?.();
+        }));
+    }
     if(this.options?.sendToGemini&&file){
       menu.addItem(i=>i.setTitle(tr("Send note to Gemini (MCP)","发送笔记到 Gemini（MCP）"))
         .setIcon("sparkles")
@@ -167,6 +175,7 @@ export class CollaborationIndicator {
             online:Math.max(1,this.session?.members.length??1)+tr(" online"," 人在线"),
             connecting:tr("Connecting","连接中"),offline:tr("Reconnecting","重连中"),
             error:tr("Failed","连接失败"),paused:tr("Paused","已暂停"),
+            incompatible:tr("Update needed","需更新"),
             idle:tr("Idle","协作待机"),off:tr("Off","协作关闭")
           };
           const label=short[state.state]??state.label;
