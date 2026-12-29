@@ -32,55 +32,55 @@
 - [x] Write and commit design spec and plan docs.
 
 ### Task 2: Note Integrity & Anti-Corruption Guards (`src/note-integrity.ts`)
-- [ ] Write failing tests in `tests/note-integrity.test.ts`.
-- [ ] Verify RED failure.
-- [ ] Implement `MAX_NOTE_BYTES`, `normalizeLineEndings`, `validateNoteText`, `detectSuspiciousCollapse`, `computeTextSplice`, `applyTextDiffToYText`, `verifyRoundTrip` in `src/note-integrity.ts`.
-- [ ] Verify GREEN and commit.
+- [x] Write failing tests in `tests/note-integrity.test.ts`.
+- [x] Verify RED failure.
+- [x] Implement `MAX_NOTE_BYTES`, `normalizeLineEndings`, `validateNoteText`, `detectSuspiciousCollapse`, `computeTextSplice`, `applyTextDiffToYText`, `verifyRoundTrip` in `src/note-integrity.ts`.
+- [x] Verify GREEN and commit.
 
 ### Task 3: Server Realtime Protocol v3 & Room Lifecycle Hooks (`sync-server/realtime.mjs`)
-- [ ] Write failing protocol v3 & lifecycle hook tests.
-- [ ] Verify RED failure.
-- [ ] Implement `COLLAB_PROTOCOL_VERSION = 3`, `.realtime/v3/` isolation, `probe-ok` v3, `collab` v3, `hintPath` notification, `onRoomEmpty`, and `onRoomHint` in `sync-server/realtime.mjs`.
-- [ ] Verify GREEN (including `tests/sync-admin.test.ts`) and commit.
+- [x] Write failing protocol v3 & lifecycle hook tests.
+- [x] Verify RED failure.
+- [x] Implement `COLLAB_PROTOCOL_VERSION = 3`, `.realtime/v3/` isolation, `probe-ok` v3, `collab` v3, `hintPath` notification, `onRoomEmpty`, and `onRoomHint` in `sync-server/realtime.mjs`.
+- [x] Verify GREEN (including `tests/sync-admin.test.ts`) and commit.
 
 ### Task 4: Lossless Markdown-CRDT `sync-server/collab-bridge.mjs` & Atomic Checkpointing
-- [ ] Update & expand `tests/sync-mcp.test.ts` for v3 schema, complex Markdown lossless edits, server checkpointing on debounce & room empty, and divergence refusal.
-- [ ] Verify RED failure.
-- [ ] Rewrite `sync-server/collab-bridge.mjs` on `Y.Text("markdown")` with per-note serialization, `registerRoomHint`, `checkpointRoom`, `scheduleCheckpoint`, `close`, and wire hooks in `sync-server/server.mjs`.
-- [ ] Verify GREEN and commit.
+- [x] Update & expand `tests/sync-mcp.test.ts` for v3 schema, complex Markdown lossless edits, server checkpointing on debounce & room empty, and divergence refusal.
+- [x] Verify RED failure.
+- [x] Rewrite `sync-server/collab-bridge.mjs` on `Y.Text("markdown")` with per-note serialization, `registerRoomHint`, `checkpointRoom`, `scheduleCheckpoint`, `close`, and wire hooks in `sync-server/server.mjs`.
+- [x] Verify GREEN and commit.
 
 ### Task 5: Client Markdown-Native `CollaborationSession` v3 & Legacy Cleanup
-- [ ] Inline pure decorator helpers into `src/collaboration-draft.ts` and remove Yjs/Lexical-Yjs imports.
-- [ ] Delete `src/collaboration-binding.ts`, `src/collaboration-sync.ts`, `src/collaboration-decorators.ts`, `src/collaboration-fields.ts`, `src/collaboration-nested.tsx`, `tests/collaboration-fields.test.ts`, `tests/collaboration-sync.test.ts`.
-- [ ] Update & expand `tests/collaboration-session.test.ts` for v3 schema, 0-byte bootstrap, concurrent `applyLocalEdit`, scoped `undo()`/`redo()`, and v2 rejection.
-- [ ] Verify RED then implement `CollaborationSession` v3 in `src/collaboration-session.ts`.
-- [ ] Verify targeted tests GREEN and commit.
+- [x] Inline pure decorator helpers into `src/collaboration-draft.ts` and remove Yjs/Lexical-Yjs imports.
+- [x] Delete `src/collaboration-binding.ts`, `src/collaboration-sync.ts`, `src/collaboration-decorators.ts`, `src/collaboration-fields.ts`, `src/collaboration-nested.tsx`, `tests/collaboration-fields.test.ts`, `tests/collaboration-sync.test.ts`.
+- [x] Update & expand `tests/collaboration-session.test.ts` for v3 schema, 0-byte bootstrap, concurrent `applyLocalEdit`, scoped `undo()`/`redo()`, and v2 rejection.
+- [x] Verify RED then implement `CollaborationSession` v3 in `src/collaboration-session.ts`.
+- [x] Verify targeted tests GREEN and commit.
 
 ### Task 6: Pure `MarkdownCollaborationBridge` & Single-Surface Editor Integration
-- [ ] Write failing tests in `tests/collaboration-markdown-bridge.test.ts`.
-- [ ] Verify RED failure.
-- [ ] Implement `MarkdownEditorPort` & `MarkdownCollaborationBridge` in `src/collaboration-markdown-bridge.ts`.
-- [ ] Update `src/rich-editor.tsx` (inline `collaborativeUndoPlugin`, keep `markdown={source}` & `readOnly={false}`).
-- [ ] Update `src/obsidian-editor.tsx` (delete dual-surface staging, wire `MarkdownCollaborationBridge` for rich + native CodeMirror, expose `collaborationReady`).
-- [ ] Update `src/main.ts` (`collaborate-note` command uses `editor.collaborationReady`).
-- [ ] Verify `npm test`, `npm run build`, `npm run lint:obsidian -- --max-warnings 0` GREEN and commit.
+- [x] Write failing tests in `tests/collaboration-markdown-bridge.test.ts`.
+- [x] Verify RED failure.
+- [x] Implement `MarkdownEditorPort` & `MarkdownCollaborationBridge` in `src/collaboration-markdown-bridge.ts`.
+- [x] Update `src/rich-editor.tsx` (inline `collaborativeUndoPlugin`, keep `markdown={source}` & `readOnly={false}`).
+- [x] Update `src/obsidian-editor.tsx` (delete dual-surface staging, wire `MarkdownCollaborationBridge` for rich + native CodeMirror, expose `collaborationReady`).
+- [x] Update `src/main.ts` (`collaborate-note` command uses `editor.collaborationReady`).
+- [x] Verify `npm test`, `npm run build`, `npm run lint:obsidian -- --max-warnings 0` GREEN and commit.
 
 ### Task 7: Decompose `SyncEngine` (`src/sync-plan.ts`)
-- [ ] Write failing tests in `tests/sync-plan.test.ts`.
-- [ ] Verify RED failure.
-- [ ] Implement `computeProtectedPaths` & `planSyncActions` in `src/sync-plan.ts`.
-- [ ] Refactor `src/sync-engine.ts` (`validateActionsMetadata`, `autoMergeNotes`, `publishPushes`, `applyPulls`, `validateNoteText`).
-- [ ] Verify `npm test`, `npm run build`, `npm run lint:obsidian -- --max-warnings 0` GREEN and commit.
+- [x] Write failing tests in `tests/sync-plan.test.ts`.
+- [x] Verify RED failure.
+- [x] Implement `computeProtectedPaths` & `planSyncActions` in `src/sync-plan.ts`.
+- [x] Refactor `src/sync-engine.ts` (`validateActionsMetadata`, `autoMergeNotes`, `publishPushes`, `applyPulls`, `validateNoteText`).
+- [x] Verify `npm test`, `npm run build`, `npm run lint:obsidian -- --max-warnings 0` GREEN and commit.
 
 ### Task 8: Decompose `SyncController` (`sync-scheduler`, `sync-transports`, `sync-collaboration`)
-- [ ] Write failing tests in `tests/sync-scheduler.test.ts` and `tests/sync-collaboration.test.ts`.
-- [ ] Verify RED failure.
-- [ ] Implement `src/sync-scheduler.ts`, `src/sync-transports.ts`, `src/sync-collaboration.ts`, and slim `src/sync-controller.ts` facade.
-- [ ] Update legacy dual-surface staging assertions in `tests/sync-host.mjs`.
-- [ ] Verify `npm test`, `npm run build`, `npm run lint:obsidian -- --max-warnings 0`, `npm run lint:compat` GREEN and commit.
+- [x] Write failing tests in `tests/sync-scheduler.test.ts` and `tests/sync-collaboration.test.ts`.
+- [x] Verify RED failure.
+- [x] Implement `src/sync-scheduler.ts`, `src/sync-transports.ts`, `src/sync-collaboration.ts`, and slim `src/sync-controller.ts` facade.
+- [x] Update legacy dual-surface staging assertions in `tests/sync-host.mjs`.
+- [x] Verify `npm test`, `npm run build`, `npm run lint:obsidian -- --max-warnings 0`, `npm run lint:compat` GREEN and commit.
 
 ### Task 9: Final Verification & Bundle Audit
-- [ ] Run full `npm test`, `npm run build`, `npm run lint:obsidian -- --max-warnings 0`, `npm run lint:compat`.
-- [ ] Confirm zero occurrences of `@lexical/yjs` in `dist/main.js`.
-- [ ] Run `test:admin-host` if Chromium is installed.
-- [ ] Verify clean `git status` and commit history; report results.
+- [x] Run full `npm test`, `npm run build`, `npm run lint:obsidian -- --max-warnings 0`, `npm run lint:compat`.
+- [x] Confirm zero occurrences of `@lexical/yjs` in `dist/main.js`.
+- [x] Run `test:admin-host` if Chromium is installed.
+- [x] Verify clean `git status` and commit history; report results.
