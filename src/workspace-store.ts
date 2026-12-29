@@ -1,4 +1,5 @@
 import {isList,type DataRecord} from "./data-validation.ts";
+import {SchemaVersionError} from "./protocol-compat";
 import {scheduleTimeout,cancelTimeout} from "./runtime-timers.ts";
 import {isStorageIdentifier,type SearchMode} from "./workspace-search-model";
 import { Component, Notice, TFile, TFolder, getAllTags, getLinkpath, type App, type Editor, type MarkdownFileInfo, type MarkdownView, type WorkspaceLeaf } from "obsidian";
@@ -135,6 +136,13 @@ export class WorkspaceStore extends Component {
   private tick(){this.clock=Math.max(Date.now(),this.clock+1);return this.clock;}
   private report(error:unknown){
     console.error("Compressed Obsidian: workspace",error);
+    if(error instanceof SchemaVersionError){
+      new Notice(tr(
+        `Workspace index uses newer schema version v${error.foundVersion} (supported v${error.supportedVersion}). Existing files are preserved read-only; please update the plugin.`,
+        `工作台索引使用了更新的数据格式 v${error.foundVersion}（当前插件支持 v${error.supportedVersion}）。已保留现有文件并转为只读保护，请更新插件。`,
+      ),10000);
+      return;
+    }
     new Notice(tr("Workspace metadata could not be saved. Existing files were kept.","工作台元数据无法保存，已保留实际文件。"));
   }
   private flushLocalRecent(){

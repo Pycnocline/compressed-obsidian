@@ -1,4 +1,5 @@
 import {parseRecord,isList,isRecord} from "./data-validation.ts";
+import {SchemaVersionError} from "./protocol-compat.ts";
 /** Synthetic plugin profile objects. They are never vault files or code. */
 export const validPluginId=(id:unknown):id is string=>typeof id==="string"&&id!=="compressed-obsidian"&&/^[a-z0-9][a-z0-9_-]{0,127}$/.test(id);
 export const validPluginVersion=(v:unknown):v is string=>typeof v==="string"&&/^[0-9][A-Za-z0-9.+_-]{0,63}$/.test(v)&&!v.includes("..");
@@ -11,6 +12,7 @@ export type PluginProfile={version:1;id:string;pluginVersion:string;enabled:bool
 export function readPluginProfile(raw:string,id:string):PluginProfile{
   if(raw.length>4096)throw Error("Plugin profile is too large");
   const v=parseRecord(raw);
+  if(typeof v?.version==="number"&&Number.isInteger(v.version)&&v.version>1)throw new SchemaVersionError("plugin-profile",v.version,1);
   if(v?.version!==1||v.id!==id||!validPluginId(id)||!validPluginVersion(v.pluginVersion)||typeof v.enabled!=="boolean")throw Error("Invalid plugin profile: "+id);
   return {version:1,id,pluginVersion:v.pluginVersion,enabled:v.enabled};
 }

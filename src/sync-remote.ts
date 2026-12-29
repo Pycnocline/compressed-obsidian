@@ -1,4 +1,5 @@
 import {parseRecord,isSafeInteger} from "./data-validation.ts";
+import {SchemaVersionError} from "./protocol-compat.ts";
 import {decodeText,defaultLimits,limitBytes,MAX_MANIFEST_BYTES,MAX_GC_OBJECTS,MAX_GC_BYTES,normalizeRemoteUrl,readManifest,sha256,textBytes,isHash,type Entry} from "./sync-model.ts";
 export type HttpResponse={status:number;headers:Record<string,string>;arrayBuffer:ArrayBuffer};
 export type HttpRequest={url:string;method:string;headers:Record<string,string>;body?:ArrayBuffer};
@@ -110,6 +111,7 @@ export class WebDavRepository {
     this.expect(r,[200],"Read remote manifest");
     if(r.arrayBuffer.byteLength>MAX_MANIFEST_BYTES*2)throw Error("Remote manifest too large");
     const envelope=JSON.parse(decodeText(r.arrayBuffer)) as Head;
+    if(typeof envelope?.version==="number"&&Number.isInteger(envelope.version)&&envelope.version>1)throw new SchemaVersionError("remote-repository",envelope.version,1);
     if(envelope?.version!==1||typeof envelope.salt!=="string"||typeof envelope.data!=="string")throw Error("Unsupported remote repository");
     const cipher=await this.cryptoFor(envelope.salt),plain=decodeText(await cipher.open(from64(envelope.data),"manifest:v1:"+envelope.salt));
     const payload=parseRecord(plain);
@@ -171,6 +173,7 @@ export class WebDavRepository {
     const result=await this.request("gc","GET");
     this.expect(result,[200],"Check remote garbage collection permission");
     const info=parseRecord(decodeText(result.arrayBuffer));
+    if(typeof info?.version==="number"&&Number.isInteger(info.version)&&info.version>1)throw new SchemaVersionError("remote-gc",info.version,1);
     if(info?.version!==1||!isSafeInteger(info.graceMs)||info.graceMs<0)throw Error("Unsupported remote garbage collection protocol");
   }
   async garbageCollect(keep:number,check:()=>void=()=>{}){
@@ -219,7 +222,9 @@ export class WebDavRepository {
     if(!isHash(id))throw Error("Invalid history identifier");
     const r=await this.request("h-"+id,"GET");this.expect(r,[200],"Read remote history");
     if(r.arrayBuffer.byteLength>MAX_MANIFEST_BYTES*2||await sha256(r.arrayBuffer)!==id)throw Error("Damaged history");
-    const h=JSON.parse(decodeText(r.arrayBuffer)) as Head;if(h.version!==1||h.salt!==salt)throw Error("Invalid history");
+    const h=JSON.parse(decodeText(r.arrayBuffer)) as Head;
+    if(typeof h?.version==="number"&&Number.isInteger(h.version)&&h.version>1)throw new SchemaVersionError("remote-history",h.version,1);
+    if(h.version!==1||h.salt!==salt)throw Error("Invalid history");
     const plain=decodeText(await (await this.cryptoFor(salt)).open(from64(h.data),"manifest:v1:"+salt)),manifest=readManifest(plain),payload=parseRecord(plain),previous=payload.previous;
     if((payload.kind??"sync")!==this.purpose)throw Error("Repository is configured for a different purpose (sync or backup)");
     if(previous!==undefined&&!isHash(previous))throw Error("Invalid history identifier");

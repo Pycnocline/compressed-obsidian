@@ -1,5 +1,6 @@
 import {hasControlCharacters} from "./data-validation.ts";
 import {parseRecord,isList,isRecord,isSafeInteger} from "./data-validation.ts";
+import {SchemaVersionError} from "./protocol-compat.ts";
 import {pluginKey,profileIds} from "./sync-plugin-model.ts";
 /** Portable file identities, manifests and three-way reconciliation.
  * No Obsidian or network dependencies. Missing entries are deletions only
@@ -179,6 +180,7 @@ export function validateEntries(value:unknown,plugins=false):Entry[]{
 export function readManifest(raw:string,plugins=false):Manifest{
   if(raw.length>MAX_MANIFEST_BYTES)throw Error("Manifest too large");
   const m=parseRecord(raw);
+  if(typeof m?.version==="number"&&Number.isInteger(m.version)&&m.version>1)throw new SchemaVersionError("sync-manifest",m.version,1);
   if(m?.version!==1)throw Error("Unsupported sync manifest");
   return {version:1,entries:validateEntries(m.entries,plugins)};
 }

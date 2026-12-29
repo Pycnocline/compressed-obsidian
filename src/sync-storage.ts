@@ -1,4 +1,5 @@
 import {parseRecord,isList,isRecord,isSafeInteger,isFiniteNumber,isInteger} from "./data-validation.ts";
+import {SchemaVersionError} from "./protocol-compat.ts";
 import {scheduleTimeout} from "./runtime-timers.ts";
 import {isHash,MAX_FILE_BYTES,MAX_MANIFEST_BYTES,MAX_ENTRIES,readSnapshot,sha256,textBytes,validKey,validateEntries,type Entry,type Snapshot,type Stamp} from "./sync-model.ts";
 export interface LocalStorageAdapter {
@@ -20,6 +21,7 @@ export const emptyCheckpoint=():Checkpoint=>({version:1,generation:0,cache:[],ba
 function parseCheckpoint(raw:string):Checkpoint{
   if(raw.length>MAX_MANIFEST_BYTES*4)throw Error("Checkpoint too large");
   const v=parseRecord(raw);
+  if(typeof v?.version==="number"&&Number.isInteger(v.version)&&v.version>1)throw new SchemaVersionError("sync-checkpoint",v.version,1);
   if(v?.version!==1||!isSafeInteger(v.generation)||v.generation<0||!isList(v.cache)||v.cache.length>MAX_ENTRIES||!isList(v.baselines)||v.baselines.length>16)throw Error("Invalid checkpoint");
   const cache:Map<string,Stamp>=new Map();
   for(const pair of v.cache){
@@ -56,12 +58,17 @@ export class SnapshotRepository {
   async load():Promise<Checkpoint>{
     // Read at most two small metadata checkpoints, only when the user
     // invokes a job. A failed write never destroys both generations.
-    const loaded:Checkpoint[]=[];let existed=false;
+    const loaded:Checkpoint[]=[];let existed=false;let futureError:SchemaVersionError|undefined;
     for(const suffix of ["a","b"]){
       const path=this.root+"/checkpoint-"+suffix+".json";
       if(!await this.adapter.exists(path))continue;existed=true;
-      try{loaded.push(parseCheckpoint(await this.adapter.read(path)));}catch{ /* try the other generation */ }
+      try{loaded.push(parseCheckpoint(await this.adapter.read(path)));}
+      catch(err){
+        if(err instanceof SchemaVersionError&&(!futureError||err.foundVersion>futureError.foundVersion))futureError=err;
+        /* try the other generation for corrupt JSON */
+      }
     }
+    if(futureError)throw futureError;
     if(!loaded.length&&existed)throw Error("Both sync checkpoints are unreadable. Backups were preserved; automatic sync stopped.");
     return loaded.sort((a,b)=>b.generation-a.generation)[0]??emptyCheckpoint();
   }

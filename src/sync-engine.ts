@@ -1,4 +1,5 @@
 import {parseRecord,isList,isRecord,isString} from "./data-validation.ts";
+import {SchemaVersionError} from "./protocol-compat.ts";
 import {scheduleTimeout} from "./runtime-timers.ts";
 import {entriesByPath,INDEX_KEY,defaultLimits,limitBytes,zipInputLimit,type CapacityLimits,MAX_ENTRIES,sameEntry,sameVersion,requiresVersion,sha256,validKey,allowedConfig,validateEntries,readSnapshot,textBytes,decodeText,isVaultNote,legacyIdentity,type Change,type ConflictChoice,type Entry,type Snapshot,type Stamp,type InitialSyncMode} from "./sync-model.ts";
 import {emptyCheckpoint,SnapshotRepository,type Checkpoint,type Baseline} from "./sync-storage.ts";
@@ -510,7 +511,7 @@ export class SyncEngine {
         const e=c[side];if(!e)continue;
         if(side==="remote"&&c.action==="equal"&&sameEntry(c.local,e)&&!invalid.includes("local"))continue;
         const data=side==="local"?await this.storage.get(e):await remote.getBlob(e,head.salt);
-        try{this.validateMetadata(e,data);}catch{invalid.push(side);}
+        try{this.validateMetadata(e,data);}catch(err){if(err instanceof SchemaVersionError)throw err;invalid.push(side);}
         if(side==="remote")await this.storage.put(e.hash,data,true);
       }
       if(invalid.length){c.invalid=invalid;c.action="conflict";c.reason="Invalid metadata on "+invalid.join(" and ");}

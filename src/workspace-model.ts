@@ -1,4 +1,5 @@
 import {hasControlCharacters,replaceControlCharacters} from "./data-validation.ts";
+import {SchemaVersionError} from "./protocol-compat.ts";
 import {isStorageIdentifier} from "./workspace-search-model.ts";
 export const WORKSPACE_ROOT = "Compressed Workspace";
 export const INDEX_PATH = WORKSPACE_ROOT + "/index.json";
@@ -139,6 +140,7 @@ export function survivingCollection(id:string,collections:ReadonlyMap<string,Col
 }
 export function readIndex(raw:string):WorkspaceIndex {
   const data=record(JSON.parse(raw));
+  if(typeof data.version==="number"&&Number.isInteger(data.version)&&data.version>1)throw new SchemaVersionError("workspace-index",data.version,1);
   if(data.version!==1||!Array.isArray(data.resources)||!Array.isArray(data.collections)||!Array.isArray(data.scopes))throw Error("Unsupported or invalid workspace index");
   const stamp=(v:Record<string,unknown>)=>typeof v.updated==="number"&&Number.isFinite(v.updated)?v.updated:0;
   const resources:ResourceRecord[]=data.resources.map(item=>{
