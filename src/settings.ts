@@ -1,3 +1,4 @@
+import {GEMINI_PRESETS,clampZoomFactor,defaultGeminiSettings,readGeminiSettings,validateWebAiUrl,type GeminiPresetId,type GeminiPromptMode,type GeminiSettings} from "./gemini-config";
 import {writeDeviceSecret} from "./device-secrets";
 import {agentEndpoint,agentSecretId,validAgentNamespace,validAgentToken,readAgentSettings,defaultAgentSettings,nativeSettings,nativeDefaults,nativeSecretId,type AgentSettings} from "./agent-config";
 import {officeServerUrl,officeAuthKey,type OfficePreviewMode} from "./office-config";
@@ -13,6 +14,7 @@ export interface EditorSettings {
   sync:SyncConfig;
   agent:AgentSettings;
   agentEnabled:boolean;
+  gemini:GeminiSettings;
   workspaceEnabled: boolean;
   dashboardEnabled:boolean;
   dashboardCards:DashboardCard[];
@@ -43,6 +45,7 @@ export const defaults: EditorSettings = {
   sync:{...syncDefaults},
   agent:{...defaultAgentSettings},
   agentEnabled:false,
+  gemini:{...defaultGeminiSettings},
   workspaceEnabled: true,
   dashboardEnabled:true,
   dashboardCards:readCards(defaultCards),
@@ -94,6 +97,7 @@ export function loadSettings(data: unknown): EditorSettings {
     settings.sync=readSyncConfig(values.sync);
     settings.agent=readAgentSettings(values.agent);
     if(typeof values.agentEnabled==="boolean")settings.agentEnabled=values.agentEnabled;
+    settings.gemini=readGeminiSettings(values.gemini);
     if(values.officePreviewMode==="server"||values.officePreviewMode==="basic")settings.officePreviewMode=values.officePreviewMode;
     if(typeof values.officePreviewServer==="string"){try{settings.officePreviewServer=officeServerUrl(values.officePreviewServer);}catch{/* Invalid legacy setting is never used for uploads. */}}
     for (const key of options.map(([key]) => key)) {
@@ -151,7 +155,9 @@ const issuesDescription = () => tr("Review conflicts, pending changes and interr
 const backupTitle = () => tr("Backup and recovery", "备份与恢复");
 const syncDescription = () => tr("Encrypted cross-device synchronization, community plugin profiles and real-time collaboration.", "跨设备加密同步、社区插件同步与实时协作。");
 const backupDescription = () => tr("Local version snapshots, encrypted off-device backups and recovery.", "本地版本快照、异地加密备份与数据恢复。");
-type LegacyPage = "agent" | "editor" | "workspace" | "sync" | "backup" | "issues";
+const geminiTitle = () => tr("Web AI (Gemini)", "内嵌网页 AI（Gemini）");
+const geminiDescription = () => tr("Embed Gemini, Google AI Studio, Claude, or a custom HTTPS AI web app in the right sidebar.", "在右侧栏内嵌 Gemini、Google AI Studio、Claude 或自定义 HTTPS 网页 AI。");
+type LegacyPage = "gemini" | "agent" | "editor" | "workspace" | "sync" | "backup" | "issues";
 export type SyncSettingsSection = "sync" | "backup" | "issues";
 
 export class EditorSettingsTab extends PluginSettingTab {
@@ -165,6 +171,7 @@ export class EditorSettingsTab extends PluginSettingTab {
     private readonly saveSettings: (settings: EditorSettings) => Promise<void>,
     private readonly mountSync: (container: HTMLElement, section:SyncSettingsSection) => () => void,
     private readonly openAgent: () => Promise<void>|undefined,
+    private readonly openGemini?: () => Promise<void>|undefined,
   ) {
     super(app, plugin);
   }
@@ -178,6 +185,7 @@ export class EditorSettingsTab extends PluginSettingTab {
       this.display();
     };
     const title = this.legacyPage === "workspace" ? tr("Resource workspace", "资源工作台") :
+      this.legacyPage === "gemini" ? geminiTitle() :
       this.legacyPage === "agent" ? tr("Agent collaboration","智能体协作") : this.legacyPage === "editor" ? tr("Editor", "编辑器") : this.legacyPage==="backup"?backupTitle():this.legacyPage==="issues"?issuesTitle():syncTitle();
     if (this.legacyPage) {
       new Setting(this.containerEl).setName(title).setHeading()
@@ -186,7 +194,7 @@ export class EditorSettingsTab extends PluginSettingTab {
         this.disposeLegacySync = this.mountSync(this.containerEl.createDiv(),this.legacyPage);
         return;
       }
-      const groups = this.legacyPage === "agent" ? this.agentGroups() : this.legacyPage === "workspace" ? this.workspaceGroups() : this.editorGroups();
+      const groups = this.legacyPage === "gemini" ? this.geminiGroups() : this.legacyPage === "agent" ? this.agentGroups() : this.legacyPage === "workspace" ? this.workspaceGroups() : this.editorGroups();
       for (const group of groups) {
         new Setting(this.containerEl).setName(group.heading).setHeading();
         for (const row of group.items) row.render(new Setting(this.containerEl).setName(row.name).setDesc(row.desc));
@@ -198,6 +206,7 @@ export class EditorSettingsTab extends PluginSettingTab {
       .addButton(button => button.setButtonText(tr("Open", "打开")).onClick(() => navigate(page)));
     addPage("editor", tr("Editor", "编辑器"), tr("Editing, formatting and note exports.", "编辑、自动格式化与笔记导出。"));
     addPage("workspace", tr("Resource workspace", "资源工作台"), tr("Virtual organization and content-addressed attachment storage.", "虚拟组织与内容寻址附件存储。"));
+    addPage("gemini", geminiTitle(), geminiDescription());
     addPage("agent",tr("Agent collaboration","智能体协作"),tr("Claude Code, Codex and other ACP agents.","Claude Code、Codex 及其他 ACP 智能体。"));
     addPage("sync", syncTitle(), syncDescription());
     addPage("issues", issuesTitle(), issuesDescription());
@@ -226,6 +235,10 @@ export class EditorSettingsTab extends PluginSettingTab {
       type:"page",name:tr("Resource workspace","资源工作台"),
       desc:tr("Virtual organization and content-addressed attachment storage.","虚拟组织与内容寻址附件存储。"),
       items:nativeGroups(this.workspaceGroups()),
+    },{
+      type:"page",name:geminiTitle(),
+      desc:geminiDescription(),
+      items:nativeGroups(this.geminiGroups()),
     },{type:"page",name:tr("Agent collaboration","智能体协作"),desc:tr("Configure a local or shared remote ACP runner.","配置本机或共享的远程 ACP 运行端。"),items:nativeGroups(this.agentGroups())},{
       type: "page", name: syncTitle(), desc: syncDescription(),
       page: () => this.createSyncPage("sync"),
@@ -270,6 +283,116 @@ export class EditorSettingsTab extends PluginSettingTab {
     const entry = Array.from(container.querySelectorAll<HTMLElement>(".setting-item.mod-navigable"))
       .find(row => row.querySelector(".setting-item-name")?.textContent === (section==="backup"?backupTitle():section==="issues"?issuesTitle():syncTitle()));
     entry?.click();
+  }
+
+  async openGeminiSettings(pluginId: string): Promise<void> {
+    const settings = (this.app as App & {
+      setting?: { open(): void; openTabById(id: string): unknown; tabContentContainer?: HTMLElement };
+    }).setting;
+    if (!settings) return;
+    settings.open();
+    await settings.openTabById(pluginId);
+    if (!requireApiVersion("1.13.0") || typeof SettingPage !== "function") {
+      this.legacyPage = "gemini";
+      this.display();
+      return;
+    }
+    const container = settings.tabContentContainer ?? this.containerEl;
+    const entry = Array.from(container.querySelectorAll<HTMLElement>(".setting-item.mod-navigable"))
+      .find(row => row.querySelector(".setting-item-name")?.textContent === geminiTitle());
+    entry?.click();
+  }
+
+  private geminiGroups(): Group[] {
+    const saveGemini = (patch: Partial<GeminiSettings>) => {
+      const current = this.readSettings();
+      return this.persist({ ...current, gemini: { ...current.gemini, ...patch } });
+    };
+    return [{
+      type: "group",
+      heading: tr("Embedded web AI", "内嵌网页 AI"),
+      items: [
+        {
+          name: tr("Enable Web AI panel", "启用内嵌网页 AI 面板"),
+          desc: tr("Show the Gemini web sidebar ribbon icon and commands. Desktop uses an Electron webview with saved login cookies; mobile offers companion actions.", "显示 Gemini 侧边栏图标和命令。桌面端使用独立登录态的内嵌网页；移动端提供复制引用和浏览器打开。"),
+          render: setting => setting.addToggle(t => t.setValue(this.readSettings().gemini.enabled).onChange(async enabled => {
+            await saveGemini({ enabled });
+            this.refreshSettings();
+          })),
+        },
+        {
+          name: tr("Open Gemini panel", "打开 Gemini 面板"),
+          desc: tr("Reveal the Web AI panel in the right sidebar.", "在右侧栏打开内嵌网页 AI 面板。"),
+          render: setting => setting.addButton(b => b.setButtonText(tr("Open", "打开")).setDisabled(!this.readSettings().gemini.enabled || !this.openGemini).onClick(async () => {
+            (this.app as App & { setting?: { close(): void } }).setting?.close();
+            await this.openGemini?.();
+          })),
+        },
+        {
+          name: tr("Default web app", "默认网页应用"),
+          desc: tr("Choose which AI web app loads inside the sidebar.", "选择侧边栏默认加载的网页端 AI。"),
+          render: setting => setting.addDropdown(d => {
+            for (const id of Object.keys(GEMINI_PRESETS) as GeminiPresetId[]) {
+              d.addOption(id, tr(GEMINI_PRESETS[id].labelEn, GEMINI_PRESETS[id].labelZh));
+            }
+            d.setValue(this.readSettings().gemini.preset).onChange(value => saveGemini({ preset: value as GeminiPresetId }));
+          }),
+        },
+        {
+          name: tr("Custom web app URL", "自定义网页地址"),
+          desc: tr("Used when Default web app is set to Custom HTTPS URL. Only HTTPS or localhost HTTP URLs are allowed.", "默认网页应用选择自定义时生效；仅允许 HTTPS 或本机回环 HTTP 地址。"),
+          render: setting => setting.addText(t => {
+            t.setPlaceholder("https://gemini.google.com/app").setValue(this.readSettings().gemini.customUrl);
+            t.inputEl.addEventListener("change", () => {
+              try {
+                const customUrl = validateWebAiUrl(t.getValue());
+                t.setValue(customUrl);
+                void saveGemini({ customUrl });
+              } catch (error) {
+                new Notice(String(error));
+                t.setValue(this.readSettings().gemini.customUrl);
+              }
+            });
+          }),
+        },
+        {
+          name: tr("Keep sign-in session", "保留登录状态"),
+          desc: tr("Persist cookies in a dedicated partition so Google sign-in, Gems, and web MCP connectors stay available after restarting.", "将登录状态保存在独立分区，重启后保留 Google 登录、Gems 与网页 MCP 连接。"),
+          render: setting => setting.addToggle(t => t.setValue(this.readSettings().gemini.persistSession).onChange(persistSession => saveGemini({ persistSession }))),
+        },
+        {
+          name: tr("Default send mode", "默认发送模式"),
+          desc: tr("MCP reference sends the note title, path, and vault ID so Gemini can read and edit live notes through MCP.", "MCP 引用模式发送笔记标题、路径与仓库 ID，便于 Gemini 通过 MCP 读写实时笔记。"),
+          render: setting => setting.addDropdown(d => d
+            .addOption("mcp", tr("MCP note reference", "MCP 笔记引用"))
+            .addOption("selection", tr("Selected text", "当前选区"))
+            .addOption("full-note", tr("Full note content", "笔记全文"))
+            .setValue(this.readSettings().gemini.promptMode)
+            .onChange(value => saveGemini({ promptMode: value as GeminiPromptMode }))),
+        },
+        {
+          name: tr("Show context bar", "显示笔记上下文栏"),
+          desc: tr("Display the active note title, live collaboration indicator, and quick send buttons above the web view.", "在网页上方显示当前笔记标题、实时协作状态和快捷发送按钮。"),
+          render: setting => setting.addToggle(t => t.setValue(this.readSettings().gemini.showContextBar).onChange(showContextBar => saveGemini({ showContextBar }))),
+        },
+        {
+          name: tr("Page zoom", "页面缩放"),
+          desc: tr("Zoom factor between 0.5 and 2.0 for the embedded web view.", "内嵌网页的缩放比例，范围 0.5 至 2.0。"),
+          render: setting => setting.addText(t => {
+            t.inputEl.type = "number";
+            t.inputEl.min = "0.5";
+            t.inputEl.max = "2";
+            t.inputEl.step = "0.1";
+            t.setValue(String(this.readSettings().gemini.zoomFactor));
+            t.inputEl.addEventListener("change", () => {
+              const value = clampZoomFactor(t.inputEl.valueAsNumber);
+              t.setValue(String(value));
+              void saveGemini({ zoomFactor: value });
+            });
+          }),
+        },
+      ],
+    }];
   }
 
   private agentGroups():Group[]{

@@ -1,5 +1,6 @@
 import {workspaceDocuments,observeDocuments} from "./workspace-documents";
 import {needsResolution,syncResultText} from "./sync-report";
+import {GeminiPanel} from "./gemini-panel";
 import {AgentWorkspace} from "./agent-workspace";
 import {NoteCountBridge} from "./note-count-bridge";
 import {AgentVault} from "./agent-vault";
@@ -38,6 +39,8 @@ export default class CompressedObsidian extends Plugin {
   private noteCreation?:NoteCreation;
   private agentWorkspace?:AgentWorkspace;
   private agentRibbon?:HTMLElement;
+  private geminiPanel?:GeminiPanel;
+  private geminiRibbon?:HTMLElement;
   private noteCount?:NoteCountBridge;
 
   async onload(): Promise<void> {
@@ -104,19 +107,53 @@ export default class CompressedObsidian extends Plugin {
     this.app.workspace.onLayoutReady(()=>this.collaborationIndicator?.refresh());
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false,path=>this.syncController?.collaborationFor(path),()=>{this.syncController?.scheduleAutoCollaboration();this.noteCount?.schedule();},(view,path)=>{const file=view.file;if(store.enabled&&view.getMode()==="source"&&file?.path===path&&!isMetadata(path))openTags(file);}));
-    const settingsTab = new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings), (container,section) => {
+    let settingsTab!: EditorSettingsTab;
+    this.geminiPanel=this.addChild(new GeminiPanel(
+      this,
+      this.app,
+      ()=>this.editorSettings.gemini,
+      next=>this.updateSettings({...this.editorSettings,gemini:next}),
+      ()=>this.editorSettings.sync.url,
+      path=>syncController.isCollaborating(path),
+      ()=>settingsTab.openGeminiSettings(this.manifest.id),
+    ));
+    const openGemini=()=>this.geminiPanel?.open().catch(e=>{new Notice(String(e),8000);});
+    this.updateGeminiRibbon();
+    settingsTab = new EditorSettingsTab(this.app, this, () => this.editorSettings, settings => this.updateSettings(settings), (container,section) => {
       const view = new SyncSettingsView(this.app, syncController, () => this.editorSettings, settings => this.updateSettings(settings), container,section,()=>settingsTab.openSyncSettings(this.manifest.id,"issues"),this.manifest.version);
       view.mount();
       return () => view.dispose();
-    },()=>openAgent());
+    },()=>openAgent(),()=>openGemini());
     this.addSettingTab(settingsTab);
     this.addChild(new FileSyncIndicator(this.app,syncController,()=>settingsTab.openSyncSettings(this.manifest.id,"sync"),()=>settingsTab.openSyncSettings(this.manifest.id,"issues")));
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("layout-change", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("active-leaf-change", this.refreshEditors));
     this.registerEvent(this.app.vault.on("rename", this.refreshEditors));
+    this.registerEvent(this.app.workspace.on("editor-menu", (menu, editor, info) => {
+      const file = info.file;
+      if (!(file instanceof TFile) || file.extension !== "md") return;
+      if (this.editorSettings.gemini.enabled) {
+        if (editor.getSelection().trim()) {
+          menu.addItem(item => item.setTitle(tr("Send selection to Gemini", "发送选区到 Gemini")).setIcon("sparkles")
+            .onClick(() => void this.geminiPanel?.sendActiveNote("selection", file)));
+        }
+        menu.addItem(item => item.setTitle(tr("Send note reference to Gemini (MCP)", "发送笔记引用到 Gemini（MCP）")).setIcon("sparkles")
+          .onClick(() => void this.geminiPanel?.sendActiveNote("note-ref", file)));
+      }
+      const view = info instanceof MarkdownView ? info : undefined;
+      const noteEditor = view && view.getMode() === "source" ? [...this.editors].find(entry => entry.owner === view) : undefined;
+      if (noteEditor) {
+        menu.addItem(item => item.setTitle(tr("Format Markdown", "格式化 Markdown")).setIcon("align-left")
+          .onClick(() => void noteEditor.format(true)));
+      }
+    }));
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
       if (file instanceof TFile) {
+        if (file.extension === "md" && this.editorSettings.gemini.enabled) {
+          menu.addItem(item => item.setTitle(tr("Send note to Gemini (MCP)", "发送笔记到 Gemini（MCP）")).setIcon("sparkles")
+            .onClick(() => void this.geminiPanel?.sendActiveNote("note-ref", file)));
+        }
         menu.addItem(item => item.setTitle(tr("Export and share", "导出并共享")).setIcon("download")
           .onClick(() => this.openExport(file)));
         const store=this.workspaceController?.store;
@@ -206,6 +243,50 @@ export default class CompressedObsidian extends Plugin {
         })) });
       },
     });
+
+    this.addCommand({
+      id: "toggle-gemini",
+      name: tr("Toggle Gemini sidebar", "显示或收起 Gemini 侧边栏"),
+      checkCallback: checking => {
+        if (!this.editorSettings.gemini.enabled) return false;
+        if (!checking) void this.geminiPanel?.toggle().catch(e => new Notice(String(e), 8000));
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "gemini-send-note",
+      name: tr("Send current note to Gemini (MCP)", "发送当前笔记到 Gemini（MCP）"),
+      checkCallback: checking => {
+        const file = this.app.workspace.getActiveFile();
+        if (!this.editorSettings.gemini.enabled || !file || file.extension !== "md") return false;
+        if (!checking) void this.geminiPanel?.sendActiveNote("note-ref", file);
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "gemini-send-selection",
+      name: tr("Send selection to Gemini", "发送当前选区到 Gemini"),
+      checkCallback: checking => {
+        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+        const file = view?.file;
+        if (!this.editorSettings.gemini.enabled || !file || file.extension !== "md") return false;
+        if (!checking) void this.geminiPanel?.sendActiveNote("selection", file);
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "toggle-rich-editor",
+      name: tr("Toggle rich-text editor", "切换富文本编辑器"),
+      callback: () => {
+        const next = !this.editorSettings.enabled;
+        void this.updateSettings({ ...this.editorSettings, enabled: next }).then(() => {
+          new Notice(next ? tr("Rich-text editor enabled.", "已启用富文本编辑器。") : tr("Switched to native Markdown editor.", "已切回原生 Markdown 编辑器。"));
+        }).catch(e => new Notice(String(e), 8000));
+      },
+    });
   }
 
   onunload(): void {
@@ -221,6 +302,12 @@ export default class CompressedObsidian extends Plugin {
     if(this.editorSettings.agentEnabled){
       if(!this.agentRibbon)this.agentRibbon=this.addRibbonIcon("bot",tr("Agent collaboration (Claude Code / Codex)","智能体协作（Claude Code / Codex）"),()=>{void this.agentWorkspace?.open().catch(e=>new Notice(String(e),8000));});
     }else{this.agentRibbon?.remove();this.agentRibbon=undefined;}
+  }
+
+  private updateGeminiRibbon(){
+    if(this.editorSettings.gemini.enabled){
+      if(!this.geminiRibbon)this.geminiRibbon=this.addRibbonIcon("sparkles",tr("Open Gemini sidebar","打开 Gemini 侧边栏"),()=>{void this.geminiPanel?.toggle().catch(e=>new Notice(String(e),8000));});
+    }else{this.geminiRibbon?.remove();this.geminiRibbon=undefined;}
   }
 
   private async openExport(file: TFile): Promise<void> {
@@ -244,6 +331,7 @@ export default class CompressedObsidian extends Plugin {
     this.linkService?.setHideLinkExtension(settings.hideLinkExtension);
     this.syncController?.configure(settings.sync);
     this.agentWorkspace?.setEnabled(settings.agentEnabled);this.agentWorkspace?.settingsChanged();this.updateAgentRibbon();
+    this.geminiPanel?.setEnabled(settings.gemini.enabled);this.geminiPanel?.settingsChanged();this.updateGeminiRibbon();
     this.refreshEditors();
     const write = this.settingsWrite.then(async () => {
       await this.saveData(settings);
@@ -263,6 +351,7 @@ export default class CompressedObsidian extends Plugin {
         this.linkService?.setHideLinkExtension(this.savedSettings.hideLinkExtension);
         this.syncController?.configure(this.savedSettings.sync);
         this.agentWorkspace?.setEnabled(this.savedSettings.agentEnabled);this.agentWorkspace?.settingsChanged();this.updateAgentRibbon();
+        this.geminiPanel?.setEnabled(this.savedSettings.gemini.enabled);this.geminiPanel?.settingsChanged();this.updateGeminiRibbon();
         this.refreshEditors();
       }
       throw error;
