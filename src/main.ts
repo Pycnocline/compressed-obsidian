@@ -102,12 +102,17 @@ export default class CompressedObsidian extends Plugin {
     }});
     this.updateAgentRibbon();
     this.noteCount=this.addChild(new NoteCountBridge(this.app,()=>[...this.editors].find(editor=>editor.owner===this.app.workspace.getActiveViewOfType(MarkdownView)&&editor.richActive)));
-    this.collaborationIndicator=new CollaborationIndicator(this.app,this.addStatusBarItem(),()=>this.editorSettings,syncController);
+    let settingsTab!: EditorSettingsTab;
+    this.collaborationIndicator=new CollaborationIndicator(this.app,this.addStatusBarItem(),()=>this.editorSettings,syncController,{
+      openSyncSettings:()=>settingsTab.openSyncSettings(this.manifest.id,"sync"),
+      openIssues:()=>settingsTab.openSyncSettings(this.manifest.id,"issues"),
+      sendToGemini:file=>this.geminiPanel?.sendActiveNote("note-ref",file),
+      refreshEditors:this.refreshEditors,
+    });
     this.register(()=>this.collaborationIndicator?.dispose());
     this.app.workspace.onLayoutReady(()=>this.collaborationIndicator?.refresh());
     this.linkService=this.addChild(new ObsidianLinkService(this,this.editorSettings.hideLinkExtension));
     this.registerEditorExtension(editorExtension(this.app, () => this.editorSettings, this.editors, path=>this.syncController?.isCollaborating(path)??false,path=>this.syncController?.collaborationFor(path),()=>{this.syncController?.scheduleAutoCollaboration();this.noteCount?.schedule();},(view,path)=>{const file=view.file;if(store.enabled&&view.getMode()==="source"&&file?.path===path&&!isMetadata(path))openTags(file);}));
-    let settingsTab!: EditorSettingsTab;
     this.geminiPanel=this.addChild(new GeminiPanel(
       this,
       this.app,
@@ -125,7 +130,7 @@ export default class CompressedObsidian extends Plugin {
       return () => view.dispose();
     },()=>openAgent(),()=>openGemini());
     this.addSettingTab(settingsTab);
-    this.addChild(new FileSyncIndicator(this.app,syncController,()=>settingsTab.openSyncSettings(this.manifest.id,"sync"),()=>settingsTab.openSyncSettings(this.manifest.id,"issues")));
+    this.addChild(new FileSyncIndicator(this.app,syncController,()=>settingsTab.openSyncSettings(this.manifest.id,"sync"),()=>settingsTab.openSyncSettings(this.manifest.id,"issues"),this.addStatusBarItem(),()=>openGemini()));
     this.registerEvent(this.app.workspace.on("file-open", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("layout-change", this.refreshEditors));
     this.registerEvent(this.app.workspace.on("active-leaf-change", this.refreshEditors));

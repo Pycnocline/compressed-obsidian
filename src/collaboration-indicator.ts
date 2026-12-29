@@ -1,7 +1,14 @@
-import {MarkdownView,Notice,Platform,type App} from "obsidian";
+import {MarkdownView,Menu,Notice,Platform,type App,type TFile} from "obsidian";
 import type {CollaborationSession} from "./collaboration-session";
 import type {SyncController} from "./sync-controller";
 import {tr,type EditorSettings} from "./settings";
+
+export interface CollaborationIndicatorOptions {
+  openSyncSettings?:()=>Promise<void>|void;
+  openIssues?:()=>Promise<void>|void;
+  sendToGemini?:(file?:TFile)=>Promise<void>|void;
+  refreshEditors?:()=>void;
+}
 
 /** Keep connection state visible even before presence is established. */
 export class CollaborationIndicator {
@@ -21,7 +28,13 @@ export class CollaborationIndicator {
   private frame?:number;
   private lastPhoneFitSig="";
   private disposed=false;
-  constructor(private app:App,private desktop:HTMLElement,private settings:()=>EditorSettings,private controller:SyncController){
+  constructor(
+    private app:App,
+    private desktop:HTMLElement,
+    private settings:()=>EditorSettings,
+    private controller:SyncController,
+    private options?:CollaborationIndicatorOptions,
+  ){
     this.desktop.addClass("compressed-collab-indicator");
     this.desktop.hidden=true;
     this.phone=desktop.ownerDocument.createElement("span");
@@ -63,13 +76,56 @@ export class CollaborationIndicator {
     this.toolbarObserver.disconnect();this.toolbar=toolbar;
     if(toolbar)this.toolbarObserver.observe(toolbar,{attributes:true,attributeFilter:["hidden","class"]});
   }
-  private readonly showDetails=()=>{
-    const view=this.view,path=view?.file?.path;
+  private readonly showDetails=(event?:Event)=>{
+    const view=this.view,file=view?.file,path=file?.path;
     if(!path)return;
     const state=this.controller.collaborationStatus(path,view);
-    new Notice(state.label+(state.detail?"\n"+state.detail:""),8000);
+    const anchor=event?.currentTarget instanceof HTMLElement?event.currentTarget:(this.phone.hidden?this.desktop:this.phone);
+    const menu=new Menu();menu.setUseNativeMenu(false);
+    menu.addItem(i=>i.setTitle(tr("Collaboration","实时协作")+" · "+state.label).setIsLabel(true));
+    if(state.detail)menu.addItem(i=>i.setTitle(state.detail).setIsLabel(true));
+    const members=this.controller.collaborationFor(path)?.members??[];
+    if(members.length){
+      const names=members.map(m=>m.name+(m.local?tr(" (you)","（你）"):"")).join(", ");
+      menu.addItem(i=>i.setTitle(tr("Participants: ","在线成员：")+names).setIsLabel(true));
+    }
+    const collaborating=this.controller.isCollaborating(path);
+    if(this.controller.canCollaborate(path)){
+      menu.addItem(i=>i.setTitle(collaborating?tr("Pause collaboration","暂停协作"):tr("Resume collaboration","恢复协作"))
+        .setIcon(collaborating?"pause":"play")
+        .onClick(()=>{
+          void this.controller.toggleCollaboration(path).then(joined=>{
+            this.options?.refreshEditors?.();
+            new Notice(joined?tr("Connecting rich-text collaboration","正在连接富文本实时协作"):tr("Collaboration paused until the note is reopened","当前笔记协作已暂停，重新打开时自动恢复"));
+          }).catch(e=>new Notice(String(e),8000));
+        }));
+    }
+    const protection=this.controller.protectedNoteState(path);
+    if(protection.protected&&!protection.active){
+      menu.addItem(i=>i.setTitle(tr("Back up interrupted note and resume file sync","备份中断协作的笔记并恢复普通同步"))
+        .setIcon("shield-check")
+        .onClick(()=>{
+          void this.controller.releaseProtectedNote(path)
+            .then(()=>new Notice(tr("Note protected with a backup; normal synchronization resumed.","已备份当前笔记并恢复普通同步。")))
+            .catch(e=>new Notice(String(e),8000));
+        }));
+    }
+    if(this.options?.sendToGemini&&file){
+      menu.addItem(i=>i.setTitle(tr("Send note to Gemini (MCP)","发送笔记到 Gemini（MCP）"))
+        .setIcon("sparkles")
+        .onClick(()=>void this.options?.sendToGemini?.(file)));
+    }
+    if(this.options?.openIssues){
+      menu.addItem(i=>i.setTitle(tr("Sync details","同步详情")).setIcon("list-checks").onClick(()=>void this.options?.openIssues?.()));
+    }
+    if(this.options?.openSyncSettings){
+      menu.addItem(i=>i.setTitle(tr("Synchronization settings","同步设置")).setIcon("settings").onClick(()=>void this.options?.openSyncSettings?.()));
+    }
+    const rect=anchor.getBoundingClientRect();
+    const y=anchor===this.desktop?rect.top:rect.bottom;
+    menu.showAtPosition({x:rect.left,y},anchor.ownerDocument);
   };
-  private readonly keyDetails=(event:KeyboardEvent)=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();this.showDetails();}};
+  private readonly keyDetails=(event:KeyboardEvent)=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();this.showDetails(event);}};
   refresh(){
     if(this.disposed)return;
     this.view=this.app.workspace.getActiveViewOfType(MarkdownView)??undefined;
