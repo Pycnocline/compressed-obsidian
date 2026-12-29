@@ -89,7 +89,7 @@ export function verifyRoundTrip(expected: string, actual: string, context: strin
 }
 
 export function applyTextDiffToYText(yText: Y.Text, expectedBefore: string, next: string): boolean {
-  const current = yText.toString();
+  const current = yText.toJSON();
   if (current !== expectedBefore) {
     throw Error(
       `Collaborative text is stale (expected ${expectedBefore.length} chars, found ${current.length} chars).`,
@@ -116,6 +116,6 @@ export function applyTextDiffToYText(yText: Y.Text, expectedBefore: string, next
     if (splice.insert) yText.insert(splice.index, splice.insert);
   }
 
-  verifyRoundTrip(next, yText.toString(), "applyTextDiffToYText");
+  verifyRoundTrip(next, yText.toJSON(), "applyTextDiffToYText");
   return true;
 }

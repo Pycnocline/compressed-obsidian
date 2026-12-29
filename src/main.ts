@@ -139,7 +139,7 @@ export default class CompressedObsidian extends Plugin {
       checkCallback:checking=>{
         const view=this.app.workspace.getActiveViewOfType(MarkdownView);
         const file=view?.file,controller=this.syncController;
-        if(!file||!controller?.canCollaborate(file.path)||!controller.isCollaborating(file.path)&&![...this.editors].some(e=>e.owner===view&&e.richActive))return false;
+        if(!file||!controller?.canCollaborate(file.path)||!controller.isCollaborating(file.path)&&![...this.editors].some(e=>e.owner===view&&e.collaborationReady))return false;
         if(!checking){
           void controller.toggleCollaboration(file.path).then(joined=>{
             this.refreshEditors();

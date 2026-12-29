@@ -195,14 +195,14 @@ export class CollaborationSession {
     this.awareness.on("update",this.onAwareness);
   }
 
-  get markdown():string{return this.text.toString();}
+  get markdown():string{return this.text.toJSON();}
   subscribe(fn:()=>void){this.listeners.add(fn);return()=>this.listeners.delete(fn);}
   onTextChange(listener:TextChangeListener){this.textListeners.add(listener);return()=>this.textListeners.delete(listener);}
   private emit(){for(const fn of this.listeners)fn();this.statusChanged?.();}
   private readonly onTextObserved=(_event:Y.YTextEvent,transaction:Y.Transaction)=>{
     if(this.closed||!this.editable)return;
     if(transaction.origin===LOCAL_EDIT||transaction.origin===PROJECTION)return;
-    const value=this.text.toString();
+    const value=this.text.toJSON();
     const fromUndo=transaction.origin instanceof Y.UndoManager;
     for(const listener of this.textListeners)listener(value,{fromUndo});
   };
@@ -297,19 +297,19 @@ export class CollaborationSession {
     const before=normalizeLineEndings(expectedBefore);
     const next=normalizeLineEndings(nextMarkdown);
     validateNoteText(next);
-    const current=this.text.toString();
+    const current=this.text.toJSON();
     if(current===next)return {changed:false,markdown:current};
     let target=next;
     if(current!==before){
-      const merged=mergeNoteText(canonical(before),canonical(next),canonical(current),true);
+      const merged=mergeNoteText(before,next,current,true);
       if(merged===undefined)throw Error("Local and remote edits overlap");
-      target=next.endsWith("\n")&&!merged.endsWith("\n")?merged+"\n":merged;
+      target=merged;
     }
     let changed=false;
     this.doc.transact(()=>{
       changed=applyTextDiffToYText(this.text,current,target);
     },LOCAL_EDIT);
-    const updated=this.text.toString();
+    const updated=this.text.toJSON();
     if(changed)this.recordProjection(updated);
     return {changed,markdown:updated};
   }
@@ -336,7 +336,7 @@ export class CollaborationSession {
     await Promise.resolve();
     if(this.closed||socket&&!this.current(socket))return;
     const known=retired||this.projections.has(this.initialHash);
-    const projection=known?undefined:this.text.toString();
+    const projection=known?undefined:this.text.toJSON();
     if(!known&&canonical(projection??"")!==canonical(this.initialSource)){
       this.sourceMismatch=true;
       if(projection?.trim())await this.onSourceMismatch?.(projection);

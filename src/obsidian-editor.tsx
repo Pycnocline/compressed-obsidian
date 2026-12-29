@@ -11,7 +11,8 @@ import { editorChanges } from "./sync-text";
 import { RichEditor } from "./rich-editor";
 import {ToolbarCommandEditor} from "./toolbar-command-editor";
 import {registeredCommand,executeRegisteredGlobalCommand} from "./toolbar-commands";
-import {canonicalDraft,mergeDraft,type DraftBridge} from "./collaboration-draft";
+import type {DraftBridge} from "./collaboration-draft";
+import {MarkdownCollaborationBridge,type MarkdownEditorPort} from "./collaboration-markdown-bridge";
 import type {CollaborationSession} from "./collaboration-session";
 import { tr, type EditorSettings } from "./settings";
 
@@ -31,7 +32,6 @@ interface Snapshot {
   original: string;
   format?: (markdown: string) => string;
   revision: number;
-  collaboration?:CollaborationSession;
 }
 
 interface RenderSurface {
@@ -40,6 +40,7 @@ interface RenderSurface {
   toolbar: HTMLElement;
   root: Root;
   settings?: EditorSettings;
+  collaboration?: CollaborationSession;
   ready: boolean;
   failed?: boolean;
   blankChecked?: boolean;
@@ -47,13 +48,6 @@ interface RenderSurface {
   projection?: string;
   baseline?:string;
   bridge?:DraftBridge;
-  draftBase?:string;
-  mirrorTimer?:ReturnType<typeof scheduleTimeout>;
-  reconcileTimer?:ReturnType<typeof scheduleTimeout>;
-  adoptTimer?:ReturnType<typeof scheduleTimeout>;
-  reconcileSince?:number;
-  lastLocalMarkdown?:string;
-  lastRoomMarkdown?:string;
   observer?: MutationObserver;
 }
 let labelCount = 0;
@@ -68,7 +62,6 @@ export class NoteEditor {
   private readonly dismissKeyboard: HTMLButtonElement;
   private keyboardWasVisible = false;
   private lastKeyboardTap=0;
-  private tapTimer?:ReturnType<typeof scheduleTimeout>;
   private scrollRestoreFrame?: number;
   private savedScrollTop = 0;
   private savedScrollPath: string | undefined;
@@ -85,7 +78,6 @@ export class NoteEditor {
   private readonly chromeObserver: MutationObserver;
   private inlineTitle: { element: HTMLElement; parent: HTMLElement; next: ChildNode | null } | undefined;
   private activeSurface?: RenderSurface;
-  private stagedSurface?: RenderSurface;
   private snapshot: Snapshot | undefined;
   private syncedDoc: Text | undefined;
   private failedDoc: Text | undefined;
@@ -97,7 +89,10 @@ export class NoteEditor {
   private revision = 0;
   private dirtyPath: string | undefined;
   private formattingDoc: Text | undefined;
-  private reconcilingStage = false;
+  private collabBridge?: MarkdownCollaborationBridge;
+  private collabSession?: CollaborationSession;
+  private collabPath?: string;
+  private patchingRich = false;
 
   constructor(
     private readonly cm: EditorView,
@@ -140,8 +135,6 @@ export class NoteEditor {
     document.addEventListener("pointerdown", this.beginChoiceInteraction, true);
     document.addEventListener("pointerup", this.endToolbarInteraction, true);
     document.addEventListener("pointercancel", this.endToolbarInteraction, true);
-    document.addEventListener("focusin", this.checkStageAdoption, true);
-    document.defaultView?.addEventListener("blur", this.checkStageAdoption);
     this.toolbarSlot.addEventListener("focusin", this.activate);
     this.contentLabel = document.createElement("span");
     this.contentLabel.id = `compressed-note-content-${++labelCount}`;
@@ -159,9 +152,10 @@ export class NoteEditor {
     this.notice.hidden = true;
     this.host.append(this.notice, this.contentLabel, this.toolbarLabel, scroll);
     this.host.addEventListener("focusin", this.activate);
+    this.host.addEventListener("compositionend", this.flushCollabRichSync, true);
     this.disposeMobileTap=installMobileEditorTap(this.host,this.mount,
       ()=>Platform.isMobile||document.body.classList.contains("is-mobile"),
-      ()=>this.keyboardWasVisible,()=>Platform.isMobileApp,()=>{this.lastKeyboardTap=performance.now();this.activate();this.syncKeyboardFocus();cancelTimeout(this.tapTimer);this.tapTimer=scheduleTimeout(()=>{if(this.stagedSurface?.snapshot.collaboration?.editable)this.schedule();},550);});
+      ()=>this.keyboardWasVisible,()=>Platform.isMobileApp,()=>{this.lastKeyboardTap=performance.now();this.activate();this.syncKeyboardFocus();});
 
     for (const surface of [this.host, this.toolbarSlot]) {
       surface.addEventListener("focusin", this.syncKeyboardFocus);
@@ -220,6 +214,10 @@ export class NoteEditor {
   }
 
   get richActive(){return this.host.classList.contains("compressed-editor-active");}
+  get collaborationReady():boolean{
+    const view=this.owner;
+    return Boolean(view?.file&&view.getMode()==="source"&&!this.destroyed&&!this.cm.state.readOnly);
+  }
   get countDoc(): Text { return this.cm.state.doc; }
   get countMarkdown(){return this.cm.state.doc.toString();}
   get countSelection(){
@@ -238,16 +236,11 @@ export class NoteEditor {
    * active room and could destroy remote edits. */
   applyAgentEdit(previous:string,next:string,propertyEdit=false):boolean {
     const view=this.owner,path=view?.file?.path;
-    if(!view||!path||view.getMode()!=="source"||this.destroyed||this.cm.state.readOnly||this.cm.composing||this.cm.compositionStarted||this.cm.state.doc.toString()!==previous||this.stagedSurface)return false;
+    if(!view||!path||view.getMode()!=="source"||this.destroyed||this.cm.state.readOnly||this.cm.composing||this.cm.compositionStarted||this.cm.state.doc.toString()!==previous)return false;
     const session=this.collaborationFor(path);
     if(this.collaborating(path)){
-      const surface=this.activeSurface,bridge=surface?.bridge;
-      if(!session||!session.adopted||!session.editable||session.closing||surface?.snapshot.collaboration!==session||!bridge||this.inputEngaged||nativeReason(next))return false;
-      if(canonicalDraft(bridge.markdown())!==canonicalDraft(previous))return false;
-      const actual=bridge.patch(bridge.markdown(),next,false);
-      if(actual===undefined)return false;
-      this.accept(surface.snapshot,actual,false);
-      return canonicalDraft(this.cm.state.doc.toString())===canonicalDraft(actual);
+      if(!session||!session.adopted||!session.editable||session.closing||!this.collabBridge||(this.richActive&&this.inputEngaged))return false;
+      return this.collabBridge.handleAgentOrPropertyEdit(previous,next);
     }
     if(this.richActive&&this.editorEngaged())return false;
     const changes=propertyEdit?[textChange(previous,next)]:editorChanges(previous,next)??[textChange(previous,next)];
@@ -273,6 +266,9 @@ export class NoteEditor {
 
   update(update: ViewUpdate): void {
     if (this.writing) this.syncedDoc = update.state.doc;
+    if (!this.writing && !this.richActive && update.docChanged && this.collabBridge) {
+      this.collabBridge.handleNativeChange(update.state.doc.toString());
+    }
     if (update.docChanged && update.transactions.some(transaction =>
       !transaction.isUserEvent("input.format") &&
       (this.writing || transaction.isUserEvent("input") || transaction.isUserEvent("delete")))) {
@@ -339,8 +335,8 @@ export class NoteEditor {
     event.preventDefault();
   };
 
-  private readonly checkStageAdoption = (): void => {
-    if (this.stagedSurface?.snapshot.collaboration?.editable && !this.inputEngaged) this.schedule();
+  private readonly flushCollabRichSync = (): void => {
+    this.collabBridge?.flushDeferredRichSync();
   };
 
   private readonly endToolbarInteraction = (): void => {
@@ -350,13 +346,13 @@ export class NoteEditor {
     this.toolbarReleaseTimer = scheduleTimeout(() => {
       this.toolbarInteracting = false;
       this.syncKeyboardFocus();
-      if (this.stagedSurface) this.schedule();
+      this.collabBridge?.flushDeferredRichSync();
       if (this.settings().format.trigger==="blur" && this.dirtyPath && !this.editorEngaged()) void this.format(false);
     }, 200);
   };
 
   private readonly queueKeyboardFocus = (): void => {
-    queueMicrotask(()=>{this.syncKeyboardFocus();if(this.stagedSurface)this.schedule();});
+    queueMicrotask(()=>{this.syncKeyboardFocus();this.collabBridge?.flushDeferredRichSync();});
   };
 
   private readonly keyboardChanged = (): void => {
@@ -389,7 +385,7 @@ export class NoteEditor {
     if (domInstance(active,HTMLElement) && (this.host.contains(active) || this.toolbarSlot.contains(active))) active.blur();
     this.host.classList.remove("compressed-keyboard-open");
     this.updateToolbarVisibility();
-    if(this.stagedSurface)this.schedule();
+    this.collabBridge?.flushDeferredRichSync();
   };
 
   private updateToolbarVisibility(): void {
@@ -409,12 +405,96 @@ export class NoteEditor {
       (settings.replaceSourceMode || this.cm.state.field(editorLivePreviewField, false) === true);
   }
 
+  private syncCollaboration(path: string, doc: Text): void {
+    const session = this.collaborationFor(path);
+    if (this.collabSession && (this.collabSession !== session || this.collabPath !== path)) {
+      this.detachCollaboration();
+    }
+    if (session && this.collabSession !== session) {
+      const initialBase = this.snapshot?.path === path ? this.snapshot.original : doc.toString();
+      const bridge = new MarkdownCollaborationBridge(session, this.createCollabPort(), initialBase, (fn, ms) => {
+        const timer = scheduleTimeout(fn, ms);
+        return () => cancelTimeout(timer);
+      });
+      this.collabSession = session;
+      this.collabPath = path;
+      this.collabBridge = bridge;
+      bridge.attach();
+      if (this.activeSurface?.ready && this.activeSurface.projection !== undefined) {
+        bridge.handleRichInit(this.activeSurface.projection);
+      }
+      if (!session.started) {
+        void session.start(initialBase, () => this.schedule());
+      }
+    }
+  }
+
+  private createCollabPort(): MarkdownEditorPort {
+    return {
+      getBackingMarkdown: () => this.cm.state.doc.toString(),
+      writeBackingMarkdown: (expected, next) => {
+        if (this.destroyed || this.cm.state.readOnly || this.cm.state.doc.toString() !== expected) return false;
+        if (expected === next) return true;
+        const changes = editorChanges(expected, next) ?? [textChange(expected, next)];
+        this.writing = true;
+        try {
+          this.cm.dispatch({ changes, annotations: Transaction.addToHistory.of(false), filter: false });
+        } finally {
+          this.writing = false;
+        }
+        return this.cm.state.doc.toString() === next;
+      },
+      isRichActive: () => this.richActive && Boolean(this.activeSurface?.ready && this.activeSurface.bridge),
+      canMirrorRich: () => Boolean(
+        this.activeSurface?.ready &&
+        this.activeSurface.bridge &&
+        !this.toolbarInteracting &&
+        !this.hasOpenChoice() &&
+        !this.cm.composing &&
+        !this.cm.compositionStarted &&
+        this.activeSurface.bridge.canMirror(),
+      ),
+      getRichMarkdown: () => this.activeSurface?.bridge?.markdown(),
+      patchRichMarkdown: (expected, next) => {
+        const surface = this.activeSurface;
+        const bridge = surface?.bridge;
+        if (!surface || !bridge) return undefined;
+        this.patchingRich = true;
+        try {
+          const after = bridge.patch(expected, next, true);
+          if (after !== undefined) surface.projection = after;
+          return after;
+        } finally {
+          this.patchingRich = false;
+        }
+      },
+      onNeedNativeFallback: () => {
+        this.schedule();
+      },
+      onRichPatchError: (_md, error) => {
+        console.warn("Compressed Obsidian: collaborative rich patch failed; falling back to native editor", error);
+        this.failedDoc = this.cm.state.doc;
+        this.schedule();
+      },
+    };
+  }
+
   private refresh(): void {
     const view = this.owner;
     const path = view?.file?.path;
     const settings = this.settings();
-    if (!view || !path || !this.cm.dom.parentElement || !this.isEnabled(view, settings)) {
-      this.deactivate();
+    if (!view || !path || view.getMode() !== "source" || this.cm.state.readOnly) {
+      this.detachCollaboration();
+      this.deactivateRich();
+      this.cm.dom.classList.add("cw-native-ready");
+      this.host.remove();
+      return;
+    }
+
+    this.syncCollaboration(path, this.cm.state.doc);
+
+    if (!this.cm.dom.parentElement || !this.isEnabled(view, settings)) {
+      this.deactivateRich();
       this.cm.dom.classList.add("cw-native-ready");
       this.host.remove();
       return;
@@ -426,15 +506,15 @@ export class NoteEditor {
     // A native view refresh can replace the immutable Text instance
     // without changing its contents. Do not tear down a focused editor
     // or its CRDT session just because the backing object was recreated.
-    if(this.snapshot?.path===path&&this.syncedDoc&&this.syncedDoc!==doc&&this.syncedDoc.eq(doc))this.syncedDoc=doc;
-    if(this.checkedDoc!==doc){
-      markdown=doc.toString();
-      this.checkedDoc=doc;
-      this.checkedReason=nativeReason(markdown);
+    if (this.snapshot?.path === path && this.syncedDoc && this.syncedDoc !== doc && this.syncedDoc.eq(doc)) this.syncedDoc = doc;
+    if (this.checkedDoc !== doc) {
+      markdown = doc.toString();
+      this.checkedDoc = doc;
+      this.checkedReason = nativeReason(markdown);
     }
-    const reason=this.checkedReason;
+    const reason = this.checkedReason;
     if (reason || this.failedDoc === doc) {
-      this.deactivate();
+      this.deactivateRich();
       this.cm.dom.classList.add("cw-native-ready");
       if (settings.showFallbackNotice) {
         this.notice.textContent = reason
@@ -450,71 +530,50 @@ export class NoteEditor {
     this.cm.dom.classList.remove("cw-native-ready");
     this.host.classList.remove("compressed-native-fallback");
     this.host.classList.toggle("compressed-readable", settings.readableLineLength);
-    let collaboration=this.collaborationFor(path);
-    const existing=this.activeSurface;
-    // A new CodeMirror document while a CRDT is bound is not a CRDT edit.
-    // Never bind a second editor to an already started room.
-    if(existing?.snapshot.collaboration&&(existing.snapshot.path!==path||this.syncedDoc!==doc||existing.snapshot.collaboration!==collaboration)){
-      const session=existing.snapshot.collaboration;
-      if(session===collaboration){session.abort("The backing Markdown changed outside collaboration.",true);collaboration=undefined;}
+    // A new CodeMirror document while a CRDT is bound in rich mode is not a CRDT edit.
+    if (this.richActive && this.collabSession && this.syncedDoc && this.syncedDoc !== doc) {
+      if (doc.toString() === this.collabSession.markdown) {
+        this.syncedDoc = doc;
+      } else {
+        this.collabSession.abort("The backing Markdown changed outside collaboration.", true);
+        this.detachCollaboration();
+      }
     }
-    if(this.stagedSurface&&(this.stagedSurface.snapshot.path!==path||this.stagedSurface.snapshot.collaboration!==collaboration||this.syncedDoc!==doc)){
-      this.dropStage();
-      collaboration=this.collaborationFor(path);
-    }
-    if(!this.activeSurface||this.snapshot?.path!==path||this.syncedDoc!==doc||this.snapshot.collaboration&&this.snapshot.collaboration!==collaboration){
-      const samePath=this.snapshot?.path===path;
-      const prevTop=samePath&&this.richActive?this.scroller.scrollTop:samePath&&this.savedScrollPath===path?this.savedScrollTop:0;
+    if (!this.activeSurface || this.snapshot?.path !== path || this.syncedDoc !== doc) {
+      const samePath = this.snapshot?.path === path;
+      const prevTop = samePath && this.richActive ? this.scroller.scrollTop : samePath && this.savedScrollPath === path ? this.savedScrollTop : 0;
       this.dropActive();
-      this.savedScrollPath=path;
-      this.savedScrollTop=prevTop;
-      this.snapshot={path,original:markdown??doc.toString(),revision:++this.revision};
-      this.syncedDoc=doc;
-      this.chromeDirty=true;
-      this.activeSurface=this.createSurface(this.snapshot,false);
+      this.savedScrollPath = path;
+      this.savedScrollTop = prevTop;
+      this.snapshot = { path, original: markdown ?? doc.toString(), revision: ++this.revision };
+      this.syncedDoc = doc;
+      this.chromeDirty = true;
+      this.activeSurface = this.createSurface(this.snapshot);
     }
-    const active=this.activeSurface;
-    const activeContent=active.ready?this.surfaceContent(active):undefined;
-    if(active.failed||(active.ready&&!activeContent)){
-      if(active.snapshot.collaboration)active.snapshot.collaboration.abort("Rich editor root was removed.",true);
-      this.failedDoc=doc;this.schedule();return;
+    const active = this.activeSurface;
+    const activeContent = active.ready ? this.surfaceContent(active) : undefined;
+    if (active.failed || (active.ready && !activeContent)) {
+      if (this.collabSession) this.collabSession.abort("Rich editor root was removed.", true);
+      this.failedDoc = doc;
+      this.schedule();
+      return;
     }
-    if(active.ready&&activeContent&&active.snapshot.original.trim().length>0&&!active.snapshot.collaboration&&active.baseline!==undefined&&!active.blankChecked){
-      active.blankChecked=true;
-      if(!this.hasVisibleContent(activeContent)){
-        active.failed=true;
-        this.failedDoc=doc;
+    if (active.ready && activeContent && active.snapshot.original.trim().length > 0 && !this.collabSession && active.baseline !== undefined && !active.blankChecked) {
+      active.blankChecked = true;
+      if (!this.hasVisibleContent(activeContent)) {
+        active.failed = true;
+        this.failedDoc = doc;
         console.warn("Compressed Obsidian: Rich editor produced empty content for non-empty note; falling back to native editor.");
-        this.schedule();return;
+        this.schedule();
+        return;
       }
     }
-    this.renderSurface(active,view,settings);
-    if(active.ready){
-      const becameRich=!this.richActive;
-      this.showSurface(view,settings);
-      if(becameRich&&this.savedScrollPath===path&&this.savedScrollTop>0){
+    this.renderSurface(active, view, settings, this.collabSession);
+    if (active.ready) {
+      const becameRich = !this.richActive;
+      this.showSurface(view, settings);
+      if (becameRich && this.savedScrollPath === path && this.savedScrollTop > 0) {
         this.restoreScroll(this.savedScrollTop);
-      }
-      // Connecting or replaying may be slow, fail, or contain old revisions.
-      // Keep the local editor and its toolbar usable until the candidate is
-      // fully verified. A hidden candidate never writes the backing buffer.
-      if(collaboration&&active.snapshot.collaboration!==collaboration){
-        if(!this.stagedSurface){
-          // Use the immutable source from the moment the local editor opened,
-          // even if the user already typed during credential lookup.
-          const snapshot={path,original:active.snapshot.original,revision:++this.revision,collaboration};
-          const staged=this.stagedSurface=this.createSurface(snapshot,true);
-          staged.draftBase=canonicalDraft(active.baseline??active.snapshot.original);
-          staged.observer=new MutationObserver(()=>{
-            if(!this.reconcilingStage&&staged.snapshot.collaboration?.editable&&!staged.snapshot.collaboration.draftConnected)this.schedule();
-          });
-          staged.observer.observe(staged.element,{childList:true,subtree:true,attributes:true,attributeFilter:["contenteditable"]});
-        }
-        const staged=this.stagedSurface;
-        this.renderSurface(staged,view,settings);
-        if(staged.ready&&staged.projection!==undefined&&collaboration.editable&&staged.element.querySelector(".compressed-note-content[contenteditable=true]")){
-          this.scheduleStageReconcile(active,staged,view,settings);
-        }
       }
     }
   }
@@ -547,13 +606,18 @@ export class NoteEditor {
         if(nativeReason(next)){
           // Some registered commands introduce syntax intentionally handled
           // by the native editor. Never bypass an active collaborative room.
-          if(this.collaborating(surface.snapshot.path)||this.stagedSurface)throw Error(tr("This command needs native Markdown editing.","此命令需要原生 Markdown 编辑模式。"));
+          if(this.collaborating(surface.snapshot.path))throw Error(tr("This command needs native Markdown editing.","此命令需要原生 Markdown 编辑模式。"));
           this.cm.dispatch({changes:textChange(before,next),selection:{anchor:selection.anchor,head:selection.head},userEvent:"input.command"});
           this.cm.focus();return;
         }
-        const result=bridge.patch(bridge.markdown(),next,false);
+        let result:string|undefined;
+        this.patchingRich=true;
+        try{result=bridge.patch(bridge.markdown(),next,false);}
+        finally{this.patchingRich=false;}
         if(result===undefined)throw Error(tr("The command could not be applied to rich text.","无法将命令修改应用到富文本。"));
-        this.accept(surface.snapshot,result,false);
+        surface.projection=result;
+        if(this.collabBridge)this.collabBridge.handleRichChange(result);
+        else this.accept(surface.snapshot,result,false);
       }
       if(current()){
         bridge.restoreSourceSelection?.(next,selection);
@@ -562,28 +626,25 @@ export class NoteEditor {
     }catch(error){new Notice(error instanceof Error?error.message:String(error),5000);}
   }
 
-  private createSurface(snapshot:Snapshot,staging:boolean):RenderSurface{
+  private createSurface(snapshot:Snapshot):RenderSurface{
     const doc=this.host.ownerDocument;
     const element=doc.createElement("div"),toolbar=doc.createElement("div");
     element.className="compressed-editor-surface";
     toolbar.className="compressed-toolbar-surface";
-    element.classList.toggle("compressed-editor-staging",staging);
-    element.inert=staging;if(staging)element.setAttribute("aria-hidden","true");toolbar.hidden=staging;
     this.mount.append(element);this.toolbarSlot.insertBefore(toolbar,this.dismissKeyboard);
     const surface:RenderSurface={snapshot,element,toolbar,root:createRoot(element),ready:false};
-    if(!staging){
-      surface.observer=new MutationObserver(()=>{
-        if(this.activeSurface===surface&&surface.ready&&!this.surfaceContent(surface))this.schedule();
-      });
-      surface.observer.observe(element,{childList:true,subtree:true});
-    }
+    surface.observer=new MutationObserver(()=>{
+      if(this.activeSurface===surface&&surface.ready&&!this.surfaceContent(surface))this.schedule();
+    });
+    surface.observer.observe(element,{childList:true,subtree:true});
     return surface;
   }
-  private renderSurface(surface:RenderSurface,view:MarkdownView,settings:EditorSettings){
-    if(surface.settings===settings)return;
+  private renderSurface(surface:RenderSurface,view:MarkdownView,settings:EditorSettings,collaboration?:CollaborationSession){
+    if(surface.settings===settings&&surface.collaboration===collaboration)return;
     surface.settings=settings;
+    surface.collaboration=collaboration;
     const snapshot=surface.snapshot;
-    const current=()=>!this.destroyed&&(this.activeSurface===surface||this.stagedSurface===surface)&&this.owner?.file?.path===snapshot.path;
+    const current=()=>!this.destroyed&&this.activeSurface===surface&&this.owner?.file?.path===snapshot.path;
     surface.root.render(
       <RichEditor
         key={snapshot.revision}
@@ -592,7 +653,7 @@ export class NoteEditor {
         path={snapshot.path}
         source={snapshot.original}
         settings={settings}
-        collaboration={snapshot.collaboration}
+        collaboration={collaboration}
         autoSpacing={this.autoSpacing}
         overlay={surface.element}
         toolbarHost={surface.toolbar}
@@ -603,25 +664,29 @@ export class NoteEditor {
         onReady={bridge=>{if(current()){surface.bridge=bridge;if(!surface.ready){surface.ready=true;this.schedule();}}}}
         onChange={(value,initial)=>{
           if(!current())return;
-          if(this.stagedSurface===surface){
-            if(snapshot.collaboration?.editable){surface.projection=value;this.schedule();}
+          surface.projection=value;
+          if(this.patchingRich)return;
+          if(this.collabBridge){
+            if(initial){
+              surface.baseline=value.replace(/\r\n?/g,"\n").trimEnd();
+              if(snapshot.original.trim().length>0&&!value.trim())this.schedule();
+              this.collabBridge.handleRichInit(value);
+            }else{
+              this.collabBridge.handleRichChange(value);
+            }
             return;
           }
-          surface.projection=value;
-          if(initial&&!snapshot.collaboration){
-            surface.baseline=canonicalDraft(value);
+          if(initial){
+            surface.baseline=value.replace(/\r\n?/g,"\n").trimEnd();
             if(snapshot.original.trim().length>0&&!value.trim())this.schedule();
           }
           this.accept(snapshot,value,initial);
-          if(this.stagedSurface?.snapshot.collaboration?.editable)this.schedule();
         }}
         onError={error=>{
           if(!current())return;
           surface.failed=true;
           console.warn("Compressed Obsidian: Markdown is unavailable in the rich editor",error);
-          if(snapshot.collaboration){
-            snapshot.collaboration.abort(String(error),true);
-          }else if(this.snapshot===snapshot&&(this.syncedDoc===this.cm.state.doc||this.syncedDoc?.eq(this.cm.state.doc))){
+          if(this.snapshot===snapshot&&(this.syncedDoc===this.cm.state.doc||this.syncedDoc?.eq(this.cm.state.doc))){
             this.failedDoc=this.cm.state.doc;this.schedule();
           }
         }}
@@ -640,20 +705,11 @@ export class NoteEditor {
     if(becameRich)this.richReady();
   }
   private destroySurface(surface:RenderSurface){
-    surface.observer?.disconnect();cancelTimeout(surface.mirrorTimer);cancelTimeout(surface.reconcileTimer);cancelTimeout(surface.adoptTimer);surface.reconcileTimer=undefined;surface.adoptTimer=undefined;surface.reconcileSince=undefined;
+    surface.observer?.disconnect();
     surface.element.remove();surface.toolbar.remove();
     // Each React root owns a distinct container and portal. Delayed cleanup
     // of a previous mode/file can never clear the next editor's DOM.
     queueMicrotask(()=>surface.root.unmount());
-  }
-  private watchStageAdoption(staged:RenderSurface){
-    if(staged.adoptTimer!==undefined||this.destroyed||this.stagedSurface!==staged)return;
-    staged.adoptTimer=scheduleTimeout(()=>{
-      staged.adoptTimer=undefined;
-      if(this.destroyed||this.stagedSurface!==staged||!staged.snapshot.collaboration?.editable)return;
-      if(!this.inputEngaged)this.schedule();
-      else this.watchStageAdoption(staged);
-    },400);
   }
   private dropActive(){
     const active=this.activeSurface;this.activeSurface=undefined;
@@ -663,138 +719,32 @@ export class NoteEditor {
     this.header?.classList.remove("compressed-view-header","compressed-has-inline-title");this.header=undefined;
     this.toolbarSlot.hidden=true;
   }
-  private dropStage(){
-    const staged=this.stagedSurface;this.stagedSurface=undefined;if(!staged)return;
-    this.destroySurface(staged);
-    const session=staged.snapshot.collaboration;
-    if(session&&!session.closing){if(session.initialized||session.hasMergedDraft)session.detach();else session.dispose();}
-  }
-  private scheduleStageReconcile(active:RenderSurface,staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
-    const session=staged.snapshot.collaboration,local=active.bridge,room=staged.bridge;
-    if(!session?.editable||!local||!room||staged.draftBase===undefined)return;
-    if(!this.inputEngaged&&session.draftConnected&&this.syncedDoc===this.cm.state.doc&&local.markdown()===staged.lastLocalMarkdown&&room.markdown()===staged.lastRoomMarkdown){
-      cancelTimeout(staged.reconcileTimer);staged.reconcileTimer=undefined;staged.reconcileSince=undefined;
-      this.adoptStage(staged,view,settings);
-      return;
+  private detachCollaboration(){
+    const bridge=this.collabBridge;
+    const session=this.collabSession;
+    this.collabBridge=undefined;
+    this.collabSession=undefined;
+    this.collabPath=undefined;
+    bridge?.dispose();
+    if(session&&!session.closing){
+      if(session.initialized||session.hasMergedDraft)session.detach();
+      else session.dispose();
     }
-    if(!session.draftConnected||!this.inputEngaged){
-      cancelTimeout(staged.reconcileTimer);staged.reconcileTimer=undefined;staged.reconcileSince=undefined;
-      this.reconcileStage(active,staged,view,settings);
-      return;
-    }
-    if(session.draftConnected&&this.inputEngaged)this.watchStageAdoption(staged);
-    const localMd=local.markdown(),roomMd=room.markdown();
-    if(localMd===staged.lastLocalMarkdown&&roomMd===staged.lastRoomMarkdown)return;
-    const remoteChanged=roomMd!==staged.lastRoomMarkdown;
-    const now=Date.now();
-    staged.reconcileSince??=now;
-    const delay=remoteChanged?40:Math.max(0,Math.min(120,350-(now-staged.reconcileSince)));
-    cancelTimeout(staged.reconcileTimer);
-    staged.reconcileTimer=scheduleTimeout(()=>{
-      staged.reconcileTimer=undefined;staged.reconcileSince=undefined;
-      if(!this.destroyed&&this.activeSurface===active&&this.stagedSurface===staged&&this.owner===view&&view.file?.path===staged.snapshot.path){
-        this.reconcileStage(active,staged,view,settings);
-      }
-    },delay);
-  }
-  private reconcileStage(active:RenderSurface,staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
-    if(this.reconcilingStage)return;
-    const session=staged.snapshot.collaboration,local=active.bridge,room=staged.bridge;
-    if(!session?.editable||!local||!room||staged.draftBase===undefined)return;
-    this.reconcilingStage=true;
-    try{
-    const retry=()=>{
-      if(staged.mirrorTimer===undefined)staged.mirrorTimer=scheduleTimeout(()=>{staged.mirrorTimer=undefined;if(this.stagedSurface===staged)this.schedule();},200);
-    };
-    const latestLocal=canonicalDraft(local.markdown()),latestRoom=canonicalDraft(room.markdown());
-    const merged=mergeDraft(staged.draftBase,latestLocal,latestRoom);
-    if(merged===undefined){
-      session.abort(tr("Local and remote edits overlap. Both versions have been retained; resolve the overlapping changes before joining.","本地与远端修改存在重叠，已保留双方版本，请解决重叠修改后再加入协作。"),true);
-      return;
-    }
-    try{
-      let projection=latestRoom;
-      if(merged!==latestRoom){
-        const result=room.patch(latestRoom,merged,false);
-        if(result===undefined){retry();return;}
-        projection=canonicalDraft(result);
-        session.hasMergedDraft=true;
-      }
-      // This exact local draft is represented by the room. Future changes
-      // use this draft as their common ancestor, rather than replaying all
-      // earlier edits or canceling the connection.
-      staged.projection=projection;
-      // The verified editor already holds the merged content. Re-importing
-      // it into an idle editor just before destroying it doubles the work
-      // and can fail on trees beyond the draft diff limit.
-      if(projection!==latestLocal&&merged===latestRoom&&latestLocal===staged.draftBase&&!this.inputEngaged&&local.canMirror()&&this.syncedDoc===this.cm.state.doc){
-        this.adoptStage(staged,view,settings);
-        return;
-      }
-      staged.draftBase=latestLocal;
-      if(projection!==latestLocal){
-        if(local.canMirror()&&!this.toolbarInteracting&&!this.hasOpenChoice()){
-          const result=local.patch(latestLocal,projection,true);
-          if(result===undefined){retry();return;}
-          staged.draftBase=canonicalDraft(result);
-          this.accept(active.snapshot,result,false);
-        }else {session.setDraftConnected(false);retry();return;}
-      }
-      session.setDraftConnected(true);
-      // Once both projections agree, persist the exact room Markdown. The
-      // ordinary editor's format-preservation map must not cause two
-      // collaborative clients to save different byte sequences.
-      this.accept(active.snapshot,projection,false);
-      session.recordDraftProjection(this.cm.state.doc.toString());
-      session.recordProjection(projection);
-      staged.lastLocalMarkdown=local.markdown();
-      staged.lastRoomMarkdown=room.markdown();
-      if(!this.inputEngaged&&this.syncedDoc===this.cm.state.doc){
-        this.adoptStage(staged,view,settings);
-      }else if(session.draftConnected){
-        this.watchStageAdoption(staged);
-      }
-    }catch(error){
-      session.abort(tr("Could not safely merge the local draft: ","无法安全合并本地修改：")+String(error),true);
-    }
-    }finally{this.reconcilingStage=false;}
-  }
-  private adoptStage(staged:RenderSurface,view:MarkdownView,settings:EditorSettings){
-    const previous=this.activeSurface;
-    const savedTop=this.scroller.scrollTop;
-    this.stagedSurface=undefined;staged.observer?.disconnect();cancelTimeout(staged.mirrorTimer);cancelTimeout(staged.reconcileTimer);cancelTimeout(staged.adoptTimer);staged.reconcileTimer=undefined;staged.adoptTimer=undefined;staged.reconcileSince=undefined;
-    staged.observer=new MutationObserver(()=>{if(this.activeSurface===staged&&!this.surfaceContent(staged))this.schedule();});
-    staged.observer.observe(staged.element,{childList:true,subtree:true});
-    // Reveal the staged surface BEFORE removing the previous one so the
-    // scroll container never collapses to 0px and snaps scrollTop back to 0.
-    this.activeSurface=staged;this.snapshot=staged.snapshot;
-    staged.element.inert=false;staged.element.removeAttribute("aria-hidden");staged.element.classList.remove("compressed-editor-staging");staged.toolbar.hidden=false;
-    if(previous)this.destroySurface(previous);
-    this.chromeDirty=true;
-    this.showSurface(view,settings);
-    this.restoreScroll(savedTop);
-    staged.snapshot.collaboration!.adopt();
-    this.accept(staged.snapshot,staged.projection!,false);
   }
 
   private accept(snapshot: Snapshot, markdown: string, initial: boolean): void {
     if (this.snapshot !== snapshot || this.syncedDoc !== this.cm.state.doc ||
-      this.owner?.file?.path !== snapshot.path || this.failedDoc === this.cm.state.doc) return;
-    // Initial replay can contain intermediate remote versions. Do not
-    // change the backing Markdown until the complete room has been verified.
-    if(snapshot.collaboration&&!snapshot.collaboration.editable)return;
-    if (initial && !snapshot.collaboration) {
+      this.owner?.file?.path !== snapshot.path || this.failedDoc === this.cm.state.doc || this.collabBridge) return;
+    if (initial) {
       snapshot.format = preserveFormatting(snapshot.original, markdown);
       return;
     }
     const previous = this.cm.state.doc.toString();
-    const canonical = !!snapshot.collaboration||!!this.stagedSurface?.snapshot.collaboration?.draftConnected;
-    const next = canonical?(markdown.trimEnd()?markdown.trimEnd()+"\n":""):(snapshot.format ??= preserveFormatting(snapshot.original, snapshot.original.trimEnd()))(markdown);
-    if(snapshot.collaboration)snapshot.collaboration.recordProjection(next);
+    const next = (snapshot.format ??= preserveFormatting(snapshot.original, snapshot.original.trimEnd()))(markdown);
     if (next === previous) return;
     this.writing = true;
     try {
-      this.cm.dispatch({ changes: textChange(previous, next), userEvent: "input.type", ...(snapshot.collaboration?{filter:false}:{}) });
+      this.cm.dispatch({ changes: textChange(previous, next), userEvent: "input.type" });
     } finally {
       this.writing = false;
     }
@@ -913,10 +863,9 @@ export class NoteEditor {
     toolbar.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
   };
 
-  private deactivate(): void {
+  private deactivateRich(): void {
     this.snapshot = undefined;
     this.syncedDoc = undefined;
-    this.dropStage();
     this.dropActive();
     this.restoreTitle();
     this.header?.classList.remove("compressed-view-header", "compressed-has-inline-title");
@@ -932,7 +881,6 @@ export class NoteEditor {
     this.destroyed = true;
     this.checkedDoc=undefined;
     this.disposeMobileTap();
-    cancelTimeout(this.tapTimer);
     if(this.scrollRestoreFrame!==undefined){this.host.ownerDocument.defaultView?.cancelAnimationFrame(this.scrollRestoreFrame);this.scrollRestoreFrame=undefined;}
     this.scroller.removeEventListener("scroll",this.recordScroll);
     this.chromeObserver.disconnect();
@@ -948,9 +896,9 @@ export class NoteEditor {
     this.host.ownerDocument.removeEventListener("pointerdown", this.beginChoiceInteraction, true);
     this.host.ownerDocument.removeEventListener("pointerup", this.endToolbarInteraction, true);
     this.host.ownerDocument.removeEventListener("pointercancel", this.endToolbarInteraction, true);
-    this.host.ownerDocument.removeEventListener("focusin", this.checkStageAdoption, true);
-    this.host.ownerDocument.defaultView?.removeEventListener("blur", this.checkStageAdoption);
-    this.deactivate();
+    this.host.removeEventListener("compositionend", this.flushCollabRichSync, true);
+    this.detachCollaboration();
+    this.deactivateRich();
     this.host.removeEventListener("focusin", this.activate);
     for (const surface of [this.host, this.toolbarSlot, this.cm.dom]) {
       surface.removeEventListener("focusout", this.formatOnBlur);

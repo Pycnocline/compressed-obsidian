@@ -12,10 +12,10 @@ import {
 } from "@mdxeditor/editor";
 import { Root as ToolbarRoot, Button as ToolbarActionButton } from "@radix-ui/react-toolbar";
 import { Notice, Platform, Setting, type App, type MarkdownView, type TFile } from "obsidian";
-import { Component, useContext, useMemo, type ErrorInfo, type ReactNode, type FC } from "react";
+import { Component, createContext, useContext, useMemo, type ErrorInfo, type ReactNode, type FC } from "react";
 import { createPortal } from "react-dom";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
-import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, $createParagraphNode, $isLineBreakNode, HISTORY_PUSH_TAG, UNDO_COMMAND, REDO_COMMAND, SELECTION_CHANGE_COMMAND, COMMAND_PRIORITY_BEFORE_CRITICAL, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
+import { $getRoot, $getSelection, $getNodeByKey, $isRangeSelection, $setSelection, $createParagraphNode, $isLineBreakNode, HISTORY_PUSH_TAG, UNDO_COMMAND, REDO_COMMAND, FOCUS_COMMAND, BLUR_COMMAND, SELECTION_CHANGE_COMMAND, COMMAND_PRIORITY_BEFORE_CRITICAL, COMMAND_PRIORITY_LOW, SKIP_SCROLL_INTO_VIEW_TAG, SKIP_DOM_SELECTION_TAG, type LexicalEditor, type RangeSelection } from "lexical";
 import { $createHeadingNode, $createQuoteNode } from "@lexical/rich-text";
 import { $insertNodeToNearestRoot } from "@lexical/utils";
 import { $setBlocksType } from "@lexical/selection";
@@ -40,7 +40,6 @@ import {RegisteredToolbarCommands} from "./toolbar-commands";
 import {exportVisitors$,jsxIsAvailable$} from "@mdxeditor/editor";
 // Runtime exports of the pinned MDXEditor version, omitted from its API declarations.
 import {exportMarkdownFromLexical,toMarkdownExtensions$,toMarkdownOptions$} from "@mdxeditor/editor";
-import {collaborativeRichPlugin} from "./collaboration-binding";
 import type {CollaborationSession} from "./collaboration-session";
 
 const labels: Record<string, string> = {
@@ -91,7 +90,38 @@ const hardBreakPlugin=realmPlugin({
   });}
 });
 
-const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:(bridge:DraftBridge)=>void;onError:(error:unknown)=>void;runCommand:(id:string)=>void; collaboration?:CollaborationSession }>({
+const CollaborationContext = createContext<CollaborationSession | undefined>(undefined);
+
+const collaborativeUndoPlugin = realmPlugin<{ getSession: () => CollaborationSession | undefined }>({
+  init(realm, options) {
+    if (!options) return;
+    realm.pub(createRootEditorSubscription$, (editor: LexicalEditor) => {
+      const unsubUndo = editor.registerCommand(UNDO_COMMAND, () => {
+        const s = options.getSession();
+        if (!s?.adopted || !s.editable) return false;
+        s.undo();
+        return true;
+      }, COMMAND_PRIORITY_BEFORE_CRITICAL);
+      const unsubRedo = editor.registerCommand(REDO_COMMAND, () => {
+        const s = options.getSession();
+        if (!s?.adopted || !s.editable) return false;
+        s.redo();
+        return true;
+      }, COMMAND_PRIORITY_BEFORE_CRITICAL);
+      const unsubFocus = editor.registerCommand(FOCUS_COMMAND, () => {
+        options.getSession()?.setFocus(true);
+        return false;
+      }, COMMAND_PRIORITY_LOW);
+      const unsubBlur = editor.registerCommand(BLUR_COMMAND, () => {
+        options.getSession()?.setFocus(false);
+        return false;
+      }, COMMAND_PRIORITY_LOW);
+      return () => { unsubUndo(); unsubRedo(); unsubFocus(); unsubBlur(); };
+    });
+  },
+});
+
+const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; toolbarLabelId: string; onReady:(bridge:DraftBridge)=>void;onError:(error:unknown)=>void;runCommand:(id:string)=>void }>({
   init(realm, options) {
     if (!options) return;
     const NestedSelectionGuard: FC = () => {
@@ -151,7 +181,7 @@ const editorChromePlugin = realmPlugin<{ toolbar: HTMLElement; labelId: string; 
       [addNestedEditorChild$]: NestedSelectionGuard,
       [addTopAreaChild$]: () => createPortal(
         <ToolbarRoot className="mdxeditor-toolbar compressed-toolbar" aria-labelledby={options.toolbarLabelId}>
-          <Toolbar getEditor={() => realm.getValue(activeEditor$) ?? realm.getValue(rootEditor$)} getSelection={() => realm.getValue(currentSelection$)} runCommand={options.runCommand} collaboration={options.collaboration} />
+          <Toolbar getEditor={() => realm.getValue(activeEditor$) ?? realm.getValue(rootEditor$)} getSelection={() => realm.getValue(currentSelection$)} runCommand={options.runCommand} />
         </ToolbarRoot>,
         options.toolbar,
       ),
@@ -342,7 +372,8 @@ function CollaborationUndoRedo({session,getEditor,readOnly}:{session:Collaborati
       onClick={()=>getEditor()?.dispatchCommand(REDO_COMMAND,undefined)}><EditorIcon name="redo-2" /></ToolbarButton>
   </>;
 }
-function Toolbar({ getEditor, getSelection,runCommand,collaboration }: { getEditor: () => LexicalEditor | null; getSelection: () => RangeSelection | null; runCommand:(id:string)=>void; collaboration?:CollaborationSession }) {
+function Toolbar({ getEditor, getSelection,runCommand }: { getEditor: () => LexicalEditor | null; getSelection: () => RangeSelection | null; runCommand:(id:string)=>void }) {
+  const collaboration = useContext(CollaborationContext);
   const note = useContext(NoteContext);
   const insert = usePublisher(insertMarkdown$);
   const blockType = useCellValue(currentBlockType$);
@@ -491,9 +522,14 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
   toolbarCommandRef.current = onToolbarCommand;
   const errorRef = useRef(onError);
   errorRef.current = onError;
+  const collaborationRef = useRef(collaboration);
+  collaborationRef.current = collaboration;
+  const changeRef = useRef(onChange);
+  changeRef.current = onChange;
   const stableEditTags = useMemo(() => () => editTagsRef.current(), []);
   const stableToolbarCommand = useMemo(() => (id: string) => toolbarCommandRef.current(id), []);
   const stableError = useMemo(() => (error: unknown) => errorRef.current(error), []);
+  const stableChange = useMemo(() => (md: string, initial: boolean) => changeRef.current(md, initial), []);
   useEffect(()=>{
     const doc=toolbarHost.ownerDocument,win=doc.defaultView;
     if(!win)return;
@@ -581,32 +617,32 @@ export function RichEditor({ app, view, path, source, settings, autoSpacing, ove
       portableImagePlugin(),hardBreakPlugin(),
       codeBlockPlugin({codeBlockEditorDescriptors:[{match:()=>true,priority:0,Editor:NativeCodeBlock}]}),
       markdownShortcutPlugin(),
-      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId,onReady,onError:stableError,runCommand:stableToolbarCommand,collaboration }),
-      ...(collaboration?[collaborativeRichPlugin({session:collaboration,source,overlay,onError:stableError,onProjection:markdown=>onChange(markdown,false)})]:[]),
+      editorChromePlugin({ toolbar: toolbarHost, labelId: contentLabelId, toolbarLabelId,onReady,onError:stableError,runCommand:stableToolbarCommand }),
+      collaborativeUndoPlugin({ getSession: () => collaborationRef.current }),
     ];
-  }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, toolbarLabelId, view,collaboration,source,stableError,stableToolbarCommand]);
+  }, [app, autoSpacing, contentLabelId, overlay, path, toolbarHost, toolbarLabelId, view,stableError,stableToolbarCommand]);
 
   return (
     <NoteContext.Provider value={note}>
-      <RichEditorBoundary onError={onError}>
-        <MDXEditor
-          markdown={collaboration?"":source}
-          editorState={collaboration?null:undefined}
-          suppressSharedHistory={!!collaboration}
-          readOnly={collaboration?!collaboration.editable:false}
-          plugins={plugins}
-          onChange={onChange}
-          onError={onError}
-          overlayContainer={overlay}
-          iconComponentFor={editorIcon}
-          translation={translateEditor}
-          spellCheck={settings.spellcheck}
-          trim={false}
-          suppressHtmlProcessing
-          contentEditableClassName="compressed-note-content markdown-rendered"
-          toMarkdownOptions={{ bullet: "-", fences: true }}
-        />
-      </RichEditorBoundary>
+      <CollaborationContext.Provider value={collaboration}>
+        <RichEditorBoundary onError={onError}>
+          <MDXEditor
+            markdown={source}
+            readOnly={false}
+            plugins={plugins}
+            onChange={stableChange}
+            onError={onError}
+            overlayContainer={overlay}
+            iconComponentFor={editorIcon}
+            translation={translateEditor}
+            spellCheck={settings.spellcheck}
+            trim={false}
+            suppressHtmlProcessing
+            contentEditableClassName="compressed-note-content markdown-rendered"
+            toMarkdownOptions={{ bullet: "-", fences: true }}
+          />
+        </RichEditorBoundary>
+      </CollaborationContext.Provider>
     </NoteContext.Provider>
   );
 }
