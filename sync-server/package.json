@@ -1,6 +1,6 @@
 {
   "name": "compressed-obsidian-sync-server",
-  "version": "0.16.27",
+  "version": "0.17.0",
   "private": true,
   "type": "module",
   "scripts": {

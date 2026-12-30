@@ -1,5 +1,5 @@
 FROM node:22-alpine
-ARG SERVER_VERSION=0.16.27
+ARG SERVER_VERSION=0.17.0
 LABEL org.opencontainers.image.title="compressed-sync-server" \
       org.opencontainers.image.version="${SERVER_VERSION}" \
       org.opencontainers.image.source="https://github.com/Pycnocline/compressed-obsidian"
