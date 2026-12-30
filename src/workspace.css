@@ -558,7 +558,7 @@ body .cw-action-page.cw-swiping{transform:translateX(var(--cw-swipe-x,0px));tran
 .cwd-empty{font-size:var(--font-ui-small);color:var(--text-muted);padding:var(--size-4-2,8px) 0;}
 .cwd-dashboard>.cwd-reset{display:flex;margin-top:var(--size-4-4);}
 .cwd-target-search{width:100%;}
-.is-phone .cwd-dashboard{height:auto;flex:1 1 0;margin-top:var(--cwd-header-inset,0px);margin-bottom:max(0px,var(--view-bottom-spacing,var(--navbar-height,52px)));padding:var(--size-4-4,16px);scroll-padding:var(--size-4-4,16px);}
+.is-phone .cwd-dashboard{height:auto;flex:1 1 0;margin-top:var(--cwd-header-inset,0px);margin-bottom:0;padding:var(--size-4-4,16px);padding-bottom:calc(var(--size-4-4,16px) + var(--cw-main-bottom-inset,0px));scroll-padding:var(--size-4-4,16px);scroll-padding-bottom:calc(var(--size-4-4,16px) + var(--cw-main-bottom-inset,0px));}
 .is-phone .cwd-card{padding:var(--size-4-3,12px);}
 .is-phone .cwd-card-controls button{flex:1 1 40%;}
 .cwd-dashboard{container-type:inline-size;}
@@ -638,18 +638,77 @@ body:not(.cw-workspace-disabled) .workspace-leaf-content[data-type="search"]>.vi
 
 body .tooltip.cw-attachment-tooltip{white-space:pre-line;overflow-wrap:anywhere;text-align:start;max-width:min(360px,calc(100vw - 24px));}
 
-/* The native mobile drawer fades into its bottom tab switcher. Leave actual
-   scrollable room after the final row, without changing virtual row offsets.
-   The host already reserves the switcher's height; do not count it twice. */
-body.is-mobile .workspace-drawer .cw-workspace {
-  --cw-scroll-end: max(32px, calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + 12px));
+/* Mobile bottom clearance: main-pane views scroll under floating navigation,
+   while native-chrome drawers float their switcher/action pill over the view
+   and remove .view-content padding. Reserve clearance on inner scroll/footer
+   surfaces without changing virtual row offsets. */
+body.is-phone {
+  --cw-main-bottom-inset: 0px;
+}
+body.is-phone:is(.is-floating-nav, .auto-full-screen) {
+  --cw-main-bottom-inset: max(0px, var(--view-bottom-spacing, calc(var(--navbar-bottom-offset, env(safe-area-inset-bottom, 0px)) + var(--navbar-height, 52px) - var(--keyboard-height, 0px))));
+}
+body.has-native-chrome.is-phone:not(.has-native-bar, .is-android) {
+  --cw-main-bottom-inset: max(0px, var(--view-bottom-spacing, 0px), calc(var(--native-toolbar-clearance, 76px) + var(--size-4-2, 8px) - var(--keyboard-height, 0px)));
+}
+body.is-mobile .workspace-drawer {
+  --cw-drawer-bar-inset: max(32px, calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + 12px));
+  --cw-drawer-bottom-inset: var(--cw-drawer-bar-inset);
+}
+body.is-mobile.is-floating-nav:not(.has-native-chrome) .workspace-drawer {
+  --cw-drawer-bar-inset: max(56px, calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + 20px));
+}
+body.has-native-chrome.is-phone:not(.is-android) .workspace-drawer,
+body.has-native-chrome.is-tablet .workspace-drawer.is-docking {
+  --cw-drawer-bar-inset: max(calc(var(--native-toolbar-clearance, 76px) + var(--size-4-4, 16px)), calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + 76px));
+}
+body.has-native-chrome.is-phone.is-android .workspace-drawer:is(.has-native-bottom-bar, .is-docking) {
+  --cw-drawer-bar-inset: calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + 88px);
+}
+body.has-native-chrome.keyboard-animating.is-phone:not(.is-android) .workspace-drawer,
+body.has-native-chrome.keyboard-animating.is-tablet .workspace-drawer.is-docking {
+  --cw-drawer-bottom-inset: max(var(--cw-drawer-bar-inset), calc(var(--keyboard-height, 0px) + var(--mobile-toolbar-height, 44px) + var(--autoscroll-padding, 16px)));
 }
 body.is-mobile .workspace-drawer .cw-workspace :is(.cw-nav-scroll, .cw-virtual-scroll, .cw-physical-scroll, .cw-canvas-scroll, .cw-archive) {
-  padding-block-end: var(--cw-scroll-end);
-  scroll-padding-block-end: var(--cw-scroll-end);
+  padding-block-end: var(--cw-drawer-bottom-inset);
+  scroll-padding-block-end: var(--cw-drawer-bottom-inset);
+}
+body.is-mobile .workspace-drawer .cw-workspace .cw-board {
+  padding-block-end: var(--cw-drawer-bar-inset);
+}
+body.is-mobile .workspace-drawer .cw-workspace .cw-board .cw-virtual-scroll {
+  padding-block-end: 8px;
+  scroll-padding-block-end: 8px;
 }
 body.is-mobile .workspace-drawer .cw-workspace .cw-calendar-bottom {
-  margin-block-end: var(--cw-scroll-end);
+  margin-block-end: var(--cw-drawer-bar-inset);
+}
+body.is-mobile .workspace-drawer .cw-workspace .cw-nav-pane:has(> .cw-calendar-wrap.is-open .cw-calendar-bottom) .cw-nav-scroll {
+  padding-block-end: 12px;
+  scroll-padding-block-end: 12px;
+}
+body.is-mobile .workspace-drawer .cw-global-search-results {
+  padding-block-end: var(--cw-drawer-bottom-inset);
+  scroll-padding-block-end: var(--cw-drawer-bottom-inset);
+}
+body.is-mobile .workspace-drawer .cw-action-page:not(.cw-desktop-panel) .cw-action-content {
+  padding-block-end: var(--cw-drawer-bottom-inset);
+  scroll-padding-block-end: var(--cw-drawer-bottom-inset);
+}
+body.is-phone:is(.is-floating-nav, .auto-full-screen, .has-native-chrome) .mod-root .cw-workspace :is(.cw-nav-scroll, .cw-virtual-scroll, .cw-physical-scroll, .cw-canvas-scroll, .cw-archive) {
+  padding-block-end: calc(12px + var(--cw-main-bottom-inset, 0px));
+  scroll-padding-block-end: calc(12px + var(--cw-main-bottom-inset, 0px));
+}
+body.is-phone:is(.is-floating-nav, .auto-full-screen, .has-native-chrome) .mod-root .cw-workspace .cw-board {
+  padding-block-end: calc(8px + var(--cw-main-bottom-inset, 0px));
+}
+body.is-phone:is(.is-floating-nav, .auto-full-screen, .has-native-chrome) .mod-root .cw-workspace .cw-board .cw-virtual-scroll {
+  padding-block-end: 8px;
+  scroll-padding-block-end: 8px;
+}
+body.is-phone:is(.is-floating-nav, .auto-full-screen, .has-native-chrome) .mod-root .cw-global-search-results {
+  padding-block-end: calc(12px + var(--cw-main-bottom-inset, 0px));
+  scroll-padding-block-end: calc(12px + var(--cw-main-bottom-inset, 0px));
 }
 
 /* Host UI styles shared across image previews, gestures and PDF pages. */

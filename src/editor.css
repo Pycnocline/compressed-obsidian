@@ -382,16 +382,16 @@
 
 /* The note scrolls edge to edge, under floating navigation. Insets belong to
    the page, not the scrollport, so the first/last content remains reachable. */
-.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-editor-host.compressed-editor-active {
+.is-phone:is(.is-floating-nav, .auto-full-screen, .has-native-chrome) .compressed-editor-host.compressed-editor-active {
   --compressed-floating-top: calc(var(--view-header-top-offset, env(safe-area-inset-top)) + var(--view-header-height, 44px) + 8px);
-  --compressed-floating-bottom: max(0px, var(--view-bottom-spacing, calc(var(--navbar-bottom-offset, env(safe-area-inset-bottom)) + var(--navbar-height, 52px) - var(--keyboard-height, 0px))));
+  --compressed-floating-bottom: var(--cw-main-bottom-inset, max(0px, var(--view-bottom-spacing, calc(var(--navbar-bottom-offset, env(safe-area-inset-bottom)) + var(--navbar-height, 52px) - var(--keyboard-height, 0px)))));
   padding: 0;
 }
-.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-editor-active .compressed-note-page {
+.is-phone:is(.is-floating-nav, .auto-full-screen, .has-native-chrome) .compressed-editor-active .compressed-note-page {
   padding-top: var(--compressed-floating-top);
   padding-bottom: calc(var(--compressed-floating-bottom) + 8px);
 }
-.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-editor-active .compressed-note-scroll {
+.is-phone:is(.is-floating-nav, .auto-full-screen, .has-native-chrome) .compressed-editor-active .compressed-note-scroll {
   scroll-padding-top: var(--compressed-floating-top);
   scroll-padding-bottom: calc(var(--compressed-floating-bottom) + 8px);
 }
@@ -463,7 +463,7 @@
   color: var(--text-normal);
 }
 
-.is-phone:is(.is-floating-nav, .auto-full-screen) .compressed-editor-host.compressed-editor-active:is(.compressed-keyboard-open, .compressed-keyboard-inset) {
+.is-phone:is(.is-floating-nav, .auto-full-screen, .has-native-chrome) .compressed-editor-host.compressed-editor-active:is(.compressed-keyboard-open, .compressed-keyboard-inset) {
   --compressed-floating-bottom: 0px;
 }
 
@@ -772,8 +772,8 @@
 .cdv-entry{min-height:220px}
 /* Long text must participate in scroll height rather than overflow a
  * shrunken flex item; otherwise the bottom safe-area padding is bypassed. */
-.cdv-surface:has(> .cdv-text,> .cdv-word-page,> .cdv-entry > .cdv-text),
-.cdv-entry:has(> .cdv-text){flex:1 0 auto;min-height:min-content}
+.cdv-surface:has(> .cdv-text,> .cdv-word-page,> .cdv-paragraphs,> .cdv-pages,> .cdv-entry > .cdv-text,> .cdv-entry > .cdv-paragraphs,> .cdv-entry > .cdv-pages),
+.cdv-entry:has(> .cdv-text,> .cdv-paragraphs,> .cdv-pages){flex:1 0 auto;min-height:min-content}
 .cdv-frame{width:100%;flex:1 1 0;min-height:0;border:1px solid var(--background-modifier-border);border-radius:7px;background:white}
 .cdv-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;font-size:var(--font-text-size);margin:0}
 .cdv-source{flex:1;width:100%;min-height:260px;resize:vertical;line-height:1.6;font-size:var(--font-text-size);font-family:var(--font-monospace);padding:10px;border-radius:7px;box-shadow:none}
@@ -941,8 +941,8 @@ body.is-mobile .compressed-collab-header:has(>.compressed-toolbar-slot:not([hidd
 
 /* Floating phone navigation overlays the native view content. Reserve the
  * same bottom inset as Markdown, for every document preview and editor. */
-.is-phone:is(.is-floating-nav,.auto-full-screen) .cdv-body{
-  --cdv-bottom-inset:max(0px,var(--view-bottom-spacing,calc(var(--navbar-bottom-offset,env(safe-area-inset-bottom)) + var(--navbar-height,52px) - var(--keyboard-height,0px))));
+.is-phone:is(.is-floating-nav,.auto-full-screen,.has-native-chrome) .cdv-body{
+  --cdv-bottom-inset:var(--cw-main-bottom-inset,max(0px,var(--view-bottom-spacing,calc(var(--navbar-bottom-offset,env(safe-area-inset-bottom)) + var(--navbar-height,52px) - var(--keyboard-height,0px)))));
   padding-bottom:calc(10px + var(--cdv-bottom-inset));
   scroll-padding-bottom:calc(10px + var(--cdv-bottom-inset));
 }
@@ -1126,7 +1126,11 @@ body .compressed-toolbar-slot .compressed-toolbar button {
 .cw-agent-prompt{display:block;resize:vertical;width:100%;min-height:60px;max-height:180px;font-family:var(--font-interface);box-sizing:border-box;margin:0}
 .cw-agent-footer>.cw-agent-row{justify-content:flex-end}
 .is-phone .cw-agent-prompt{font-size:16px}
-.is-phone .cw-agent-footer{padding-bottom:calc(6px + env(safe-area-inset-bottom,0px))}
+.is-phone .cw-agent-footer{padding-bottom:calc(6px + var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)))}
+body.is-mobile.is-floating-nav:not(.has-native-chrome) .workspace-drawer .cw-agent-footer,
+body.has-native-chrome.is-phone:not(.is-android) .workspace-drawer .cw-agent-footer,
+body.has-native-chrome.is-tablet .workspace-drawer.is-docking .cw-agent-footer,
+body.has-native-chrome.is-phone.is-android .workspace-drawer:is(.has-native-bottom-bar, .is-docking) .cw-agent-footer{padding-block-end:var(--cw-drawer-bar-inset)}
 
 /* Table editor controls use the same native-theme geometry as the toolbar,
  * independent of host-wide button resets or rounded/pill theme presets. */
@@ -1600,5 +1604,23 @@ body.is-mobile :is(.compressed-editor-host,.compressed-editor-surface) table[cla
 .cw-gemini-mobile-actions button {
   width: 100%;
   min-height: var(--input-height, 36px);
+}
+
+.cw-gemini-stage:has(> .cw-gemini-mobile-card) {
+  display: block;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+body.is-mobile .workspace-drawer .cw-gemini-view,
+body.is-mobile .workspace-drawer .cw-gemini-stage:has(> .cw-gemini-mobile-card) {
+  background: transparent;
+}
+body.is-mobile .workspace-drawer .cw-gemini-stage:has(> .cw-gemini-mobile-card) {
+  padding-block-end: var(--cw-drawer-bottom-inset);
+  scroll-padding-block-end: var(--cw-drawer-bottom-inset);
+}
+body.is-phone:is(.is-floating-nav, .auto-full-screen, .has-native-chrome) .mod-root .cw-gemini-stage:has(> .cw-gemini-mobile-card) {
+  padding-block-end: calc(12px + var(--cw-main-bottom-inset, 0px));
+  scroll-padding-block-end: calc(12px + var(--cw-main-bottom-inset, 0px));
 }
 

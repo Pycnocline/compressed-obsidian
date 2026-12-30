@@ -146,6 +146,69 @@ try{
     await wait(()=>ev('document.querySelector(".cw-virtual-scroll")?.getBoundingClientRect().width>100&&document.querySelector(".cw-count")?.textContent.startsWith("50 resources")'),"visible scroll fixture list");
     const bottom=await wait(()=>ev(`(()=>{const s=document.querySelector(".cw-virtual-scroll");if(!s)return false;s.scrollTop=s.scrollHeight;const t=[...s.querySelectorAll(".cw-resource-title")].find(e=>e.textContent==="Scroll fixture 49");if(!t)return false;const r=t.closest(".cw-resource").getBoundingClientRect(),b=s.getBoundingClientRect(),hit=document.elementFromPoint(r.left+Math.min(20,r.width/2),(r.top+r.bottom)/2);const gap=b.bottom-r.bottom;return gap>=30&&hit?.closest(".cw-resource")===t.closest(".cw-resource")?{gap,padding:getComputedStyle(s).paddingBottom,scrollTop:s.scrollTop}:false;})()`),"last row visible and hittable above drawer selector");
     console.log("PASS mobile workspace scroll end",width,bottom);
+    if(width===402){
+      const prevBody=await ev(`({hasChrome:document.body.classList.contains("has-native-chrome"),sidebarWeb:document.body.classList.contains("is-sidebar-web-view"),floatingNav:document.body.classList.contains("is-floating-nav"),android:document.body.classList.contains("is-android"),clearance:document.body.style.getPropertyValue("--native-toolbar-clearance"),safeBottom:document.body.style.getPropertyValue("--safe-area-inset-bottom"),agentEnabled:${plugin}.editorSettings.agentEnabled,prevSettings:structuredClone(${plugin}.editorSettings)})`);
+      try{
+        await ev(`(()=>{document.body.classList.add("has-native-chrome","is-sidebar-web-view","is-floating-nav");document.body.classList.remove("is-android");document.body.style.setProperty("--native-toolbar-clearance","88px");document.body.style.setProperty("--safe-area-inset-bottom","34px");})()`);
+        const iosList=await wait(()=>ev(`(()=>{const s=document.querySelector(".cw-virtual-scroll");if(!s)return false;s.scrollTop=s.scrollHeight;const t=[...s.querySelectorAll(".cw-resource-title")].find(e=>e.textContent==="Scroll fixture 49");if(!t)return false;const r=t.closest(".cw-resource").getBoundingClientRect(),b=s.getBoundingClientRect(),hit=document.elementFromPoint(r.left+Math.min(20,r.width/2),(r.top+r.bottom)/2);const pad=parseFloat(getComputedStyle(s).paddingBottom),gap=b.bottom-r.bottom;return pad>=104&&gap>=100&&hit?.closest(".cw-resource")===t.closest(".cw-resource")?{pad,gap}:false;})()`),"iOS native-chrome workspace list clearance");
+        console.log("PASS iOS native-chrome workspace list",iosList);
+
+        await ev(`document.querySelector('.cw-list-heading button[aria-label="Back to navigation"]')?.click()`);
+        const iosNav=await wait(()=>ev(`(()=>{const s=document.querySelector(".cw-nav-scroll");if(!s||s.getBoundingClientRect().height<100)return false;s.scrollTop=s.scrollHeight;const rows=[...s.querySelectorAll(".cw-nav-row,.cw-collection-open")].filter(e=>e.getBoundingClientRect().height>0);const last=rows.at(-1);if(!last)return false;const r=last.getBoundingClientRect(),b=s.getBoundingClientRect(),pad=parseFloat(getComputedStyle(s).paddingBottom),gap=b.bottom-r.bottom;return pad>=104&&gap>=100?{pad,gap}:false;})()`),"iOS native-chrome workspace nav clearance");
+        console.log("PASS iOS native-chrome workspace nav",iosNav);
+
+        await ev(`${plugin}.workspaceController.store.openSearch("Scroll fixture","title")`);
+        const iosSearch=await wait(()=>ev(`(()=>{const s=document.querySelector(".cw-global-search-results");if(!s||s.getBoundingClientRect().height<100)return false;const hits=[...s.querySelectorAll(".cw-search-hit,.cw-search-more")].filter(e=>e.getBoundingClientRect().height>0);if(!hits.length)return false;s.scrollTop=s.scrollHeight;const last=hits.at(-1),r=last.getBoundingClientRect(),b=s.getBoundingClientRect(),pad=parseFloat(getComputedStyle(s).paddingBottom),gap=b.bottom-r.bottom;return pad>=104&&gap>=100?{pad,gap,hits:hits.length}:false;})()`),"iOS native-chrome search clearance");
+        await ev('for(const l of app.workspace.getLeavesOfType("compressed-search"))l.detach()');
+        console.log("PASS iOS native-chrome search",iosSearch);
+
+        await openNote();
+        await ev("app.workspace.leftSplit.collapse();app.workspace.rightSplit.collapse()");
+        await command();await wait(panel,"iOS native-chrome export drawer");
+        const iosAction=await wait(()=>ev(`(()=>{const s=document.querySelector(".cw-export-panel .cw-action-content");if(!s||s.getBoundingClientRect().height<100)return false;s.scrollTop=s.scrollHeight;const btns=[...s.querySelectorAll(".cw-action-buttons button,button")].filter(e=>e.getBoundingClientRect().height>0);const last=btns.at(-1);if(!last)return false;const r=last.getBoundingClientRect(),b=s.getBoundingClientRect(),pad=parseFloat(getComputedStyle(s).paddingBottom),gap=b.bottom-r.bottom;return pad>=104&&gap>=100?{pad,gap}:false;})()`),"iOS native-chrome export action drawer clearance");
+        await closePanel(true);
+        console.log("PASS iOS native-chrome export drawer",iosAction);
+
+        await ev('app.commands.executeCommandById("compressed-obsidian:toggle-gemini")');
+        const iosGemini=await wait(()=>ev(`(()=>{const card=document.querySelector(".cw-gemini-mobile-card"),stage=card?.closest(".cw-gemini-stage");if(!card||!stage)return false;const cs=getComputedStyle(stage),pad=parseFloat(cs.paddingBottom);return cs.overflowY==="auto"&&pad>=104?{overflowY:cs.overflowY,pad}:false;})()`),"iOS native-chrome Gemini mobile companion clearance");
+        await ev('for(const l of app.workspace.getLeavesOfType("compressed-gemini-web"))l.detach()');
+        console.log("PASS iOS native-chrome Gemini companion",iosGemini);
+
+        await ev(`(async()=>{const p=${plugin};await p.updateSettings({...p.editorSettings,agentEnabled:true});await app.commands.executeCommandById("compressed-obsidian:open-agent-workspace");})()`);
+        const iosAgent=await wait(()=>ev(`(()=>{const f=document.querySelector(".cw-agent-footer");if(!f||f.getBoundingClientRect().height<20)return false;const pad=parseFloat(getComputedStyle(f).paddingBottom);return pad>=104?{pad}:false;})()`),"iOS native-chrome agent footer clearance");
+        await ev('for(const l of app.workspace.getLeavesOfType("compressed-agent-workspace"))l.detach()');
+        await ev(`(async()=>{const p=${plugin};await p.updateSettings({...p.editorSettings,agentEnabled:${JSON.stringify(prevBody.agentEnabled)}});})()`);
+        console.log("PASS iOS native-chrome agent footer",iosAgent);
+
+        await ev('app.workspace.getLeaf("tab").setViewState({type:"empty",active:true})');
+        const iosDash=await wait(()=>ev(`(()=>{const d=document.querySelector(".workspace-leaf.mod-active .cwd-dashboard");if(!d)return false;const cs=getComputedStyle(d),pad=parseFloat(cs.paddingBottom),mb=parseFloat(cs.marginBottom);return pad>=104&&mb===0?{pad,mb}:false;})()`),"iOS native-chrome dashboard clearance");
+        await ev('for(const l of app.workspace.getLeavesOfType("empty"))l.detach()');
+        console.log("PASS iOS native-chrome dashboard",iosDash);
+
+        await ev(`(()=>{document.body.classList.add("has-native-chrome","is-sidebar-web-view","is-android");document.body.classList.remove("is-floating-nav");document.body.style.removeProperty("--native-toolbar-clearance");document.body.style.setProperty("--safe-area-inset-bottom","24px");app.workspace.leftSplit?.containerEl?.classList.add("has-native-bottom-bar");})()`);
+        await ev(`(async()=>{const c=${plugin}.workspaceController;await c.openScope("all");c.store.setView("all",{mode:"list",filter:"Scroll fixture ",kind:"note",sort:"name",group:"none",scroll:0});app.workspace.leftSplit.expand();})()`);
+        const androidList=await wait(()=>ev(`(()=>{const s=document.querySelector(".cw-virtual-scroll");if(!s||s.getBoundingClientRect().width<100)return false;s.scrollTop=s.scrollHeight;const t=[...s.querySelectorAll(".cw-resource-title")].find(e=>e.textContent==="Scroll fixture 49");if(!t)return false;const r=t.closest(".cw-resource").getBoundingClientRect(),b=s.getBoundingClientRect(),hit=document.elementFromPoint(r.left+Math.min(20,r.width/2),(r.top+r.bottom)/2);const pad=parseFloat(getComputedStyle(s).paddingBottom),gap=b.bottom-r.bottom;return pad>=110&&gap>=108&&hit?.closest(".cw-resource")===t.closest(".cw-resource")?{pad,gap}:false;})()`),"Android native-chrome workspace list clearance");
+        console.log("PASS Android native-chrome workspace list",androidList);
+      }finally{
+        await ev(`(async()=>{
+          for(const t of ["compressed-search","compressed-gemini-web","compressed-agent-workspace","compressed-action-drawer","empty"]){
+            for(const l of app.workspace.getLeavesOfType(t))l.detach();
+          }
+          const prev=${JSON.stringify(prevBody)};
+          document.body.classList.toggle("has-native-chrome",prev.hasChrome);
+          document.body.classList.toggle("is-sidebar-web-view",prev.sidebarWeb);
+          document.body.classList.toggle("is-floating-nav",prev.floatingNav);
+          document.body.classList.toggle("is-android",prev.android);
+          app.workspace.leftSplit?.containerEl?.classList.remove("has-native-bottom-bar");
+          if(prev.clearance)document.body.style.setProperty("--native-toolbar-clearance",prev.clearance);
+          else document.body.style.removeProperty("--native-toolbar-clearance");
+          if(prev.safeBottom)document.body.style.setProperty("--safe-area-inset-bottom",prev.safeBottom);
+          else document.body.style.removeProperty("--safe-area-inset-bottom");
+          const p=${plugin};
+          if(p.editorSettings.agentEnabled!==prev.agentEnabled)await p.updateSettings({...p.editorSettings,agentEnabled:prev.agentEnabled});
+        })()`);
+      }
+    }
     await ev(`(()=>{${plugin}.workspaceController.store.setView("all",{filter:"",scroll:0});app.workspace.leftSplit.collapse();})()`);
   }
   assert(!logs.includes("Attempting to load NodeJS package")&&!logs.includes("attempted to load NodeJS package"),"mobile must not probe Node-only modules");
