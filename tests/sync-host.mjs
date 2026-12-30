@@ -2411,7 +2411,7 @@ try{
         await wait(()=>h.ev(room+"?.adopted&&"+room+"?.confirmed"),"agent CRDT ready",30000);
       }
       await wait(()=>a.ev(room+".members.length===2"),"two collaborators");
-      await a.ev("window.__agentRoom="+room);
+      await a.ev("window.__agentRoom="+room+";true");
       await openPanel(a);
       await wait(()=>a.ev("!!"+q(".cw-agent-connection")),"right sidebar");
       assert(await a.ev("app.workspace.getLeavesOfType('compressed-agent-workspace').length===1&&"+q("textarea")+".getBoundingClientRect().height>0"));

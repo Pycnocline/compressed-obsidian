@@ -544,6 +544,9 @@ export class SyncController extends Component{
     }
   }
 
+  credentials(config:SyncConfig,purpose:"sync"|"backup"|"collaboration",optional=false,cancellable=true){
+    return this.transports.credentials(config,purpose,optional,cancellable);
+  }
   setCredentials(password:string,passphrase:string,purpose:"sync"|"backup"|"collaboration"="sync"){
     return this.transports.setCredentials(this.settings,password,passphrase,purpose);
   }
